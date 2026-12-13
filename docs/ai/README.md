@@ -9,6 +9,7 @@ Start here:
 3. Use [TOKEN_BUDGET_POLICY.md](TOKEN_BUDGET_POLICY.md) to keep context bounded.
 4. Run `python scripts/ai/check_dev_stack.py` for environment readiness.
 5. Generate a handoff with `python scripts/ai/generate_session_handoff.py --output docs/ai/SESSION_HANDOFF.md`.
+6. For the development-time agent organization (module owners, reviewers, findings backlog), read [AGENT_ORG_DESIGN.md](AGENT_ORG_DESIGN.md). It governs development work only and does not change runtime behavior.
 
 The AI stack is optional workflow support. It must not become a second source of truth for application behavior, secrets, or source code. Update the canonical files after architecture or integration decisions, and keep session handoffs compact.
 

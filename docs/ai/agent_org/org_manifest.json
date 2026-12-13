@@ -1,0 +1,784 @@
+{
+  "schema_version": 1,
+  "description": "Development-time agent organization for MarketOS. Each code unit has exactly one owning manager. Checked by scripts/ai/agent_org_check.py. This is NOT the runtime CompanyOS model in evaluation/companyos/agent_registry.py.",
+  "roles": {
+    "board": "Human owner. Approves live external actions, budgets and priority changes.",
+    "ceo": "Read-only orchestrator. Reads the canonical docs, assigns work to managers, resolves cross-unit disputes. Edits no code.",
+    "manager": "Owns its claimed units. Splits a task into work packets, assigns workers, and edits only inside its claims.",
+    "supervisor": "The reviewer manager named in the manifest. Reviews another manager's change and verifies worker evidence mechanically before accepting it.",
+    "worker": "Works one file or symbol with a narrow context. Read-only in pilots. Reports findings as file, line and exact quote."
+  },
+  "rules": [
+    "Every code unit has exactly one owning manager. scripts/ai/agent_org_check.py enforces this.",
+    "A manager edits only inside its claimed units. A change needed elsewhere becomes a finding for the owning manager.",
+    "Canonical owner files change only through their owner, and the owner's reviewer signs off.",
+    "No agent reviews its own work. The reviewer graph forbids self-review.",
+    "Deterministic gates decide. Agent judgment cannot override a failing gate.",
+    "A worker finding counts only after `agent_org_check.py verify` confirms its file, line and quote.",
+    "Forbidden-pattern hits are scanned mechanically. A hit outside its allowed units needs a recorded disposition.",
+    "No agent enables live external actions or adds to LIVE_ACTION_TYPES. Approval metadata stays human-controlled (evaluation/companyos/approval_ledger.py)."
+  ],
+  "managers": [
+    {
+      "id": "runtime",
+      "name": "Runtime & Execution",
+      "mission": "Scheduling, lifecycle, decision-cycle execution and runtime observability.",
+      "reviewer": "governance",
+      "claims": [
+        "orchestrator",
+        "monitoring",
+        "state",
+        "run.py",
+        "backend/orchestration",
+        "backend/workflows",
+        "backend/execution",
+        "backend/jobs",
+        "backend/pubsub",
+        "backend/runtime",
+        "backend/monitoring",
+        "backend/observability",
+        "backend/operations",
+        "backend/decision",
+        "backend/main.py",
+        "backend/error_telemetry.py",
+        "core/engine",
+        "core/system",
+        "core/pipeline",
+        "core/jobs",
+        "core/decision",
+        "core/intelligence_loop.py",
+        "core/loop.py",
+        "core/loop_v3.py"
+      ],
+      "gates": [
+        {
+          "name": "runtime-orchestration",
+          "paths": [
+            "tests/test_orchestrator.py",
+            "tests/test_orchestrator_checkpoint.py",
+            "tests/test_workflow_orchestrator.py",
+            "tests/test_runtime_state.py",
+            "tests/test_runtime_models.py",
+            "tests/test_jobs.py",
+            "tests/test_pubsub.py"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "finance",
+      "name": "Finance & Contracts",
+      "mission": "Money arithmetic, the event spine and replay identity. backend/economics/kernel.py is the only money calculator, so no other unit may define economic formulas.",
+      "reviewer": "platform",
+      "claims": [
+        "backend/economics",
+        "backend/contracts",
+        "backend/events",
+        "backend/ledger",
+        "backend/costs",
+        "backend/metrics",
+        "backend/validation",
+        "backend/core",
+        "backend/cost_tracking.py",
+        "core/capital",
+        "core/budget_allocator.py",
+        "core/capital_engine.py",
+        "core/portfolio.py",
+        "core/cac.py",
+        "evaluation/economics.py",
+        "services/consulting_economics",
+        "services/unit_economics"
+      ],
+      "gates": [
+        {
+          "name": "finance-economics-and-events",
+          "paths": [
+            "tests/test_financial_economics_kernel.py",
+            "tests/test_unit_economics.py",
+            "tests/test_fx.py",
+            "tests/test_replay_determinism.py",
+            "tests/test_event_infrastructure.py",
+            "tests/test_contracts",
+            "tests/test_ledger",
+            "tests/test_costs",
+            "tests/test_metrics_profitability.py",
+            "tests/test_capital_engine.py",
+            "tests/test_service_catalog_economics.py",
+            "tests/services/test_unit_economics",
+            "tests/services/test_consulting_economics"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "governance",
+      "name": "Governance & Compliance",
+      "mission": "Approval gates, client isolation, identity and permissions, risk limits and the CompanyOS spine. External mutations stay default-off.",
+      "reviewer": "runtime",
+      "claims": [
+        "backend/governance",
+        "backend/identity",
+        "backend/security",
+        "backend/risk",
+        "backend/organization",
+        "backend/workspaces",
+        "backend/execution_cockpit",
+        "backend/lineage",
+        "backend/dao_future",
+        "core/risk",
+        "core/risk_rules.py",
+        "core/data_integrity.py",
+        "evaluation/companyos",
+        "evaluation/trustos",
+        "evaluation/source_governance",
+        "evaluation/contracts.py",
+        "evaluation/readiness.py",
+        "evaluation/secret_markers.py",
+        "services/consulting_evidence_register",
+        "data",
+        "semgrep"
+      ],
+      "gates": [
+        {
+          "name": "governance-approvals-and-isolation",
+          "paths": [
+            "tests/test_governance.py",
+            "tests/test_governance_api.py",
+            "tests/test_approval_policy.py",
+            "tests/test_companyos_approval_ledger.py",
+            "tests/test_resource_execution_governor.py",
+            "tests/test_client_workspace_isolation.py",
+            "tests/test_trustos_control_plane.py",
+            "tests/test_secret_marker_boundaries.py",
+            "tests/test_security_ci_gate.py"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "commerce",
+      "name": "Commerce & Services",
+      "mission": "Commerce state, dropship and service-delivery projections. Built on finance's kernel and governance's gates; it does not define its own economics.",
+      "reviewer": "finance",
+      "claims": [
+        "backend/commerce",
+        "backend/commercial",
+        "backend/commercial_intelligence",
+        "backend/dropship",
+        "backend/ecommerce",
+        "backend/mvp_commerce",
+        "backend/stack_planner",
+        "backend/deliverables",
+        "evaluation/commerce",
+        "services/consulting_delivery",
+        "services/consulting_engagement",
+        "services/consulting_offers",
+        "services/consulting_portfolio",
+        "services/digital_products",
+        "services/ecommerce_operator",
+        "services/profit_stack_advisor"
+      ],
+      "gates": [
+        {
+          "name": "commerce-evaluation-and-orders",
+          "paths": [
+            "tests/test_commerce_evaluation.py",
+            "tests/test_commerce_orders.py",
+            "tests/test_commerce_publishing.py",
+            "tests/test_commercial_intelligence_api.py",
+            "tests/test_dropship_pipeline.py",
+            "tests/test_stack_api.py",
+            "tests/test_service_delivery.py"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "signals",
+      "name": "Signals & Discovery",
+      "mission": "Ingestion of external signals, provider clients, discovery and research intake. Read-only toward commerce and ads.",
+      "reviewer": "learning",
+      "claims": [
+        "signals",
+        "connectors",
+        "discovery",
+        "backend/adapters",
+        "backend/connectors",
+        "backend/data",
+        "backend/discovery",
+        "backend/intelligence",
+        "backend/providers",
+        "backend/research",
+        "backend/signals",
+        "core/signals.py",
+        "core/stream.py",
+        "core/connectors",
+        "core/data",
+        "core/sensors",
+        "services/category_mapping",
+        "services/customer_intelligence",
+        "services/geographic_opportunity",
+        "services/market_research",
+        "services/market_research_evidence",
+        "services/opportunity_discovery",
+        "services/product_research",
+        "services/supplier_logistics_research"
+      ],
+      "gates": [
+        {
+          "name": "signals-ingestion-and-discovery",
+          "paths": [
+            "tests/test_signals.py",
+            "tests/test_signal_adapters.py",
+            "tests/test_signal_cache.py",
+            "tests/test_discovery_api.py",
+            "tests/test_connector_stubs.py",
+            "tests/test_research_api.py"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "growth",
+      "name": "Growth, Ads & Creative",
+      "mission": "Campaigns, creative and content generation, and publishing integrations. Live publishing requires governance approval.",
+      "reviewer": "governance",
+      "claims": [
+        "agents",
+        "backend/creation",
+        "backend/creative_intelligence",
+        "backend/integrations",
+        "backend/launch",
+        "backend/organic",
+        "backend/pipeline",
+        "core/ads",
+        "core/config_ads.py",
+        "core/content",
+        "core/creative",
+        "core/execution",
+        "core/landing",
+        "core/nlp",
+        "core/persona",
+        "core/product",
+        "core/selection",
+        "core/ugc",
+        "evaluation/creative",
+        "services/creative_growth",
+        "services/sales_automation"
+      ],
+      "gates": [
+        {
+          "name": "growth-creative-and-publishing",
+          "paths": [
+            "tests/test_creative_intelligence_api.py",
+            "tests/test_creative_fatigue.py",
+            "tests/test_content_calendar.py",
+            "tests/test_organic_posting.py",
+            "tests/test_launch_draft_pack.py",
+            "tests/creative"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "learning",
+      "name": "Learning & Optimization",
+      "mission": "Bandits, causal and calibration models, memory and simulation. Outputs are recommendations, never live actions.",
+      "reviewer": "signals",
+      "claims": [
+        "simulation",
+        "backend/agents",
+        "backend/causal",
+        "backend/evaluation",
+        "backend/experiments",
+        "backend/learning",
+        "backend/memory",
+        "backend/optimization",
+        "backend/regime",
+        "backend/simulation",
+        "backend/vector",
+        "core/anomaly",
+        "core/brain",
+        "core/causal_model.py",
+        "core/clustering",
+        "core/contextual_bandit.py",
+        "core/counterfactual.py",
+        "core/embeddings.py",
+        "core/features_v2.py",
+        "core/learning.py",
+        "core/memory",
+        "core/meta",
+        "core/metrics.py",
+        "core/metrics_real.py",
+        "core/playbooks",
+        "core/policy_rl.py",
+        "core/reinforcement.py",
+        "core/reward.py",
+        "core/rl",
+        "core/simulation",
+        "core/world_model",
+        "evaluation/experiments.py",
+        "services/validation_experiments"
+      ],
+      "gates": [
+        {
+          "name": "learning-bandits-causal-simulation",
+          "paths": [
+            "tests/test_bandit.py",
+            "tests/test_causal.py",
+            "tests/test_regime_detector.py",
+            "tests/test_simulation.py",
+            "tests/test_optimizer.py",
+            "tests/test_learning_ledger.py",
+            "tests/test_delayed_rewards.py",
+            "tests/test_memory"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "product",
+      "name": "Product Surface & API",
+      "mission": "API routes, the frontend, the CLI and reports. The frontend must not compute economics; it displays API values only.",
+      "reviewer": "platform",
+      "claims": [
+        "api",
+        "frontend",
+        "marketos",
+        "backend/api",
+        "backend/api.py",
+        "backend/ws",
+        "backend/reporting",
+        "backend/obsidian",
+        "core/reports",
+        "services/reporting",
+        "services/status.py"
+      ],
+      "gates": [
+        {
+          "name": "product-api-and-frontend-contract",
+          "paths": [
+            "tests/test_cockpit_api.py",
+            "tests/test_frontend_api_dry_run_smoke.py",
+            "tests/test_cli.py",
+            "tests/test_operations_api.py",
+            "tests/test_plan_marketos_frontend_api_boundary_v2.py"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "platform",
+      "name": "Platform, Quality & Release",
+      "mission": "Tests, CI, deployment, scripts and infrastructure. Owns the deterministic gates that every other manager relies on.",
+      "reviewer": "product",
+      "claims": [
+        "tests",
+        "scripts",
+        "deploy",
+        "contrib",
+        "pods",
+        "warehouse",
+        ".github",
+        ".cursor",
+        ".serena",
+        ".dev-runtime",
+        ".gitignore",
+        ".gitattributes",
+        ".gitlab-ci.yml",
+        ".mergify.yml",
+        ".python-version",
+        ".replit",
+        ".env.example",
+        "Dockerfile",
+        "Dockerfile.browser-use-worker",
+        "docker-compose.yml",
+        "docker-compose.prod.yml",
+        "docker-compose.oss.example.yml",
+        "docker-compose.postiz.example.yml",
+        "docker-compose.n8n.internal.example.yml",
+        "pyproject.toml",
+        "pytest.ini",
+        "conftest.py",
+        "replit.nix",
+        "requirements.txt",
+        "requirements-dev.txt",
+        "requirements-optional.txt",
+        "requirements-oss-agents.txt",
+        "requirements-oss.txt",
+        "requirements-security.txt",
+        "requirements-test.txt",
+        "run_mvp.sh",
+        "backend/__init__.py",
+        "backend/aws",
+        "backend/ci",
+        "backend/cli_setup.py",
+        "backend/config.py",
+        "backend/deployment",
+        "backend/inference",
+        "backend/ollama_manager.py",
+        "backend/patterns",
+        "backend/sidecars",
+        "backend/staging",
+        "core/__init__.py",
+        "core/pods.py",
+        "core/schema.py",
+        "core/storage.py",
+        "core/sync.py",
+        "evaluation/__init__.py",
+        "evaluation/perf",
+        "evaluation/quality.py",
+        "evaluation/quality_certification.py",
+        "services/__init__.py"
+      ],
+      "gates": [
+        {
+          "name": "platform-config-and-ci-contracts",
+          "paths": [
+            "tests/test_deployment_config.py",
+            "tests/test_dependency_policy.py",
+            "tests/test_python_ci_profile_contract.py",
+            "tests/test_monitoring_config.py",
+            "tests/test_local_quality_gate.py"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "coordination",
+      "name": "Coordination & Docs",
+      "mission": "Canonical docs, the AI workflow and this organization's manifest. Changes to canonical docs go through this manager.",
+      "reviewer": "governance",
+      "claims": [
+        "docs",
+        "AGENTS.md",
+        "ARCHITECTURE_CONTRACT.md",
+        "ARCHITECTURE_PRINCIPLES.md",
+        "CLAUDE.md",
+        "CONTRIBUTING.md",
+        "README.md",
+        "SITE_DRAFT_E2E_SLICE.md",
+        "THIRD_PARTY_NOTICES.md"
+      ],
+      "gates": [
+        {
+          "name": "coordination-manifest-and-ai-workflow",
+          "paths": [
+            "tests/test_agent_org_check.py",
+            "tests/test_ai_dev_stack.py"
+          ]
+        }
+      ]
+    }
+  ],
+  "excluded": {
+    "DropshippingOS": "Root artifact (4 bytes). Not code. CEO decides keep or delete.",
+    "KL1_WebOnly_NoKeys_v1.zip": "Root archive. Not code. CEO decides keep or delete.",
+    "output_ads.csv": "Generated output at repository root. CEO decides keep or delete.",
+    "output_ads.json": "Generated output at repository root. CEO decides keep or delete.",
+    "output_ads_v1.json": "Generated output at repository root. CEO decides keep or delete.",
+    "run1.txt": "Root scratch file. CEO decides keep or delete.",
+    "run2.txt": "Root scratch file. CEO decides keep or delete.",
+    "week3_6_validation_results.txt": "Root validation dump. CEO decides keep or delete."
+  },
+  "canonical_owners": {
+    "backend/economics/kernel.py": "finance",
+    "backend/contracts/events.py": "finance",
+    "backend/events/replay_certification.py": "finance",
+    "backend/workflows/orchestrator.py": "runtime",
+    "backend/identity/http.py": "governance",
+    "backend/deployment/readiness.py": "platform",
+    "backend/api.py": "product",
+    "evaluation/trustos/client_workspace_isolation.py": "governance",
+    "evaluation/trustos/public_launch_readiness.py": "governance",
+    "evaluation/companyos/resource_execution_governor.py": "governance",
+    "evaluation/companyos/approval_ledger.py": "governance",
+    "evaluation/companyos/service_delivery_artifact.py": "governance",
+    "evaluation/companyos/service_engagement.py": "governance",
+    "evaluation/commerce/opportunity_synthesis.py": "commerce",
+    "evaluation/commerce/readiness.py": "commerce",
+    "frontend/src/lib/apiBase.ts": "product"
+  },
+  "forbidden_patterns": [
+    {
+      "id": "second-money-calculator",
+      "regex": "def\\s+(?:calculate_margin\\w*|calculate_ltv_adjusted_margin|geo_margin_adjusted_roas|break_even_(?:roas|cac)|contribution_(?:before|after)_cac|refund_lag_exposure)\\s*\\(",
+      "paths": ["backend", "core", "evaluation", "services", "agents", "orchestrator", "signals", "connectors", "discovery", "api"],
+      "extensions": [".py"],
+      "allowed_units": ["backend/economics"],
+      "rationale": "ARCHITECTURE_CONTRACT: backend/economics/kernel.py is the sole money calculator. A hit outside it is a candidate until a supervisor records that it delegates to the kernel."
+    },
+    {
+      "id": "frontend-computes-economics",
+      "regex": "\\bprice\\s*-\\s*cost\\b|\\bbreak_even_(?:roas|cac)\\s*=|\\bcontribution_(?:before|after)_cac\\s*=",
+      "paths": ["frontend/src"],
+      "extensions": [".ts", ".tsx", ".js", ".jsx"],
+      "allowed_units": [],
+      "rationale": "ARCHITECTURE_CONTRACT: the frontend must never compute backend economics. It displays API values only."
+    },
+    {
+      "id": "second-event-envelope",
+      "regex": "^class\\s+Event(?:Envelope)?\\s*[(:]",
+      "paths": ["backend", "core", "evaluation", "services", "agents", "orchestrator", "signals", "connectors", "discovery", "api"],
+      "extensions": [".py"],
+      "allowed_units": ["backend/contracts"],
+      "rationale": "ARCHITECTURE_CONTRACT: backend/contracts/events.py defines the canonical Event envelope. Other envelopes are compatibility adapters."
+    },
+    {
+      "id": "live-action-gate-authority",
+      "regex": "LIVE_ACTION_TYPES\\s*(?::[^=\\n]+)?=",
+      "paths": ["backend", "core", "evaluation", "services", "agents", "orchestrator", "api"],
+      "extensions": [".py"],
+      "allowed_units": ["evaluation/companyos"],
+      "rationale": "Live action types are defined only by the approval ledger. Redefining them elsewhere could widen what runs without approval."
+    }
+  ],
+  "tracked_findings": [
+    {
+      "id": "FIN-001",
+      "owner": "finance",
+      "status": "open",
+      "severity": "high",
+      "file": "backend/validation/margin_calculator.py",
+      "pattern": "second-money-calculator",
+      "text": "def calculate_margin(",
+      "found_by": "W2 (W2-C1, worker rated low; supervisor rated high)",
+      "verification": "static, supervisor-checked",
+      "summary": "calculate_margin calls the kernel with return_rate=0 and recomputes return loss and net margin locally.",
+      "disposition": "Open. Route the margin through the kernel. Changes margin figures, so no code change in the pilot without user approval."
+    },
+    {
+      "id": "FIN-002",
+      "owner": "finance",
+      "status": "open",
+      "severity": "high",
+      "file": "backend/validation/margin_calculator.py",
+      "pattern": "second-money-calculator",
+      "text": "def calculate_margin_geo(",
+      "found_by": "W2 (W2-C2)",
+      "verification": "static, supervisor-checked",
+      "summary": "calculate_margin_geo computes a geo-adjusted margin with no kernel call.",
+      "disposition": "Open. Route through the kernel. Changes margin figures; needs user approval before a code change."
+    },
+    {
+      "id": "FIN-003",
+      "owner": "finance",
+      "status": "open",
+      "severity": "medium",
+      "file": "backend/validation/margin_calculator.py",
+      "pattern": "second-money-calculator",
+      "text": "def geo_margin_adjusted_roas(platform_roas: float, geo_margin_pct: float,",
+      "found_by": "W2 (W2-C3, worker rated high; supervisor rated medium)",
+      "verification": "static, supervisor-checked",
+      "summary": "geo_margin_adjusted_roas makes no kernel call and derives margin-adjusted ROAS from raw floats.",
+      "disposition": "Open. Retire or route through the kernel; needs user approval before a code change."
+    },
+    {
+      "id": "FIN-004",
+      "owner": "finance",
+      "status": "open",
+      "severity": "high",
+      "file": "backend/validation/margin_calculator.py",
+      "pattern": "second-money-calculator",
+      "text": "def calculate_ltv_adjusted_margin(",
+      "found_by": "W2 (W2-C4)",
+      "verification": "static, supervisor-checked",
+      "summary": "calculate_ltv_adjusted_margin makes no kernel call and takes effective_cac from backend/economics/ltv.py (line 357).",
+      "disposition": "Open. Depends on FIN-006. Needs user approval before a code change."
+    },
+    {
+      "id": "FIN-005",
+      "owner": "finance",
+      "status": "open",
+      "severity": "medium",
+      "file": "services/unit_economics/break_even.py",
+      "pattern": "second-money-calculator",
+      "text": "def break_even_cac(",
+      "found_by": "W2 (W2-C5, worker rated low; supervisor rated medium)",
+      "verification": "static, supervisor-checked",
+      "summary": "break_even_cac sends return_rate=0 to the kernel and subtracts the return loss locally. The module docstring says no margin math is duplicated.",
+      "disposition": "Open. Pass the real return rate to the kernel and remove the local subtraction; needs user approval before a code change."
+    },
+    {
+      "id": "FIN-006",
+      "owner": "finance",
+      "status": "open",
+      "severity": "medium",
+      "file": "backend/economics/ltv.py",
+      "text": "def effective_cac(first_order_cac: float, category: str = \"general\",",
+      "found_by": "supervisor (not raised by a worker)",
+      "verification": "static, grep-checked",
+      "summary": "effective_cac computes repeat-adjusted CAC in floats outside the kernel. The kernel has no reference to ltv, repeat, lifetime or effective_cac. services/unit_economics/analyzer.py uses it at lines 242-244.",
+      "disposition": "Open. Decide whether lifetime economics belong in the kernel. Review-only: the second-money-calculator pattern allows backend/economics, so the scan cannot see this."
+    },
+    {
+      "id": "FIN-007",
+      "owner": "platform",
+      "status": "accepted",
+      "severity": "low",
+      "file": "core/schema.py",
+      "pattern": "second-event-envelope",
+      "text": "class Event(BaseModel):",
+      "found_by": "W2 (W2-C6); W3-F7 is a duplicate",
+      "verification": "static, supervisor-checked",
+      "summary": "Pydantic class named Event with no event_id, aggregate, schema_version or replay hash. It is not a canonical envelope.",
+      "disposition": "Accepted false positive. The pattern matches by name, so the hit stays tracked here. Rename the class or narrow the pattern if it is ever used as an envelope."
+    },
+    {
+      "id": "FIN-008",
+      "owner": "finance",
+      "status": "open",
+      "severity": "high",
+      "file": "backend/economics/kernel.py",
+      "text": "def convert(",
+      "found_by": "W1-F1",
+      "verification": "reproduced",
+      "summary": "Money.convert with source='fixture' keeps evidence_state='verified'.",
+      "disposition": "Open. Changes money-state output; no code change in the pilot without user approval."
+    },
+    {
+      "id": "FIN-009",
+      "owner": "finance",
+      "status": "open",
+      "severity": "high",
+      "file": "backend/economics/kernel.py",
+      "text": "evidence_state=_evidence_state(refs),",
+      "found_by": "W1-F2",
+      "verification": "reproduced",
+      "summary": "calculate_unit_economics takes evidence_state from EvidenceRefs only and ignores the evidence_state on its Money inputs. Fixture inputs with one verified lane ref give a verified result.",
+      "disposition": "Open. Changes money-state output; no code change in the pilot without user approval."
+    },
+    {
+      "id": "FIN-010",
+      "owner": "finance",
+      "status": "open",
+      "severity": "medium",
+      "file": "backend/economics/kernel.py",
+      "text": "def __sub__(self, other: \"Money\") -> \"Money\":",
+      "found_by": "W1-F3",
+      "verification": "reproduced",
+      "summary": "Subtraction takes evidence_state from the left operand, so verified minus fixture reports verified.",
+      "disposition": "Open. Changes money-state output; no code change in the pilot without user approval."
+    },
+    {
+      "id": "FIN-011",
+      "owner": "finance",
+      "status": "open",
+      "severity": "medium",
+      "file": "backend/economics/kernel.py",
+      "text": "tax_rate: Decimal | int | str | float = _ZERO",
+      "found_by": "W1-F4",
+      "verification": "reproduced",
+      "summary": "MarketLane.tax_rate defaults to zero. A lane with no tax rate prices an exclusive-tax price at 0% tax, and tax_rate is not listed as missing. Setting tax_rate=0.16 gives tax 16.00 for the same price.",
+      "disposition": "Open. Make the default a missing value. Changes priced output; needs user approval before a code change."
+    },
+    {
+      "id": "FIN-012",
+      "owner": "finance",
+      "status": "open",
+      "severity": "low",
+      "file": "backend/economics/kernel.py",
+      "text": "if any(item in {\"missing\", \"unknown\", \"stale\", \"rejected\"} for item in states):",
+      "found_by": "W1-F5",
+      "verification": "reproduced (kernel returns unknown); canonical doc wording grep-checked",
+      "summary": "_evidence_state returns 'unknown' for a composite that includes unknown. docs/ai/CANONICAL_ARCHITECTURE.md:19 says unknown demotes to assumed.",
+      "disposition": "Open. Kernel and canonical doc disagree. Decide which one is right."
+    },
+    {
+      "id": "FIN-013",
+      "owner": "finance",
+      "status": "open",
+      "severity": "low",
+      "file": "backend/economics/kernel.py",
+      "text": "source: str = \"explicit\"",
+      "found_by": "W1-F6",
+      "verification": "reproduced",
+      "summary": "Money(...) without a source defaults to source='explicit', which reads as a declared source.",
+      "disposition": "Open. Low risk. Decide whether the default should be 'unknown'."
+    },
+    {
+      "id": "FIN-014",
+      "owner": "finance",
+      "status": "open",
+      "severity": "high",
+      "file": "backend/events/replay_certification.py",
+      "text": "def validate_event_sequence(events):",
+      "found_by": "W3-F1",
+      "verification": "reproduced",
+      "summary": "validate_event_sequence has no gap check and does not resolve causation_id. A causation parent missing from history passes, and only missing_correlation_ids is reported.",
+      "disposition": "Open. Certification can pass on an incomplete history."
+    },
+    {
+      "id": "FIN-015",
+      "owner": "finance",
+      "status": "open",
+      "severity": "high",
+      "file": "backend/events/replay_certification.py",
+      "text": "def assert_no_live_authority(events):",
+      "found_by": "W3-F2",
+      "verification": "reproduced",
+      "summary": "assert_no_live_authority reads only payload.live_authority, so metadata live_authority=True passes. It returns a list and never raises, despite its name.",
+      "disposition": "Open. Certification can pass with live authority set in metadata."
+    },
+    {
+      "id": "FIN-016",
+      "owner": "finance",
+      "status": "open",
+      "severity": "medium",
+      "file": "backend/contracts/events.py",
+      "text": "def _json_safe(value: Any) -> Any:",
+      "found_by": "W3-F3",
+      "verification": "reproduced across two PYTHONHASHSEED values",
+      "summary": "_json_safe iterates sets in set order, so replay_hash for a set-valued payload changes between processes.",
+      "disposition": "Open. Sort set items before hashing."
+    },
+    {
+      "id": "FIN-017",
+      "owner": "finance",
+      "status": "open",
+      "severity": "medium",
+      "file": "backend/contracts/events.py",
+      "text": "def _json_safe(value: Any) -> Any:",
+      "found_by": "W3-F4",
+      "verification": "reproduced",
+      "summary": "_json_safe falls back to str(value) for opaque objects. The default repr contains a memory address, so replay_hash changes between runs with the same seed.",
+      "disposition": "Open. Replace the fallback with a deterministic encoding or reject non-serializable payloads."
+    },
+    {
+      "id": "FIN-018",
+      "owner": "finance",
+      "status": "open",
+      "severity": "medium",
+      "file": "backend/events/replay_certification.py",
+      "text": "_LIVE=(\"live\",\"publish\",\"launch\",\"spend\",\"payment\",\"order\",\"fulfillment\")",
+      "found_by": "W3-F5",
+      "verification": "reproduced",
+      "summary": "Advisory-event token matching is a substring match, so 'delivery' matches 'live' and an advisory event is flagged.",
+      "disposition": "Open. Match whole words or named fields instead of substrings."
+    },
+    {
+      "id": "FIN-019",
+      "owner": "runtime",
+      "status": "open",
+      "severity": "medium",
+      "file": "backend/pubsub/broker.py",
+      "pattern": "second-event-envelope",
+      "text": "class EventEnvelope:",
+      "found_by": "W3-F6",
+      "verification": "static (line 35); scan-linked by the widened pattern",
+      "summary": "EventEnvelope in the pub/sub broker has its own replay_hash and sequence_id, so replay identity exists in two places.",
+      "disposition": "Open. Make it an adapter over backend/contracts/events.py or document it as a separate identity."
+    },
+    {
+      "id": "FIN-020",
+      "owner": "finance",
+      "status": "open",
+      "severity": "medium",
+      "file": "backend/events/replay_certification.py",
+      "found_by": "W3 (new finding, not in its numbered list)",
+      "verification": "static, grep-checked",
+      "summary": "docs/ai/CANONICAL_ARCHITECTURE.md:24 and ARCHITECTURE_CONTRACT.md:13 say this module owns hash verification. The module only computes hashes (hash_sequence) and has no verification function.",
+      "disposition": "Open. Implement verification or correct the docs. The doc claim is not changed in this pilot."
+    }
+  ]
+}

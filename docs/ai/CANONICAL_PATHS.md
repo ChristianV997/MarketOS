@@ -1,6 +1,6 @@
 # Canonical Paths
 
-Updated: 2026-10-11
+Updated: 2026-12-13
 
 | Concern | Inspect first |
 |---|---|
@@ -15,14 +15,15 @@ Updated: 2026-10-11
 | Service projection contracts | `evaluation/companyos/service_delivery_artifact.py`, `evaluation/companyos/service_engagement.py` |
 | Frontend API client & base URL | `frontend/src/lib/apiBase.ts` |
 | API and readiness | `backend/api.py`, `api/` |
-| Main execution | `orchestrator/`, `execution/`, `backend/execution/` |
-| Signals and ingestion | `signals/`, `backend/adapters/`, `backend/signal_cache/` |
+| Main execution | `orchestrator/`, `backend/execution/` |
+| Signals and ingestion | `signals/`, `backend/adapters/`, `backend/discovery/signal_cache.py` |
 | Product ranking/economics | `evaluation/`, `backend/validation/`, `backend/decision/` |
 | Ads and publishing | `backend/integrations/`, `backend/launch/`, `backend/organic/` |
 | Commerce state | `backend/commerce/`, `connectors/` |
-| Metrics/alerts | `backend/observability/`, `metrics/`, `monitoring/` |
+| Metrics/alerts | `backend/observability/`, `backend/metrics/`, `monitoring/` |
 | Tests | `tests/` |
 | Deployment | `.github/`, `docker-compose*.yml`, `Dockerfile*` |
 | AI workflow memory | `docs/ai/` |
+| Development agent organization (not runtime) | `docs/ai/agent_org/org_manifest.json`, `scripts/ai/agent_org_check.py`, `docs/ai/AGENT_ORG_DESIGN.md` |
 
 Do not infer ownership from filenames alone; verify imports and runtime callers.

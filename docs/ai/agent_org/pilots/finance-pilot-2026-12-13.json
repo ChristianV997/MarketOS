@@ -1,0 +1,460 @@
+{
+  "pilot": "finance-economics-and-event-spine",
+  "date": "2026-12-13",
+  "branch": "claude/elegant-mendel-a9f3l4",
+  "purpose": "First supervised run of the development agent organization. Three read-only workers reviewed finance-owned money and event code. The supervising session checked every finding against source before it entered the backlog.",
+  "execution_model": "Flat. One orchestrating session (CEO role) ran three read-only Explore subagents. Managers and supervisors were roles performed by the orchestrating session, using the manifest, the verify subcommand, source reads and reproduction. No agent was scheduled, no agent wrote to the repository, and no money code was changed.",
+  "roles": {
+    "board": "the user; sets the goal and approves code changes to money logic",
+    "ceo": "orchestrating session: assigned scopes, ran verification, owns the backlog",
+    "manager": "finance (manifest). Represented by the manifest and backlog; no manager agent was run",
+    "supervisor": "orchestrating session; reviewer for finance is platform per the manifest, not run as a separate agent",
+    "workers": "W1, W2, W3: read-only Explore subagents, one scope each"
+  },
+  "workers": [
+    {
+      "id": "W1",
+      "scope": "backend/economics/kernel.py against ARCHITECTURE_CONTRACT.md and CANONICAL_ARCHITECTURE.md: evidence states, FX, subtraction, tax defaults",
+      "report_form": "summary of the hand-back, recorded by the supervisor after context compaction; not stored verbatim",
+      "findings": [
+        "W1-F1",
+        "W1-F2",
+        "W1-F3",
+        "W1-F4",
+        "W1-F5",
+        "W1-F6"
+      ]
+    },
+    {
+      "id": "W2",
+      "scope": "adjudicate forbidden-pattern hits for second-money-calculator and second-event-envelope",
+      "report_form": "verbatim JSON from the worker (claims copied unchanged)",
+      "findings": [
+        "W2-C1",
+        "W2-C2",
+        "W2-C3",
+        "W2-C4",
+        "W2-C5",
+        "W2-C6"
+      ]
+    },
+    {
+      "id": "W3",
+      "scope": "event spine and replay identity: backend/contracts/events.py, backend/events/replay_certification.py, pub/sub envelope",
+      "report_form": "summary of the hand-back, recorded by the supervisor after context compaction; not stored verbatim. W3-F7 duplicates W2-C6.",
+      "findings": [
+        "W3-F1",
+        "W3-F2",
+        "W3-F3",
+        "W3-F4",
+        "W3-F5",
+        "W3-F6",
+        "W3-N1"
+      ]
+    }
+  ],
+  "gates": [
+    {
+      "name": "finance-economics-and-events",
+      "manager_gate": "finance",
+      "paths": [
+        "tests/test_financial_economics_kernel.py",
+        "tests/test_unit_economics.py",
+        "tests/test_fx.py",
+        "tests/test_replay_determinism.py",
+        "tests/test_event_infrastructure.py",
+        "tests/test_contracts",
+        "tests/test_ledger",
+        "tests/test_costs",
+        "tests/test_metrics_profitability.py",
+        "tests/test_capital_engine.py",
+        "tests/test_service_catalog_economics.py",
+        "tests/services/test_unit_economics",
+        "tests/services/test_consulting_economics"
+      ],
+      "exit_code": 0,
+      "summary": "262 passed in 3.21s"
+    },
+    {
+      "name": "coordination-manifest-and-ai-workflow",
+      "manager_gate": "coordination",
+      "paths": [
+        "tests/test_agent_org_check.py",
+        "tests/test_ai_dev_stack.py"
+      ],
+      "exit_code": 0,
+      "summary": "30 passed in 0.67s"
+    }
+  ],
+  "findings": [
+    {
+      "id": "W2-C1",
+      "backlog_id": "FIN-001",
+      "found_by": "W2",
+      "worker_severity": "low",
+      "severity": "high",
+      "status": "open",
+      "owner": "finance",
+      "file": "backend/validation/margin_calculator.py",
+      "line": 155,
+      "quote": "    canonical = calculate_canonical_unit_economics(",
+      "claim": "VERDICT delegates_to_kernel: calculate_margin calls the kernel at line 155 for payment fees, platform fees and contribution_before_cac, but it forces the kernel return_rate to zero (line 164) and computes return_loss on gross margin (line 153) and the net-margin subtraction (line 170) locally, instead of using the kernel return reserve on net_sales (kernel.py:642) and contribution_after_cac (kernel.py:650).",
+      "verification": "static; verify matched; supervisor read the function (kernel called with return_rate=0)",
+      "disposition": "Open. Route the margin through the kernel. Changes margin figures, so no code change in the pilot without user approval."
+    },
+    {
+      "id": "W2-C2",
+      "backlog_id": "FIN-002",
+      "found_by": "W2",
+      "worker_severity": "high",
+      "severity": "high",
+      "status": "open",
+      "owner": "finance",
+      "file": "backend/validation/margin_calculator.py",
+      "line": 259,
+      "quote": "def calculate_margin_geo(",
+      "claim": "VERDICT reimplements: it takes the base from calculate_margin (line 279) but computes its own net margin at line 296 by subtracting customs duty (formula at lines 233-236), the COD handling fee (line 246) and the expected refusal loss (line 250), and the function body has no kernel import or call.",
+      "verification": "static; verify matched; supervisor read the function (no kernel call)",
+      "disposition": "Open. Route through the kernel. Changes margin figures; needs user approval before a code change."
+    },
+    {
+      "id": "W2-C3",
+      "backlog_id": "FIN-003",
+      "found_by": "W2",
+      "worker_severity": "high",
+      "severity": "medium",
+      "status": "open",
+      "owner": "finance",
+      "file": "backend/validation/margin_calculator.py",
+      "line": 318,
+      "quote": "def geo_margin_adjusted_roas(platform_roas: float, geo_margin_pct: float,",
+      "claim": "VERDICT reimplements: it scales raw platform ROAS by geo_margin_pct / base_margin_pct (lines 331-332) as a local ratio with no kernel import or call, so this ROAS-adjusted value is computed outside kernel.py.",
+      "verification": "static; verify matched; supervisor read the function (no kernel call)",
+      "disposition": "Open. Retire or route through the kernel; needs user approval before a code change."
+    },
+    {
+      "id": "W2-C4",
+      "backlog_id": "FIN-004",
+      "found_by": "W2",
+      "worker_severity": "high",
+      "severity": "high",
+      "status": "open",
+      "owner": "finance",
+      "file": "backend/validation/margin_calculator.py",
+      "line": 338,
+      "quote": "def calculate_ltv_adjusted_margin(",
+      "claim": "VERDICT reimplements: it takes the base from calculate_margin (line 359) but adds an LTV-based CAC saving to net margin in its own formula at lines 371-372, using effective_cac from backend/economics/ltv.py, which has no reference to the kernel, so this LTV money formula sits outside kernel.py.",
+      "verification": "static; verify matched; supervisor read the function (no kernel call)",
+      "disposition": "Open. Depends on FIN-006. Needs user approval before a code change."
+    },
+    {
+      "id": "W2-C5",
+      "backlog_id": "FIN-005",
+      "found_by": "W2",
+      "worker_severity": "low",
+      "severity": "medium",
+      "status": "open",
+      "owner": "finance",
+      "file": "services/unit_economics/break_even.py",
+      "line": 42,
+      "quote": "    result = calculate_canonical_unit_economics(",
+      "claim": "VERDICT delegates_to_kernel: break_even_cac reaches the kernel through its helper _canonical_legacy_contribution, which calls it at line 42 for contribution_before_cac, but the helper forces return_rate to zero (line 51) and subtracts a locally computed return loss (lines 54-55), contrary to the module docstring (lines 7-8) saying no margin math is duplicated.",
+      "verification": "static; verify matched; supervisor read the function (kernel called with return_rate=0)",
+      "disposition": "Open. Pass the real return rate to the kernel and remove the local subtraction; needs user approval before a code change."
+    },
+    {
+      "id": "W2-C6",
+      "backlog_id": "FIN-007",
+      "found_by": "W2",
+      "worker_severity": "low",
+      "severity": "low",
+      "status": "accepted",
+      "owner": "platform",
+      "file": "core/schema.py",
+      "line": 7,
+      "quote": "class Event(BaseModel):",
+      "claim": "VERDICT not_economics: core/schema.py Event is a plain Pydantic record whose spend, revenue and roas are stored fields with no formulas, and it defines no envelope (no event_id, aggregate or schema_version fields) and no hash identity (no canonical_json or replay_hash), unlike the canonical dataclass at backend/contracts/events.py:38, whose replay_hash is at line 81.",
+      "verification": "static; verify matched; supervisor read the class (no envelope fields); accepted false positive",
+      "disposition": "Accepted false positive. The pattern matches by name, so the hit stays tracked here. Rename the class or narrow the pattern if it is ever used as an envelope."
+    },
+    {
+      "id": "SUP-1",
+      "backlog_id": "FIN-006",
+      "found_by": "supervisor",
+      "worker_severity": "n/a",
+      "severity": "medium",
+      "status": "open",
+      "owner": "finance",
+      "file": "backend/economics/ltv.py",
+      "line": 189,
+      "quote": "def effective_cac(first_order_cac: float, category: str = \"general\",",
+      "claim": "effective_cac computes repeat-adjusted CAC in floats outside the kernel. The kernel has no reference to ltv, repeat, lifetime or effective_cac. analyzer.py uses it at lines 242-244.",
+      "verification": "static; grep-checked (no kernel reference)",
+      "disposition": "Open. Decide whether lifetime economics belong in the kernel. Review-only: the second-money-calculator pattern allows backend/economics, so the scan cannot see this."
+    },
+    {
+      "id": "W1-F1",
+      "backlog_id": "FIN-008",
+      "found_by": "W1",
+      "worker_severity": "high",
+      "severity": "high",
+      "status": "open",
+      "owner": "finance",
+      "file": "backend/economics/kernel.py",
+      "line": 272,
+      "quote": "evidence_state=self.evidence_state,",
+      "claim": "Money.convert keeps the source's evidence_state when the conversion source is a fixture; a fixture FX rate does not demote the amount.",
+      "verification": "reproduced: observed 'verified' (repro W1-F1)",
+      "disposition": "Open. Changes money-state output; no code change in the pilot without user approval."
+    },
+    {
+      "id": "W1-F2",
+      "backlog_id": "FIN-009",
+      "found_by": "W1",
+      "worker_severity": "high",
+      "severity": "high",
+      "status": "open",
+      "owner": "finance",
+      "file": "backend/economics/kernel.py",
+      "line": 693,
+      "quote": "evidence_state=_evidence_state(refs),",
+      "claim": "calculate_unit_economics takes evidence_state from EvidenceRefs only and ignores the Money inputs' evidence_state.",
+      "verification": "reproduced: observed 'verified' with fixture inputs and one verified lane ref (repro W1-F2)",
+      "disposition": "Open. Changes money-state output; no code change in the pilot without user approval."
+    },
+    {
+      "id": "W1-F3",
+      "backlog_id": "FIN-010",
+      "found_by": "W1",
+      "worker_severity": "medium",
+      "severity": "medium",
+      "status": "open",
+      "owner": "finance",
+      "file": "backend/economics/kernel.py",
+      "line": 227,
+      "quote": "def __sub__(self, other: \"Money\") -> \"Money\":",
+      "claim": "Subtraction takes evidence_state from the left operand.",
+      "verification": "reproduced: verified - fixture gives verified; fixture - verified gives fixture (repro W1-F3)",
+      "disposition": "Open. Changes money-state output; no code change in the pilot without user approval."
+    },
+    {
+      "id": "W1-F4",
+      "backlog_id": "FIN-011",
+      "found_by": "W1",
+      "worker_severity": "medium",
+      "severity": "medium",
+      "status": "open",
+      "owner": "finance",
+      "file": "backend/economics/kernel.py",
+      "line": 319,
+      "quote": "tax_rate: Decimal | int | str | float = _ZERO",
+      "claim": "MarketLane.tax_rate defaults to zero. A lane without a tax rate prices exclusive-tax sales at 0%, and tax_rate is not listed as missing.",
+      "verification": "reproduced: tax 0 with no lane tax_rate, 16.00 with tax_rate 0.16 (repro W1-F4)",
+      "disposition": "Open. Make the default a missing value. Changes priced output; needs user approval before a code change."
+    },
+    {
+      "id": "W1-F5",
+      "backlog_id": "FIN-012",
+      "found_by": "W1",
+      "worker_severity": "low",
+      "severity": "low",
+      "status": "open",
+      "owner": "finance",
+      "file": "backend/economics/kernel.py",
+      "line": 546,
+      "quote": "if any(item in {\"missing\", \"unknown\", \"stale\", \"rejected\"} for item in states):",
+      "claim": "_evidence_state returns unknown for a composite containing unknown. The canonical doc says unknown demotes to assumed.",
+      "verification": "reproduced: kernel returns unknown (repro W1-F5); doc wording grep-checked at docs/ai/CANONICAL_ARCHITECTURE.md:19",
+      "disposition": "Open. Kernel and canonical doc disagree. Decide which one is right."
+    },
+    {
+      "id": "W1-F6",
+      "backlog_id": "FIN-013",
+      "found_by": "W1",
+      "worker_severity": "low",
+      "severity": "low",
+      "status": "open",
+      "owner": "finance",
+      "file": "backend/economics/kernel.py",
+      "line": 166,
+      "quote": "source: str = \"explicit\"",
+      "claim": "Money defaults source to 'explicit'.",
+      "verification": "reproduced: Money('100','USD').source == 'explicit' (repro W1-F6)",
+      "disposition": "Open. Low risk. Decide whether the default should be 'unknown'."
+    },
+    {
+      "id": "W3-F1",
+      "backlog_id": "FIN-014",
+      "found_by": "W3",
+      "worker_severity": "high",
+      "severity": "high",
+      "status": "open",
+      "owner": "finance",
+      "file": "backend/events/replay_certification.py",
+      "line": 18,
+      "quote": "def validate_event_sequence(events):",
+      "claim": "validate_event_sequence checks duplicate event_id, non-monotonic occurred_at and missing workspace_id only. It has no gap check and no causation resolution.",
+      "verification": "reproduced: causation to a missing event gives sequence_issues [] (repro W3-F1)",
+      "disposition": "Open. Certification can pass on an incomplete history."
+    },
+    {
+      "id": "W3-F2",
+      "backlog_id": "FIN-015",
+      "found_by": "W3",
+      "worker_severity": "high",
+      "severity": "high",
+      "status": "open",
+      "owner": "finance",
+      "file": "backend/events/replay_certification.py",
+      "line": 33,
+      "quote": "payload.get(\"live_authority\") is True",
+      "claim": "assert_no_live_authority reads the payload only, so metadata live_authority=True is not flagged. It returns a list and never raises.",
+      "verification": "reproduced: metadata flag gives []; payload flag gives live_authority:c2 (repro W3-F2)",
+      "disposition": "Open. Certification can pass with live authority set in metadata."
+    },
+    {
+      "id": "W3-F3",
+      "backlog_id": "FIN-016",
+      "found_by": "W3",
+      "worker_severity": "medium",
+      "severity": "medium",
+      "status": "open",
+      "owner": "finance",
+      "file": "backend/contracts/events.py",
+      "line": 23,
+      "quote": "def _json_safe(value: Any) -> Any:",
+      "claim": "_json_safe iterates sets in set order, so replay_hash for a set-valued payload depends on PYTHONHASHSEED.",
+      "verification": "reproduced across two PYTHONHASHSEED values (repro W3-F3)",
+      "disposition": "Open. Sort set items before hashing."
+    },
+    {
+      "id": "W3-F4",
+      "backlog_id": "FIN-017",
+      "found_by": "W3",
+      "worker_severity": "medium",
+      "severity": "medium",
+      "status": "open",
+      "owner": "finance",
+      "file": "backend/contracts/events.py",
+      "line": 34,
+      "quote": "return str(value)",
+      "claim": "_json_safe falls back to str(value) for opaque objects. Default reprs contain memory addresses, so replay_hash changes between runs with the same seed.",
+      "verification": "reproduced across two runs with one seed (repro W3-F4)",
+      "disposition": "Open. Replace the fallback with a deterministic encoding or reject non-serializable payloads."
+    },
+    {
+      "id": "W3-F5",
+      "backlog_id": "FIN-018",
+      "found_by": "W3",
+      "worker_severity": "medium",
+      "severity": "medium",
+      "status": "open",
+      "owner": "finance",
+      "file": "backend/events/replay_certification.py",
+      "line": 9,
+      "quote": "_LIVE=(\"live\",\"publish\",\"launch\",\"spend\",\"payment\",\"order\",\"fulfillment\")",
+      "claim": "Advisory-event token matching is a substring match, so 'delivery' is flagged as live authority.",
+      "verification": "reproduced: advisory text 'delivery window for the batch' is flagged (repro W3-F5)",
+      "disposition": "Open. Match whole words or named fields instead of substrings."
+    },
+    {
+      "id": "W3-F6",
+      "backlog_id": "FIN-019",
+      "found_by": "W3",
+      "worker_severity": "medium",
+      "severity": "medium",
+      "status": "open",
+      "owner": "runtime",
+      "file": "backend/pubsub/broker.py",
+      "line": 35,
+      "quote": "class EventEnvelope:",
+      "claim": "The pub/sub EventEnvelope has its own replay_hash and sequence_id, so replay identity exists in two places.",
+      "verification": "static (line 35); matched by the widened second-event-envelope pattern",
+      "disposition": "Open. Make it an adapter over backend/contracts/events.py or document it as a separate identity."
+    },
+    {
+      "id": "W3-N1",
+      "backlog_id": "FIN-020",
+      "found_by": "W3",
+      "worker_severity": "medium",
+      "severity": "medium",
+      "status": "open",
+      "owner": "finance",
+      "file": "backend/events/replay_certification.py",
+      "line": 17,
+      "quote": "def hash_sequence(events):return [event.replay_hash() for event in events]",
+      "claim": "The canonical docs say this module owns hash verification. It only computes hashes (hash_sequence) and has no verification function.",
+      "verification": "static; grep-checked (the module defines no verification function)",
+      "disposition": "Open. Implement verification or correct the docs. The doc claim is not changed in this pilot."
+    }
+  ],
+  "duplicates": [
+    {
+      "id": "W3-F7",
+      "duplicate_of": "W2-C6",
+      "backlog_id": "FIN-007",
+      "note": "Same class (core/schema.py:7) as W2-C6. Not verified separately."
+    }
+  ],
+  "reproduction": {
+    "script": "docs/ai/agent_org/pilots/finance-pilot-2026-12-13.repro.py",
+    "commands": [
+      "PYTHONHASHSEED=1 python3 docs/ai/agent_org/pilots/finance-pilot-2026-12-13.repro.py",
+      "PYTHONHASHSEED=2 python3 docs/ai/agent_org/pilots/finance-pilot-2026-12-13.repro.py"
+    ],
+    "cross_run_checks": {
+      "W3-F3 same seed, two runs equal": true,
+      "W3-F3 seed 1 vs seed 2 equal": false,
+      "W3-F4 same seed, two runs equal": false
+    },
+    "observed_seed_1": {
+      "W1-F1 convert with source=fixture -> evidence_state": "verified",
+      "W1-F2 fixture inputs with verified lane ref -> result": {
+        "evidence_state": "verified",
+        "missing_inputs": "('supplier_shipping', 'domestic_shipping', 'international_shipping', 'brokerage_fee', 'payment_fee_fixed', 'platform_fee_fixed', 'cac', 'payment_fee_rate', 'platform_fee_rate', 'marketplace_fee_rate', 'affiliate_fee_rate', 'return_rate', 'defect_rate', 'warranty_rate', 'support_reserve_rate', 'chargeback_rate', 'fx_reserve_rate', 'discount_rate', 'tax_inclusion_state')",
+        "tax": "0"
+      },
+      "W1-F3 fixture - verified": "fixture",
+      "W1-F3 verified - fixture": "verified",
+      "W1-F4 exclusive price, lane without tax_rate": {
+        "evidence_state": "unknown",
+        "missing_inputs": "('supplier_shipping', 'domestic_shipping', 'international_shipping', 'brokerage_fee', 'payment_fee_fixed', 'platform_fee_fixed', 'cac', 'payment_fee_rate', 'platform_fee_rate', 'marketplace_fee_rate', 'affiliate_fee_rate', 'return_rate', 'defect_rate', 'warranty_rate', 'support_reserve_rate', 'chargeback_rate', 'fx_reserve_rate', 'discount_rate')",
+        "tax": "0"
+      },
+      "W1-F4 same price, lane with tax_rate 0.16": {
+        "evidence_state": "unknown",
+        "missing_inputs": "('supplier_shipping', 'domestic_shipping', 'international_shipping', 'brokerage_fee', 'payment_fee_fixed', 'platform_fee_fixed', 'cac', 'payment_fee_rate', 'platform_fee_rate', 'marketplace_fee_rate', 'affiliate_fee_rate', 'return_rate', 'defect_rate', 'warranty_rate', 'support_reserve_rate', 'chargeback_rate', 'fx_reserve_rate', 'discount_rate')",
+        "tax": "16.00"
+      },
+      "W1-F5 _evidence_state(unknown + assumed refs)": "unknown",
+      "W1-F6 Money('100','USD').source": "explicit",
+      "W3-F1 causation to missing event": {
+        "migration_blockers": [
+          "missing_correlation_ids"
+        ],
+        "sequence_issues": []
+      },
+      "W3-F2 metadata live_authority=True": [],
+      "W3-F2 payload live_authority=True": [
+        "live_authority:c2"
+      ],
+      "W3-F3 set-valued payload replay_hash": "7b9fd2cb5829c7d3115a1aea035d1552247159437559b2294db7056afab357f4",
+      "W3-F4 opaque-object payload replay_hash": "7e06712c6242984174dc5bbbaff62c5ee1d36d4712818d3c5f6b5fdcc0880777",
+      "W3-F5 advisory text 'delivery window'": [
+        "advisory_authority:a1"
+      ]
+    }
+  },
+  "not_checked": [
+    "The full test suite was not run. Only the finance gate and the coordination gate were run.",
+    "Hash claims were checked in this container only, across processes. Cross-machine reproduction was not attempted.",
+    "No money-path code was changed. Every fix that changes numbers is listed as needing user approval."
+  ],
+  "limits": [
+    "W1 and W3 hand-backs were summarized after context compaction. Their file, line and quote values were re-read from source. Their claim text is the supervisor's summary, not the workers' wording.",
+    "Supervisor severity differs from worker severity on FIN-001, FIN-003 and FIN-005. The worker value is kept in worker_severity.",
+    "The container's Python environment was extended to run the finance gate (scipy, duckdb and stripe, as listed in requirements.txt). This changes the environment, not the repository.",
+    "Repository content checks are static. Nothing in the pilot ran as a live agent, and no action outside the repository was taken."
+  ],
+  "findings_count": 20
+}

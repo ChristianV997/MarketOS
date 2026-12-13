@@ -1,6 +1,6 @@
 # Canonical Architecture
 
-Updated: 2026-09-16
+Updated: 2026-12-13
 Scope: MarketOS agent-assisted development context.
 
 Source of truth: executable code, tests, and current deployment configuration. This file is a compact index, not a second architecture document.
@@ -10,6 +10,8 @@ Inspect first: `orchestrator/`, `backend/`, `core/`, `signals/`, `evaluation/`, 
 Current shape: signals and research feed normalized commerce/evaluation contracts; decision and validation logic applies economics and safety gates; commerce and launch adapters perform approved external actions; metrics and signal-cache telemetry feed feedback and learning.
 
 Avoid duplicating orchestration, provider clients, risk gates, commerce contracts, or telemetry. Search callers before adding a subsystem.
+
+Development-time agent organization (not the runtime CompanyOS model in `evaluation/companyos/`): module owners and reviewers are in `docs/ai/agent_org/org_manifest.json`, checked by `scripts/ai/agent_org_check.py`. Design, status and the first finance pilot are in `docs/ai/AGENT_ORG_DESIGN.md`. Money and event-identity defects found in that pilot are tracked in the manifest; the code has not been changed.
 
 Financial contract: `backend.economics.kernel` is the sole authority for
 money arithmetic, Decimal `Money`, `EvidenceRef`, `MarketLane`, unit economics,

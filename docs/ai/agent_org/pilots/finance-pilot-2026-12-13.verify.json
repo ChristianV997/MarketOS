@@ -1,0 +1,147 @@
+{
+  "total": 20,
+  "verified": 20,
+  "rejected": 0,
+  "results": [
+    {
+      "id": "W2-C1",
+      "file": "backend/validation/margin_calculator.py",
+      "line": 155,
+      "status": "verified",
+      "reason": ""
+    },
+    {
+      "id": "W2-C2",
+      "file": "backend/validation/margin_calculator.py",
+      "line": 259,
+      "status": "verified",
+      "reason": ""
+    },
+    {
+      "id": "W2-C3",
+      "file": "backend/validation/margin_calculator.py",
+      "line": 318,
+      "status": "verified",
+      "reason": ""
+    },
+    {
+      "id": "W2-C4",
+      "file": "backend/validation/margin_calculator.py",
+      "line": 338,
+      "status": "verified",
+      "reason": ""
+    },
+    {
+      "id": "W2-C5",
+      "file": "services/unit_economics/break_even.py",
+      "line": 42,
+      "status": "verified",
+      "reason": ""
+    },
+    {
+      "id": "W2-C6",
+      "file": "core/schema.py",
+      "line": 7,
+      "status": "verified",
+      "reason": ""
+    },
+    {
+      "id": "SUP-1",
+      "file": "backend/economics/ltv.py",
+      "line": 189,
+      "status": "verified",
+      "reason": ""
+    },
+    {
+      "id": "W1-F1",
+      "file": "backend/economics/kernel.py",
+      "line": 272,
+      "status": "verified",
+      "reason": ""
+    },
+    {
+      "id": "W1-F2",
+      "file": "backend/economics/kernel.py",
+      "line": 693,
+      "status": "verified",
+      "reason": ""
+    },
+    {
+      "id": "W1-F3",
+      "file": "backend/economics/kernel.py",
+      "line": 227,
+      "status": "verified",
+      "reason": ""
+    },
+    {
+      "id": "W1-F4",
+      "file": "backend/economics/kernel.py",
+      "line": 319,
+      "status": "verified",
+      "reason": ""
+    },
+    {
+      "id": "W1-F5",
+      "file": "backend/economics/kernel.py",
+      "line": 546,
+      "status": "verified",
+      "reason": ""
+    },
+    {
+      "id": "W1-F6",
+      "file": "backend/economics/kernel.py",
+      "line": 166,
+      "status": "verified",
+      "reason": ""
+    },
+    {
+      "id": "W3-F1",
+      "file": "backend/events/replay_certification.py",
+      "line": 18,
+      "status": "verified",
+      "reason": ""
+    },
+    {
+      "id": "W3-F2",
+      "file": "backend/events/replay_certification.py",
+      "line": 33,
+      "status": "verified",
+      "reason": ""
+    },
+    {
+      "id": "W3-F3",
+      "file": "backend/contracts/events.py",
+      "line": 23,
+      "status": "verified",
+      "reason": ""
+    },
+    {
+      "id": "W3-F4",
+      "file": "backend/contracts/events.py",
+      "line": 34,
+      "status": "verified",
+      "reason": ""
+    },
+    {
+      "id": "W3-F5",
+      "file": "backend/events/replay_certification.py",
+      "line": 9,
+      "status": "verified",
+      "reason": ""
+    },
+    {
+      "id": "W3-F6",
+      "file": "backend/pubsub/broker.py",
+      "line": 35,
+      "status": "verified",
+      "reason": ""
+    },
+    {
+      "id": "W3-N1",
+      "file": "backend/events/replay_certification.py",
+      "line": 17,
+      "status": "verified",
+      "reason": ""
+    }
+  ]
+}
