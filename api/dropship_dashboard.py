@@ -577,4 +577,39 @@ async def get_credentials_needed() -> dict:
     }
 
 
+# ── Launch proposals (operator approval for real-money launches) ─────────────
+
+@router.get("/proposals", dependencies=_READ)
+def list_launch_proposals(status: str = Query("pending")):
+    """Products the cycle ranked first and staged for approval, with the
+    current launch rules and profit-based daily cap."""
+    from backend.dropship import launch_policy as policy
+    from backend.risk.profit_budget import budget_status
+    return {
+        "proposals": [{k: p.get(k) for k in ("id", "product", "rank_score", "budget_daily",
+                                             "platforms", "status", "ts")}
+                      for p in policy.list_proposals(status or None)],
+        "launch_block_reason": policy.launch_block_reason(),
+        "live_problems": policy.live_readiness(),
+        "budget": budget_status(),
+    }
+
+
+@router.post("/proposals/{proposal_id}/approve", dependencies=_EXECUTE)
+def approve_launch_proposal(proposal_id: str):
+    """Build and launch an approved proposal (commerce execution gate). The
+    live-stage checks, trial rules, the daily cap and the risk gate's
+    live-action approval all still apply, so with live actions off the
+    campaigns are created in dry-run only."""
+    from backend.dropship import launch_policy as policy
+    return policy.approve_proposal(proposal_id)
+
+
+@router.post("/proposals/{proposal_id}/reject", dependencies=_EXECUTE)
+def reject_launch_proposal(proposal_id: str):
+    from backend.dropship import launch_policy as policy
+    found = policy.reject_proposal(proposal_id)
+    return {"status": "ok" if found else "not_found"}
+
+
 __all__ = ["router", "_safe_error", "_log_failure"]

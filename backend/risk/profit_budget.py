@@ -1,0 +1,124 @@
+"""backend.risk.profit_budget — the daily ad-spend cap for real money.
+
+Rule (set by the owner, Dec 2026):
+
+* The cap starts at a fixed base of $10/day (DROPSHIP_BASE_DAILY_CAP).
+* It only grows with realised profit: daily cap = max(base, 15% of
+  realised net profit to date) (DROPSHIP_PROFIT_BUDGET_SHARE).
+
+"Realised net profit" is deliberately conservative, so the cap can never
+grow on numbers that are not real money:
+
+  revenue      order amounts of orders that reached the supplier
+               (PLACED, SHIPPED, DELIVERED); refunded, failed and
+               not-yet-fulfilled orders count for nothing
+  - goods      catalog landed cost x qty for those orders
+  - fees       payment fees (MARGIN_PAYMENT_FEE_PCT / _FIXED)
+  - ad spend   real (non-dry-run) ad spend from the campaign metric log,
+               one figure per campaign per day (the largest reported)
+
+Any error while computing profit yields 0, so the cap falls back to the
+base, never above it. This module only reads; the gate applies the cap.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import time
+from typing import Any
+
+_log = logging.getLogger(__name__)
+
+_COUNTED_STATUSES = ("PLACED", "SHIPPED", "DELIVERED")
+
+
+def base_daily_cap() -> float:
+    try:
+        return max(0.0, float(os.getenv("DROPSHIP_BASE_DAILY_CAP", "10")))
+    except ValueError:
+        return 10.0
+
+
+def profit_share() -> float:
+    try:
+        share = float(os.getenv("DROPSHIP_PROFIT_BUDGET_SHARE", "0.15"))
+    except ValueError:
+        share = 0.15
+    return min(max(share, 0.0), 1.0)
+
+
+def _order_profit() -> tuple[float, float, float, int]:
+    """(revenue, goods_cost, fees, order_count) for counted orders."""
+    from backend.data.repositories.order_repository import order_repository
+    from backend.commerce.catalog import product_catalog
+    fee_pct = float(os.getenv("MARGIN_PAYMENT_FEE_PCT", "0.029"))
+    fee_fixed = float(os.getenv("MARGIN_PAYMENT_FEE_FIXED", "0.30"))
+    revenue = goods = fees = 0.0
+    count = 0
+    for status in _COUNTED_STATUSES:
+        for order in order_repository.orders_by_status(status, limit=100_000):
+            if str(order.order_id).startswith("dry"):
+                continue
+            entry = product_catalog.get(order.product_id)
+            landed = float(getattr(entry, "landed_cost", 0.0) or 0.0) if entry else 0.0
+            if landed <= 0:
+                # Unknown cost: count the order as zero profit, never as pure profit.
+                continue
+            amount = float(order.amount or 0.0)
+            revenue += amount
+            goods += landed * int(order.qty or 1)
+            fees += amount * fee_pct + fee_fixed
+            count += 1
+    return revenue, goods, fees, count
+
+
+def _real_ad_spend() -> float:
+    """Real ad spend to date: per campaign per UTC day, the largest figure
+    the platform reported (ingestion logs a rolling 24h total repeatedly)."""
+    from backend.metrics.campaign_metrics import _read_rows
+    per_day: dict[tuple[str, str], float] = {}
+    for row in _read_rows(0.0):
+        cid = str(row.get("campaign_id", "") or "")
+        if not cid or cid.startswith("dry"):
+            continue
+        day = time.strftime("%Y-%m-%d", time.gmtime(float(row.get("timestamp", 0) or 0)))
+        spend = float(row.get("spend_usd", 0.0) or 0.0)
+        key = (cid, day)
+        if spend > per_day.get(key, 0.0):
+            per_day[key] = spend
+    return sum(per_day.values())
+
+
+def realized_profit() -> dict[str, Any]:
+    """Breakdown of realised net profit to date. Never raises."""
+    try:
+        revenue, goods, fees, count = _order_profit()
+        ad_spend = _real_ad_spend()
+        profit = revenue - goods - fees - ad_spend
+        return {"revenue": round(revenue, 2), "goods_cost": round(goods, 2),
+                "fees": round(fees, 2), "ad_spend": round(ad_spend, 2),
+                "orders": count, "net_profit": round(profit, 2), "error": ""}
+    except Exception as exc:
+        _log.warning("profit_budget_profit_unavailable error=%s", exc)
+        return {"revenue": 0.0, "goods_cost": 0.0, "fees": 0.0, "ad_spend": 0.0,
+                "orders": 0, "net_profit": 0.0, "error": str(exc)}
+
+
+def daily_cap(net_profit: float | None = None) -> float:
+    """Today's ad-spend cap in USD: max(base, share x realised net profit)."""
+    if net_profit is None:
+        net_profit = realized_profit()["net_profit"]
+    return round(max(base_daily_cap(), profit_share() * max(0.0, float(net_profit))), 2)
+
+
+def budget_status() -> dict[str, Any]:
+    profit = realized_profit()
+    return {
+        "base_daily_cap": base_daily_cap(),
+        "profit_share": profit_share(),
+        "daily_cap": daily_cap(profit["net_profit"]),
+        "profit": profit,
+    }
+
+
+__all__ = ["base_daily_cap", "profit_share", "realized_profit", "daily_cap", "budget_status"]

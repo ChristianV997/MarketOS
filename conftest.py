@@ -117,3 +117,20 @@ def sign_in_operator(monkeypatch):
             monkeypatch.setitem(app.dependency_overrides, gate, lambda: operator)
 
     return sign_in
+
+# Launch-policy state (trial in progress, launch gap, proposals, learned
+# winners) would otherwise carry from one test's dropship cycle into the
+# next and block its launch, since the temp state dir is session-scoped.
+_PER_TEST_STATE_FILES = (
+    "dropship_launches.json", "dropship_proposals.json", "dropship_learning.json",
+)
+
+
+@pytest.fixture(autouse=True)
+def _reset_dropship_launch_state():
+    for name in _PER_TEST_STATE_FILES:
+        try:
+            os.remove(os.path.join(_TEST_STATE_DIR, name))
+        except FileNotFoundError:
+            pass
+    yield
