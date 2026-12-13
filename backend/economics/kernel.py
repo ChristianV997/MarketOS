@@ -209,7 +209,7 @@ class Money:
         if not isinstance(other, Money) or self.currency != other.currency:
             raise CurrencyMismatchError()
 
-    def _derived(self, amount: Decimal) -> "Money":
+    def _derived(self, amount: Decimal, evidence_state: str | None = None) -> "Money":
         return Money(
             amount,
             self.currency,
@@ -217,16 +217,16 @@ class Money:
             tax_inclusion_state=self.tax_inclusion_state,
             evidence_ref=self.evidence_ref,
             provenance="derived",
-            evidence_state=self.evidence_state,
+            evidence_state=self.evidence_state if evidence_state is None else evidence_state,
         )
 
     def __add__(self, other: "Money") -> "Money":
         self._assert_same_currency(other)
-        return self._derived(self.amount + other.amount)
+        return self._derived(self.amount + other.amount, _weakest_state(self.evidence_state, other.evidence_state))
 
     def __sub__(self, other: "Money") -> "Money":
         self._assert_same_currency(other)
-        return self._derived(self.amount - other.amount)
+        return self._derived(self.amount - other.amount, _weakest_state(self.evidence_state, other.evidence_state))
 
     def multiply(self, factor: Decimal | int | str | float) -> "Money":
         return self._derived(self.amount * _decimal(factor, "factor"))
@@ -238,8 +238,8 @@ class Money:
         return self._derived(self.amount / value)
 
     @classmethod
-    def zero(cls, currency: str, *, source: str = "assumed") -> "Money":
-        return cls(_ZERO, currency, source=source, provenance=source, evidence_state="unknown")
+    def zero(cls, currency: str, *, source: str = "assumed", evidence_state: str = "unknown") -> "Money":
+        return cls(_ZERO, currency, source=source, provenance=source, evidence_state=evidence_state)
 
     def convert(
         self,
@@ -269,7 +269,7 @@ class Money:
             tax_inclusion_state=self.tax_inclusion_state,
             evidence_ref=self.evidence_ref,
             provenance="explicit_fx",
-            evidence_state=self.evidence_state,
+            evidence_state=_capped_for_source(self.evidence_state, source),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -316,7 +316,7 @@ class MarketLane:
     destination_country: str
     destination_region: str = ""
     currency: str = "MXN"
-    tax_rate: Decimal | int | str | float = _ZERO
+    tax_rate: Decimal | int | str | float | None = None  # None: no tax rate supplied, so tax_rate is listed as missing (FIN-011)
     duty_rate: Decimal | int | str | float = _ZERO
     brokerage_fee: Money | None = None
     payment_fee_rate: Decimal | None = None
@@ -345,7 +345,7 @@ class MarketLane:
         for name in ("lane_id", "origin", "ship_from", "warehouse", "destination_country", "destination_region", "return_destination", "delivery_promise", "support_language"):
             _text(getattr(self, name), name, allow_empty=name in {"destination_region", "return_destination", "delivery_promise"})
         object.__setattr__(self, "currency", _currency(self.currency))
-        object.__setattr__(self, "tax_rate", _rate(self.tax_rate, "tax rate", allow_none=False))
+        object.__setattr__(self, "tax_rate", _rate(self.tax_rate, "tax rate", allow_none=True))
         object.__setattr__(self, "duty_rate", _rate(self.duty_rate, "duty rate", allow_none=False))
         for name in ("payment_fee_rate", "platform_fee_rate", "marketplace_fee_rate"):
             object.__setattr__(self, name, _rate(getattr(self, name), name, allow_none=True))
@@ -372,7 +372,7 @@ class MarketLane:
             "destination_country": self.destination_country,
             "destination_region": self.destination_region,
             "currency": self.currency,
-            "tax_rate": str(self.tax_rate),
+            "tax_rate": str(self.tax_rate) if self.tax_rate is not None else "unknown",
             "duty_rate": str(self.duty_rate),
             "brokerage_fee": self.brokerage_fee.to_dict() if self.brokerage_fee else None,
             "payment_fee_rate": str(self.payment_fee_rate) if self.payment_fee_rate is not None else "unknown",
@@ -418,6 +418,10 @@ class UnitEconomicsAssumptions:
     refund_lag_days: Decimal | int | str | float = _ZERO
     target_margin_rate: Decimal | int | str | float = Decimal("0.20")
     evidence_refs: tuple[EvidenceRef, ...] = ()
+    # Additive per-order amounts, not rates. duty_amount is added to the rate-based duty;
+    # refusal_reserve is added to the return reserve. Non-proportional geo layers enter here.
+    duty_amount: Money | None = None
+    refusal_reserve: Money | None = None
 
     def __post_init__(self) -> None:
         for name in ("payment_fee_rate", "platform_fee_rate", "marketplace_fee_rate", "affiliate_fee_rate", "tax_rate", "duty_rate", "return_rate", "defect_rate", "warranty_rate", "support_reserve_rate", "chargeback_rate", "fx_reserve_rate", "discount_rate", "conversion_rate", "target_margin_rate"):
@@ -427,7 +431,7 @@ class UnitEconomicsAssumptions:
         if lag < _ZERO:
             raise EconomicsError("invalid refund lag days")
         object.__setattr__(self, "refund_lag_days", lag)
-        for name in ("supplier_shipping", "domestic_shipping", "international_shipping", "brokerage_fee", "payment_fee_fixed", "platform_fee_fixed", "ad_spend", "cac"):
+        for name in ("supplier_shipping", "domestic_shipping", "international_shipping", "brokerage_fee", "payment_fee_fixed", "platform_fee_fixed", "ad_spend", "cac", "duty_amount", "refusal_reserve"):
             value = getattr(self, name)
             if value is not None and not isinstance(value, Money):
                 raise EconomicsError(f"invalid {name}")
@@ -515,8 +519,9 @@ class UnitEconomicsResult:
         return result
 
 
-def _zero(currency: str, name: str) -> Money:
-    return Money.zero(currency, source=f"assumed_{name}")
+# A default-zero placeholder for a missing input is evidence_state "missing", never "verified".
+def _zero(currency: str, name: str, evidence_state: str = "missing") -> Money:
+    return Money.zero(currency, source=f"assumed_{name}", evidence_state=evidence_state)
 
 
 def _resolve_money(value: Money | None, currency: str, name: str, missing: list[str]) -> Money:
@@ -554,6 +559,42 @@ def _evidence_state(refs: Iterable[EvidenceRef]) -> str:
     return "observed"
 
 
+# Evidence combines at the weakest state involved (FIN-008, FIN-009, FIN-010).
+# Ranks run from weakest (0) to strongest (6); every name in EVIDENCE_STATES has a rank.
+_EVIDENCE_RANK = {
+    "rejected": 0,
+    "unknown": 0,
+    "missing": 0,
+    "stale": 1,
+    "simulated": 2,
+    "fixture": 2,
+    "assumed": 3,
+    "derived": 3,
+    "observed": 4,
+    "live_readonly": 5,
+    "verified": 6,
+}
+_FIXTURE_FX_TOKENS = ("fixture", "simulated", "assumed")
+
+
+def _weakest_state(*states: str) -> str:
+    """Weakest of the given states. "missing" is neutral: it adds neither evidence nor weakness, so a
+    missing input cannot lower a total built from provided inputs (FIN-009). All-missing stays missing."""
+    if not states:
+        raise EconomicsError("no evidence states")
+    present = [state for state in states if state != "missing"]
+    if not present:
+        return "missing"
+    return min(present, key=lambda state: (_EVIDENCE_RANK[state], state))
+
+
+def _capped_for_source(state: str, source: str) -> str:
+    """A rate from a fixture, simulated or assumed source cannot carry verified evidence. Matched on name
+    tokens, so a source such as "fixture_fx" is capped like "fixture" (FIN-008)."""
+    name = str(source).strip().lower()
+    return _weakest_state(state, "assumed") if any(token in name for token in _FIXTURE_FX_TOKENS) else state
+
+
 def _ratio(numerator: Decimal, denominator: Decimal) -> Decimal | None:
     return numerator / denominator if denominator > _ZERO else None
 
@@ -580,6 +621,32 @@ def calculate_unit_economics(
     if lane is not None and lane.currency != price.currency:
         raise CurrencyMismatchError()
 
+    # Only provided Money inputs count toward the result's evidence_state (FIN-009). A missing
+    # (default-zero) input is listed in missing_inputs and keeps evidence_state "unknown"; any
+    # derived amount that includes it inherits "unknown" under the weakest-operand rule (FIN-010).
+    provided_money = [
+        price,
+        product_cost,
+        *(
+            item
+            for item in (
+                assumptions.supplier_shipping,
+                assumptions.domestic_shipping,
+                assumptions.international_shipping,
+                assumptions.brokerage_fee,
+                assumptions.payment_fee_fixed,
+                assumptions.platform_fee_fixed,
+                assumptions.ad_spend,
+                assumptions.cac,
+                assumptions.duty_amount,
+                assumptions.refusal_reserve,
+                lane.brokerage_fee if lane else None,
+                lane.payment_fee_fixed if lane else None,
+            )
+            if item is not None
+        ),
+    ]
+    floor = _weakest_state(*(item.evidence_state for item in provided_money))
     missing: list[str] = []
     currency = price.currency
     supplier_shipping = _resolve_money(assumptions.supplier_shipping, currency, "supplier_shipping", missing)
@@ -634,12 +701,17 @@ def calculate_unit_economics(
     net_sales = price.multiply(_ONE - discount_rate)
     landed = product_cost + supplier_shipping + domestic_shipping + international_shipping
     duty = landed.multiply(duty_rate)
-    tax = _zero(currency, "tax") if price_tax_state == "inclusive" else net_sales.multiply(tax_rate)
+    if assumptions.duty_amount is not None:
+        duty = duty + _resolve_money(assumptions.duty_amount, currency, "duty_amount", missing)
+    # Inclusive tax is zero because the price already contains it, so it takes the price's evidence.
+    tax = _zero(currency, "tax", price.evidence_state) if price_tax_state == "inclusive" else net_sales.multiply(tax_rate)
     payment_fees = net_sales.multiply(payment_rate) + payment_fixed
     platform_fees = net_sales.multiply(platform_rate) + platform_fixed
     marketplace_fees = net_sales.multiply(marketplace_rate)
     affiliate_fees = net_sales.multiply(affiliate_rate)
     return_reserve = net_sales.multiply(return_rate)
+    if assumptions.refusal_reserve is not None:
+        return_reserve = return_reserve + _resolve_money(assumptions.refusal_reserve, currency, "refusal_reserve", missing)
     defect_reserve = product_cost.multiply(defect_rate)
     warranty_reserve = product_cost.multiply(warranty_rate)
     support_reserve = net_sales.multiply(support_rate)
@@ -690,7 +762,7 @@ def calculate_unit_economics(
         target_roas=target_roas,
         cash_required_per_order=cash_required,
         refund_lag_exposure=refund_lag_exposure,
-        evidence_state=_evidence_state(refs),
+        evidence_state=_weakest_state(_evidence_state(refs), floor),
         evidence_refs=refs,
         missing_inputs=tuple(dict.fromkeys(missing)),
     )

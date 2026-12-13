@@ -20,8 +20,8 @@ from backend.economics import (
 )
 
 
-def _money(amount: str, currency: str = "MXN", evidence: EvidenceRef | None = None, *, tax: str = "unknown") -> Money:
-    return Money(amount, currency, source="fixture", provenance="fixture", evidence_ref=evidence, tax_inclusion_state=tax)
+def _money(amount: str, currency: str = "MXN", evidence: EvidenceRef | None = None, *, tax: str = "unknown", state: str = "unknown") -> Money:
+    return Money(amount, currency, source="fixture", provenance="fixture", evidence_ref=evidence, tax_inclusion_state=tax, evidence_state=state)
 
 
 def test_money_uses_exact_decimal_arithmetic_and_round_trips():
@@ -68,25 +68,25 @@ def test_full_lane_economics_is_exact_and_evidence_bound():
     evidence = EvidenceRef("lane-evidence", source_type="fixture", evidence_state="verified", human_confirmed=True)
     lane = MarketLane(
         "cn-mx", "CN", "CN", "fixture-warehouse", "MX", destination_region="JAL",
-        currency="MXN", tax_rate="0.16", duty_rate="0.05", brokerage_fee=_money("3", evidence=evidence),
+        currency="MXN", tax_rate="0.16", duty_rate="0.05", brokerage_fee=_money("3", evidence=evidence, state="verified"),
         payment_fee_rate="0.03", platform_fee_rate="0.02", marketplace_fee_rate="0.015",
         return_destination="MX", delivery_promise="7-14 days", support_language="es",
         marketplace_permissions=("own_store",), compliance=("fixture_review",), evidence_refs=(evidence,),
         tax_inclusion_state="exclusive",
     )
     assumptions = UnitEconomicsAssumptions(
-        supplier_shipping=_money("5", evidence=evidence),
-        domestic_shipping=_money("3", evidence=evidence),
-        international_shipping=_money("2", evidence=evidence),
-        payment_fee_fixed=_money("1", evidence=evidence),
-        platform_fee_fixed=_money("0", evidence=evidence),
+        supplier_shipping=_money("5", evidence=evidence, state="verified"),
+        domestic_shipping=_money("3", evidence=evidence, state="verified"),
+        international_shipping=_money("2", evidence=evidence, state="verified"),
+        payment_fee_fixed=_money("1", evidence=evidence, state="verified"),
+        platform_fee_fixed=_money("0", evidence=evidence, state="verified"),
         return_rate="0.02", defect_rate="0.01", warranty_rate="0.005", support_reserve_rate="0.005",
         chargeback_rate="0.003", fx_reserve_rate="0.01", affiliate_fee_rate="0.01",
         tax_rate="0.16", duty_rate="0.05", payment_fee_rate="0.03", platform_fee_rate="0.02",
-        marketplace_fee_rate="0.015", discount_rate="0", cac=_money("15", evidence=evidence),
+        marketplace_fee_rate="0.015", discount_rate="0", cac=_money("15", evidence=evidence, state="verified"),
         refund_lag_days="12", target_margin_rate="0.20", evidence_refs=(evidence,),
     )
-    result = calculate_unit_economics(_money("100", evidence=evidence, tax="exclusive"), _money("20", evidence=evidence), lane=lane, assumptions=assumptions)
+    result = calculate_unit_economics(_money("100", evidence=evidence, state="verified", tax="exclusive"), _money("20", evidence=evidence, state="verified"), lane=lane, assumptions=assumptions)
     assert result.contribution_before_cac.amount == Decimal("37.279")
     assert result.contribution_after_cac.amount == Decimal("22.279")
     assert result.tax.amount == Decimal("16.00")
@@ -194,3 +194,69 @@ def test_service_economics_preserves_unprovided_client_impact_as_unknown():
             ad_spend=Money("0", "USD"),
             delivery_hours="5",
         )
+
+
+def _bound(evidence: EvidenceRef) -> UnitEconomicsAssumptions:
+    return UnitEconomicsAssumptions(evidence_refs=(evidence,))
+
+
+def test_result_evidence_is_capped_by_the_weakest_provided_input_fin009():
+    verified_ref = EvidenceRef("ev-verified", source_type="fixture", evidence_state="verified", human_confirmed=True)
+    price = _money("100", state="verified")
+    assumptions = _bound(verified_ref)
+    assert calculate_unit_economics(price, _money("20", state="verified"), assumptions=assumptions).evidence_state == "verified"
+    assert calculate_unit_economics(price, _money("20", state="fixture"), assumptions=assumptions).evidence_state == "fixture"
+    assert calculate_unit_economics(price, _money("20"), assumptions=assumptions).evidence_state == "unknown"
+
+
+def test_missing_inputs_are_listed_without_weakening_provided_evidence_fin009():
+    verified_ref = EvidenceRef("ev-verified", source_type="fixture", evidence_state="verified", human_confirmed=True)
+    result = calculate_unit_economics(_money("100", state="verified"), _money("20", state="verified"), assumptions=_bound(verified_ref))
+    assert "supplier_shipping" in result.missing_inputs
+    assert result.supplier_shipping.evidence_state == "missing"
+    assert result.contribution_before_cac.evidence_state == "verified"
+    assert result.evidence_state == "verified"
+
+
+def test_derived_money_takes_the_weaker_operand_state_in_either_order_fin010():
+    verified = _money("10", state="verified")
+    fixture = _money("4", state="fixture")
+    assert (verified + fixture).evidence_state == "fixture"
+    assert (fixture + verified).evidence_state == "fixture"
+    assert (verified - fixture).evidence_state == "fixture"
+    assert (verified - fixture).amount == Decimal("6")
+    assert (fixture - verified).evidence_state == "fixture"
+    assert (verified + _money("1", state="verified")).evidence_state == "verified"
+    placeholder = Money.zero("MXN", evidence_state="missing")
+    assert (verified + placeholder).evidence_state == "verified"
+
+
+def test_fx_conversion_from_a_fixture_or_assumed_source_is_capped_fin008():
+    base = _money("100", state="verified")
+    rate = dict(exchange_rate="0.9", exchange_rate_timestamp="2026-12-13T00:00:00Z", uncertainty="0.01")
+    assert base.convert("EUR", source="explicit", **rate).evidence_state == "verified"
+    assert base.convert("EUR", source="fixture", **rate).evidence_state == "assumed"
+    assert base.convert("EUR", source="fixture_fx", **rate).evidence_state == "assumed"
+    assert base.convert("EUR", source="assumed", **rate).evidence_state == "assumed"
+
+
+def test_duty_and_refusal_reserve_are_charged_by_the_kernel_fin002():
+    assumptions = UnitEconomicsAssumptions(duty_amount=_money("5"), refusal_reserve=_money("2"))
+    result = calculate_unit_economics(_money("100"), _money("20"), assumptions=assumptions)
+    assert result.duty.amount == Decimal("5")
+    assert result.return_reserve.amount == Decimal("2")
+
+
+def test_lane_without_a_tax_rate_is_missing_not_zero_fin011():
+    lane = MarketLane("cn-mx", "CN", "CN", "fixture-warehouse", "MX", currency="MXN")
+    assert lane.tax_rate is None
+    assert lane.to_dict()["tax_rate"] == "unknown"
+    assert "tax_rate" in calculate_unit_economics(_money("100"), _money("20"), lane=lane).missing_inputs
+    zero_rate_lane = MarketLane("cn-mx", "CN", "CN", "fixture-warehouse", "MX", currency="MXN", tax_rate="0")
+    assert "tax_rate" not in calculate_unit_economics(_money("100"), _money("20"), lane=zero_rate_lane).missing_inputs
+
+
+def test_evidence_rank_covers_every_evidence_state():
+    from backend.economics.kernel import EVIDENCE_STATES, _EVIDENCE_RANK
+
+    assert set(_EVIDENCE_RANK) == set(EVIDENCE_STATES)

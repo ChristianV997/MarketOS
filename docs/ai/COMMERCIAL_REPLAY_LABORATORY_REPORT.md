@@ -36,12 +36,14 @@ The evaluation reports fixture/dry-run measurements. It does not claim commercia
 
 ### Scenario Outcome Details & Gate Verification
 
+Re-pinned 2026-12-13 after the money fixes FIN-009 and FIN-010. The aggregate hashes below changed because `contribution_before_cac` at event 4 now carries evidence state `unknown` (the scenarios declare `payment_fee_fixed` without an evidence state). Numbers, stages and certification fields are unchanged. Record: `docs/ai/agent_org/pilots/money-fixes-2026-12-13.md`.
+
 #### Scenario: `hydroponics_positive_candidate`
 - **Candidate ID:** `hydroponics-nutrient-kit`
 - **Achieved Stage:** `scale_candidate` (Expected: `scale_candidate`)
 - **Blockers Encountered:** `None (Fully Promoted)`
 - **Terminal Event Replay Hash:** `20cb02d5de4c57a01525fc94efd18ce2681e4b8ba4083c2aa59d71ffd17ef783`
-- **Aggregate `Event.replay_hash` sequence:** `6fb5335152136dd144dce4f9409c9556b73586e2000909d341642b322e448043`
+- **Aggregate `Event.replay_hash` sequence:** `8227bd446181887a9ab5f2496fbdf0e40a82275b60fa21a563d84cad96025a0d`
 - **Evidence:** `observed` (builder `observed`)
 - **Event scope:** `commerce_lifecycle` (17 events)
 - **Replay Match:** dual-run sequences equal `True`
@@ -51,7 +53,7 @@ The evaluation reports fixture/dry-run measurements. It does not claim commercia
 - **Achieved Stage:** `supplier_validated` (Expected: `supplier_validated`)
 - **Blockers Encountered:** `['support_owner', 'unknown_support_owner']`
 - **Terminal Event Replay Hash:** `122f7c13b66bfda7abd14adf443b98de763b3fb8ee7ef63f66a9bb810c93941d`
-- **Aggregate `Event.replay_hash` sequence:** `454324ce4704c1e2c962c966e72a93f3bdc21179cd55db2f8d65441b772095ac`
+- **Aggregate `Event.replay_hash` sequence:** `a6856d1ecbf7eb623aa1a78f40b58390932d5ef0b714c44473335c631bdfba56`
 - **Evidence:** `observed` (builder `observed`)
 - **Event scope:** `commerce_lifecycle` (17 events)
 - **Replay Match:** dual-run sequences equal `True`
@@ -61,7 +63,7 @@ The evaluation reports fixture/dry-run measurements. It does not claim commercia
 - **Achieved Stage:** `economics_screened` (Expected: `economics_screened`)
 - **Blockers Encountered:** `['compliance', 'evidence_state_insufficient_for_stage:fixture', 'support_owner', 'unknown_support_owner']`
 - **Terminal Event Replay Hash:** `056abd6082b649d5edd04a1959c48b2b3598d5e8f00b38ce86a49c798e094354`
-- **Aggregate `Event.replay_hash` sequence:** `44ea844bac5e4822416ca71cb9ebf59af8b3c46b4a1ceb01a56a86cae538f3e9`
+- **Aggregate `Event.replay_hash` sequence:** `701f83400d0134ba67523aa1c45580eb384dc220c863874fc8623119d09bb3a0`
 - **Evidence:** `fixture` (builder `fixture`)
 - **Event scope:** `commerce_lifecycle` (17 events)
 - **Replay Match:** dual-run sequences equal `True`
@@ -71,7 +73,7 @@ The evaluation reports fixture/dry-run measurements. It does not claim commercia
 - **Achieved Stage:** `supplier_terms_pending` (Expected: `supplier_terms_pending`)
 - **Blockers Encountered:** `['competition', 'economics']`
 - **Terminal Event Replay Hash:** `7fc7b5d9f737091ec58bf397376b03daad7b788e2a1b0f5afd9e21b28c5789ee`
-- **Aggregate `Event.replay_hash` sequence:** `b19c522f0ecc954a268a7369634f1013f49f2b9f2387250fc396805416131aa4`
+- **Aggregate `Event.replay_hash` sequence:** `c035e0f32b866d19228a0fbf1208fdf4d380f70606c6ec5aaf7a206d5210ab79`
 - **Evidence:** `observed` (builder `observed`)
 - **Event scope:** `commerce_lifecycle` (17 events)
 - **Replay Match:** dual-run sequences equal `True`
@@ -81,7 +83,7 @@ The evaluation reports fixture/dry-run measurements. It does not claim commercia
 - **Achieved Stage:** `supplier_validated` (Expected: `supplier_validated`)
 - **Blockers Encountered:** `['return_route', 'unknown_return_owner', 'unknown_warranty_owner', 'warranty_route']`
 - **Terminal Event Replay Hash:** `ba495e3bec2db1958fb92e5ca57976dafcda152587a672ddedf132de3cdb885f`
-- **Aggregate `Event.replay_hash` sequence:** `f9d709c9366b35985f15cbf0018e741a530f5250567a335a7407d471d37c13fe`
+- **Aggregate `Event.replay_hash` sequence:** `90b4132c139bf035068389e3c8f41836b1d5463b3e7634878857497a7274533c`
 - **Evidence:** `observed` (builder `observed`)
 - **Event scope:** `commerce_lifecycle` (17 events)
 - **Replay Match:** dual-run sequences equal `True`

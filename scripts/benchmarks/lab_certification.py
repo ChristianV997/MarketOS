@@ -40,11 +40,11 @@ THIRTEEN_INVARIANT_KEYS = (
     "no_mutations",
 )
 PUBLISHED_COMMERCE_AGGREGATE_HASHES = {
-    "hydroponics_positive_candidate": "6fb5335152136dd144dce4f9409c9556b73586e2000909d341642b322e448043",
-    "smart_pet_support_burden_candidate": "454324ce4704c1e2c962c966e72a93f3bdc21179cd55db2f8d65441b772095ac",
-    "solar_4g_security_blocked_candidate": "44ea844bac5e4822416ca71cb9ebf59af8b3c46b4a1ceb01a56a86cae538f3e9",
-    "commodity_electronics_rejected_candidate": "b19c522f0ecc954a268a7369634f1013f49f2b9f2387250fc396805416131aa4",
-    "high_ticket_deferred_candidate": "f9d709c9366b35985f15cbf0018e741a530f5250567a335a7407d471d37c13fe",
+    "hydroponics_positive_candidate": "8227bd446181887a9ab5f2496fbdf0e40a82275b60fa21a563d84cad96025a0d",
+    "smart_pet_support_burden_candidate": "a6856d1ecbf7eb623aa1a78f40b58390932d5ef0b714c44473335c631bdfba56",
+    "solar_4g_security_blocked_candidate": "701f83400d0134ba67523aa1c45580eb384dc220c863874fc8623119d09bb3a0",
+    "commodity_electronics_rejected_candidate": "c035e0f32b866d19228a0fbf1208fdf4d380f70606c6ec5aaf7a206d5210ab79",
+    "high_ticket_deferred_candidate": "90b4132c139bf035068389e3c8f41836b1d5463b3e7634878857497a7274533c",
 }
 
 

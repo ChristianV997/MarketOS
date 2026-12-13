@@ -6,7 +6,7 @@ dropship order carries:
   supplier cost + shipping        (landed cost)
   payment processing              (pct + fixed, Stripe/Shopify Payments style)
   platform subscription           (amortized over expected monthly revenue)
-  returns/refunds                 (expected loss rate on gross margin)
+  returns/refunds                 (expected loss rate on retail price, via the kernel)
   customer acquisition            (ad spend / expected orders)
 
 Thresholds are deliberately conservative: a product only reads "profitable"
@@ -45,15 +45,16 @@ from decimal import Decimal
 
 from backend.economics import Money, UnitEconomicsAssumptions
 from backend.economics import calculate_unit_economics as calculate_canonical_unit_economics
+from backend.economics.margin_ratios import BREAKEVEN_PCT as _BREAKEVEN_PCT
+from backend.economics.margin_ratios import PROFITABLE_PCT as _PROFITABLE_PCT
+from backend.economics.margin_ratios import geo_margin_adjusted_roas  # noqa: F401  (re-exported; agents/hierarchy.py imports it from here)
 
 # Platform fee model (Shopify Basic defaults; env-tunable per deployment)
 _PAYMENT_FEE_PCT   = float(os.getenv("MARGIN_PAYMENT_FEE_PCT", "0.029"))
 _PAYMENT_FEE_FIXED = float(os.getenv("MARGIN_PAYMENT_FEE_FIXED", "0.30"))
 _PLATFORM_MONTHLY  = float(os.getenv("MARGIN_PLATFORM_MONTHLY", "29.0"))
 
-# Verdict thresholds on net margin percentage
-_PROFITABLE_PCT = float(os.getenv("MARGIN_PROFITABLE_PCT", "15.0"))
-_BREAKEVEN_PCT  = float(os.getenv("MARGIN_BREAKEVEN_PCT", "5.0"))
+# Verdict thresholds (PROFITABLE_PCT, BREAKEVEN_PCT) live in backend.economics.margin_ratios.
 
 # ── Phase 6a: category-aware return rates ──────────────────────────────────
 # Seeded from public dropshipping-industry benchmarks; "general" (12%)
@@ -95,6 +96,83 @@ def category_return_rate(category: str = "general") -> float:
         return category_prior(category, "return_proxy", legacy)
     except Exception:
         return legacy
+
+
+def _margin_row(
+    supplier_cost: float,
+    retail_price: float,
+    shipping_cost: float,
+    monthly_ad_spend: float,
+    expected_monthly_revenue: float,
+    return_rate: float,
+    payment_fee_pct: float,
+    payment_fee_fixed: float,
+    platform_monthly_fee: float,
+    *,
+    duty: float = 0.0,
+    handling_fee: float = 0.0,
+    refusal_loss: float = 0.0,
+) -> dict:
+    """One per-order margin row from a single kernel call (retail_price > 0).
+
+    The legacy inputs enter backend.economics unchanged. The return loss is the
+    kernel's return reserve on the retail price, and net margin is the kernel's
+    contribution after CAC (FIN-001). The geo-only layers (duty, COD handling,
+    refusal loss) enter as additive kernel inputs, so calculate_margin_geo does
+    not subtract them outside the kernel (FIN-002).
+    """
+    expected_orders = max(Decimal(str(expected_monthly_revenue)) / Decimal(str(retail_price)), Decimal("1"))
+    landed_cost = supplier_cost + shipping_cost
+    gross_margin = retail_price - landed_cost
+    cac = monthly_ad_spend / float(expected_orders)
+    adapter = "legacy_margin_adapter"
+    canonical = calculate_canonical_unit_economics(
+        Money(retail_price, "USD", source=adapter, provenance="assumed"),
+        Money(max(supplier_cost, 0.0), "USD", source=adapter, provenance="assumed"),
+        assumptions=UnitEconomicsAssumptions(
+            supplier_shipping=Money(max(shipping_cost, 0.0), "USD", source=adapter, provenance="assumed"),
+            duty_amount=Money(Decimal(str(max(duty, 0.0))), "USD", source=adapter, provenance="assumed"),
+            payment_fee_rate=Decimal(str(max(payment_fee_pct, 0.0))),
+            payment_fee_fixed=Money(
+                Decimal(str(max(payment_fee_fixed, 0.0))) + Decimal(str(max(handling_fee, 0.0))),
+                "USD",
+                source=adapter,
+                provenance="assumed",
+            ),
+            platform_fee_fixed=Money(Decimal(str(max(platform_monthly_fee, 0.0))) / expected_orders, "USD", source=adapter, provenance="assumed"),
+            platform_fee_rate=Decimal("0"),
+            return_rate=Decimal(str(max(return_rate, 0.0))),
+            refusal_reserve=Money(Decimal(str(max(refusal_loss, 0.0))), "USD", source=adapter, provenance="assumed"),
+            cac=Money(max(cac, 0.0), "USD", source=adapter, provenance="assumed"),
+        ),
+    )
+    return_loss = float(canonical.return_reserve.amount)
+    payment_fee = float(canonical.payment_fees.amount)
+    platform_fee = float(canonical.platform_fees.amount)
+    net_margin = float(canonical.contribution_after_cac.amount)
+    net_margin_pct = net_margin / retail_price * 100
+
+    if net_margin_pct > _PROFITABLE_PCT:
+        status = "profitable"
+    elif net_margin_pct > _BREAKEVEN_PCT:
+        status = "breakeven"
+    else:
+        status = "loss"
+
+    return {
+        "supplier_cost": round(supplier_cost, 2),
+        "retail_price": round(retail_price, 2),
+        "landed_cost": round(landed_cost, 2),
+        "gross_margin": round(gross_margin, 2),
+        "gross_margin_pct": round(gross_margin / retail_price * 100, 1),
+        "payment_fee": round(payment_fee, 2),
+        "platform_fee": round(platform_fee, 2),
+        "return_loss": round(return_loss, 2),
+        "cac": round(cac, 2),
+        "net_margin": round(net_margin, 2),
+        "net_margin_pct": round(net_margin_pct, 1),
+        "margin_status": status,
+    }
 
 
 def calculate_margin(
@@ -147,50 +225,17 @@ def calculate_margin(
             "margin_status": "loss",
         }
 
-    expected_orders = max(Decimal(str(expected_monthly_revenue)) / Decimal(str(retail_price)), Decimal("1"))
-    landed_cost = supplier_cost + shipping_cost
-    gross_margin = retail_price - landed_cost
-    return_loss = gross_margin * return_rate
-    cac = monthly_ad_spend / float(expected_orders)
-    canonical = calculate_canonical_unit_economics(
-        Money(retail_price, "USD", source="legacy_margin_adapter", provenance="assumed"),
-        Money(max(supplier_cost, 0.0), "USD", source="legacy_margin_adapter", provenance="assumed"),
-        assumptions=UnitEconomicsAssumptions(
-            supplier_shipping=Money(max(shipping_cost, 0.0), "USD", source="legacy_margin_adapter", provenance="assumed"),
-            payment_fee_rate=Decimal(str(max(payment_fee_pct, 0.0))),
-            payment_fee_fixed=Money(max(payment_fee_fixed, 0.0), "USD", source="legacy_margin_adapter", provenance="assumed"),
-            platform_fee_fixed=Money(Decimal(str(max(platform_monthly_fee, 0.0))) / expected_orders, "USD", source="legacy_margin_adapter", provenance="assumed"),
-            platform_fee_rate=Decimal("0"),
-            return_rate=Decimal("0"),
-            cac=Money(max(cac, 0.0), "USD", source="legacy_margin_adapter", provenance="assumed"),
-        ),
+    return _margin_row(
+        supplier_cost,
+        retail_price,
+        shipping_cost,
+        monthly_ad_spend,
+        expected_monthly_revenue,
+        return_rate,
+        payment_fee_pct,
+        payment_fee_fixed,
+        platform_monthly_fee,
     )
-    payment_fee = float(canonical.payment_fees.amount)
-    platform_fee = float(canonical.platform_fees.amount)
-    net_margin = float(canonical.contribution_before_cac.amount) - return_loss - cac
-    net_margin_pct = net_margin / retail_price * 100
-
-    if net_margin_pct > _PROFITABLE_PCT:
-        status = "profitable"
-    elif net_margin_pct > _BREAKEVEN_PCT:
-        status = "breakeven"
-    else:
-        status = "loss"
-
-    return {
-        "supplier_cost":     round(supplier_cost, 2),
-        "retail_price":      round(retail_price, 2),
-        "landed_cost":       round(landed_cost, 2),
-        "gross_margin":      round(gross_margin, 2),
-        "gross_margin_pct":  round(gross_margin / retail_price * 100, 1),
-        "payment_fee":       round(payment_fee, 2),
-        "platform_fee":      round(platform_fee, 2),
-        "return_loss":       round(return_loss, 2),
-        "cac":               round(cac, 2),
-        "net_margin":        round(net_margin, 2),
-        "net_margin_pct":    round(net_margin_pct, 1),
-        "margin_status":     status,
-    }
 
 
 # ── Phase 6b: geo-aware economics ──────────────────────────────────────────
@@ -276,60 +321,42 @@ def calculate_margin_geo(
     net-margin-adjusted ROAS instead of trusting raw ad-platform ROAS.
     """
     adjusted_shipping = geo_adjusted_shipping(shipping_cost, geo)
-    base = calculate_margin(
-        supplier_cost=supplier_cost,
-        retail_price=retail_price,
-        shipping_cost=adjusted_shipping,
-        monthly_ad_spend=monthly_ad_spend,
-        expected_monthly_revenue=expected_monthly_revenue,
-        return_rate=return_rate,
-        category=category,
-    )
-
     if retail_price <= 0:
+        base = calculate_margin(
+            supplier_cost=supplier_cost,
+            retail_price=retail_price,
+            shipping_cost=adjusted_shipping,
+            monthly_ad_spend=monthly_ad_spend,
+            expected_monthly_revenue=expected_monthly_revenue,
+            return_rate=return_rate,
+            category=category,
+        )
         base.update({"geo": geo, "customs_duty": 0.0, "payment_economics": None})
         return base
 
+    resolved_return = category_return_rate(category) if return_rate is None else return_rate
     duty = customs_duty(supplier_cost + adjusted_shipping, retail_price, geo)
     payment_econ = payment_method_economics(retail_price, payment_method)
-
-    net_margin = base["net_margin"] - duty - payment_econ["handling_fee"] - payment_econ["expected_refusal_loss"]
-    net_margin_pct = net_margin / retail_price * 100
-
-    if net_margin_pct > _PROFITABLE_PCT:
-        status = "profitable"
-    elif net_margin_pct > _BREAKEVEN_PCT:
-        status = "breakeven"
-    else:
-        status = "loss"
-
-    result = dict(base)
+    result = _margin_row(
+        supplier_cost,
+        retail_price,
+        adjusted_shipping,
+        monthly_ad_spend,
+        expected_monthly_revenue,
+        resolved_return,
+        _PAYMENT_FEE_PCT,
+        _PAYMENT_FEE_FIXED,
+        _PLATFORM_MONTHLY,
+        duty=duty,
+        handling_fee=payment_econ["handling_fee"],
+        refusal_loss=payment_econ["expected_refusal_loss"],
+    )
     result.update({
         "geo": geo,
         "customs_duty": round(duty, 2),
         "payment_economics": payment_econ,
-        "net_margin": round(net_margin, 2),
-        "net_margin_pct": round(net_margin_pct, 1),
-        "margin_status": status,
     })
     return result
-
-
-def geo_margin_adjusted_roas(platform_roas: float, geo_margin_pct: float,
-                              base_margin_pct: float = _PROFITABLE_PCT) -> float:
-    """Scale raw ad-platform ROAS by how the geo's net margin compares to
-    the baseline profitable-margin threshold.
-
-    A pure ratio: ``platform_roas * (geo_margin_pct / base_margin_pct)``,
-    clipped to non-negative. When ``geo_margin_pct`` matches the baseline
-    threshold exactly, this is a no-op; a geo with materially thinner
-    margin (COD-heavy, high-duty) pulls the effective ROAS down even if
-    the raw platform-reported ROAS looks identical to a cleaner geo's.
-    """
-    if base_margin_pct <= 0:
-        return max(0.0, platform_roas)
-    frac = geo_margin_pct / base_margin_pct
-    return max(0.0, platform_roas * frac)
 
 
 # ── Phase 6d: LTV-adjusted margin ──────────────────────────────────────────

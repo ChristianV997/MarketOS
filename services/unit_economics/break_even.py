@@ -1,8 +1,8 @@
 """services.unit_economics.break_even — break_even_cac/required_roas.
 
 Derived directly from backend.validation.margin_calculator.calculate_margin's
-verified formula (net_margin = gross_margin - payment_fee - platform_fee -
-return_loss - cac): calling it with monthly_ad_spend=0.0 forces cac=0, so
+verified formula (net_margin = contribution_before_cac - return_loss - cac,
+with return_loss = retail price x return rate, charged by the kernel): calling it with monthly_ad_spend=0.0 forces cac=0, so
 the resulting net_margin equals exactly the max CAC a unit can absorb
 before net margin goes negative — i.e. break-even CAC. No margin math is
 duplicated here.
@@ -33,12 +33,12 @@ def _canonical_legacy_contribution(
     category: str,
 ) -> Decimal:
     """Adapt the legacy monthly assumptions into the canonical kernel."""
-    from backend.validation.margin_calculator import CATEGORY_RETURN_RATES, _PAYMENT_FEE_FIXED, _PAYMENT_FEE_PCT, _PLATFORM_MONTHLY
+    from backend.validation.margin_calculator import _PAYMENT_FEE_FIXED, _PAYMENT_FEE_PCT, _PLATFORM_MONTHLY, category_return_rate
 
     if retail_price <= 0:
         return Decimal("0")
     expected_orders = max(Decimal(str(expected_monthly_revenue)) / Decimal(str(retail_price)), Decimal("1"))
-    resolved_return = Decimal(str(return_rate if return_rate is not None else CATEGORY_RETURN_RATES.get(category, CATEGORY_RETURN_RATES["general"])))
+    resolved_return = Decimal(str(return_rate if return_rate is not None else category_return_rate(category)))
     result = calculate_canonical_unit_economics(
         Money(retail_price, "USD", source="legacy_break_even", provenance="assumed"),
         Money(max(supplier_cost, 0.0), "USD", source="legacy_break_even", provenance="assumed"),
@@ -48,11 +48,10 @@ def _canonical_legacy_contribution(
             payment_fee_fixed=Money(_PAYMENT_FEE_FIXED, "USD", source="legacy_break_even", provenance="assumed"),
             platform_fee_fixed=Money(Decimal(str(_PLATFORM_MONTHLY)) / expected_orders, "USD", source="legacy_break_even", provenance="assumed"),
             platform_fee_rate=Decimal("0"),
-            return_rate=Decimal("0"),
+            return_rate=resolved_return,
         ),
     )
-    gross_margin = Decimal(str(retail_price)) - Decimal(str(max(supplier_cost, 0.0))) - Decimal(str(max(shipping_cost, 0.0)))
-    return result.contribution_before_cac.amount - (gross_margin * resolved_return)
+    return result.contribution_before_cac.amount
 
 
 def break_even_cac(

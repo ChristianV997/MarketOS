@@ -64,15 +64,15 @@ Exclusive worktree: `/tmp/marketos-pr274` on `grok/marketos-integrated-replay-pe
 
 ## Five-scenario commerce-only results
 
-Evidence class = `actual`. Hashes are **byte-identical** to the prior published set.
+Evidence class = `actual`. Re-pinned 2026-12-13 after the money fixes FIN-009 and FIN-010 (record: `docs/ai/agent_org/pilots/money-fixes-2026-12-13.md`). The hashes are no longer byte-identical to the prior set: each changed hash differs in one evidence label at event 4 (`contribution_before_cac`). No number, stage or certification field changed.
 
 | Scenario | Stage | Evidence | Events | Aggregate `Event.replay_hash` | p50 ms | p95 ms |
 | --- | --- | --- | ---: | --- | ---: | ---: |
-| hydroponics_positive_candidate | scale_candidate | observed | 17 | `6fb5335152136dd144dce4f9409c9556b73586e2000909d341642b322e448043` | 0.770 | 0.979 |
-| smart_pet_support_burden_candidate | supplier_validated | observed | 17 | `454324ce4704c1e2c962c966e72a93f3bdc21179cd55db2f8d65441b772095ac` | 0.701 | 0.934 |
-| solar_4g_security_blocked_candidate | economics_screened | fixture | 17 | `44ea844bac5e4822416ca71cb9ebf59af8b3c46b4a1ceb01a56a86cae538f3e9` | 0.687 | 0.733 |
-| commodity_electronics_rejected_candidate | supplier_terms_pending | observed | 17 | `b19c522f0ecc954a268a7369634f1013f49f2b9f2387250fc396805416131aa4` | 0.682 | 0.735 |
-| high_ticket_deferred_candidate | supplier_validated | observed | 17 | `f9d709c9366b35985f15cbf0018e741a530f5250567a335a7407d471d37c13fe` | 0.681 | 0.731 |
+| hydroponics_positive_candidate | scale_candidate | observed | 17 | `8227bd446181887a9ab5f2496fbdf0e40a82275b60fa21a563d84cad96025a0d` | 0.770 | 0.979 |
+| smart_pet_support_burden_candidate | supplier_validated | observed | 17 | `a6856d1ecbf7eb623aa1a78f40b58390932d5ef0b714c44473335c631bdfba56` | 0.701 | 0.934 |
+| solar_4g_security_blocked_candidate | economics_screened | fixture | 17 | `701f83400d0134ba67523aa1c45580eb384dc220c863874fc8623119d09bb3a0` | 0.687 | 0.733 |
+| commodity_electronics_rejected_candidate | supplier_terms_pending | observed | 17 | `c035e0f32b866d19228a0fbf1208fdf4d380f70606c6ec5aaf7a206d5210ab79` | 0.682 | 0.735 |
+| high_ticket_deferred_candidate | supplier_validated | observed | 17 | `90b4132c139bf035068389e3c8f41836b1d5463b3e7634878857497a7274533c` | 0.681 | 0.731 |
 
 Invariants: hashes/IDs stable across repeats; `live_actions_taken == False`; solar remains `fixture`; no sequence issues; field hashes rejected as identity.
 
