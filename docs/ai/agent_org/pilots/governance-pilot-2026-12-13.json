@@ -1,0 +1,637 @@
+{
+  "pilot": "governance-approvals-isolation-and-execution-gates",
+  "date": "2026-12-13",
+  "branch": "claude/elegant-mendel-a9f3l4",
+  "base_commit": "294afc2b96140c8eddc1c439058f8c04b3361454",
+  "purpose": "Second supervised run of the development agent organization, and the first run from Claude Duet. Three read-only workers reviewed governance-owned approval, isolation and execution-gate code; a separate supervisor agent checked every claim against source and real callers.",
+  "execution_model": "Claude Duet. The main chat acted as CEO and started one thread session as the governance manager. The manager started three read-only general-purpose subagents as workers, then one more subagent as the supervisor. Depth below the manager: 1. No agent wrote to the repository during the review; this record was committed afterwards by the manager on the user's go-ahead.",
+  "roles": {
+    "board": "the user; approved committing this record",
+    "ceo": "Duet main chat: started the manager, relays results to the user",
+    "manager": "governance (manifest), run as a Duet thread session: chose scopes, dispatched workers, ran verify, compiled this record",
+    "supervisor": "runtime (manifest reviewer for governance), run as a separate subagent, a sibling of the workers rather than above them",
+    "workers": "W1, W2, W3: read-only general-purpose subagents, one scope each"
+  },
+  "workers": [
+    {
+      "id": "W1",
+      "scope": "evaluation/companyos/approval_ledger.py and backend/governance/*.py",
+      "report_form": "JSON hand-back; file, line and quote copied unchanged; claim text condensed by the manager",
+      "findings": [
+        "W1-F1",
+        "W1-F2",
+        "W1-F3",
+        "W1-F4",
+        "W1-F5",
+        "W1-F6",
+        "W1-F7",
+        "W1-F8"
+      ]
+    },
+    {
+      "id": "W2",
+      "scope": "evaluation/trustos/client_workspace_isolation.py, backend/workspaces/*.py, backend/identity/http.py",
+      "report_form": "JSON hand-back; file, line and quote copied unchanged; claim text condensed by the manager",
+      "findings": [
+        "W2-F1",
+        "W2-F2",
+        "W2-F3",
+        "W2-F4",
+        "W2-F5",
+        "W2-F6",
+        "W2-F7",
+        "W2-F8"
+      ]
+    },
+    {
+      "id": "W3",
+      "scope": "evaluation/companyos/resource_execution_governor.py, evaluation/trustos/public_launch_readiness.py, evaluation/secret_markers.py, core/risk_rules.py, backend/risk/*.py",
+      "report_form": "JSON hand-back; file, line and quote copied unchanged; claim text condensed by the manager",
+      "findings": [
+        "W3-F1",
+        "W3-F2",
+        "W3-F3",
+        "W3-F4",
+        "W3-F5",
+        "W3-F6",
+        "W3-F7",
+        "W3-F8"
+      ]
+    },
+    {
+      "id": "SUP",
+      "scope": "judge all 24 claims against source and real callers; try to refute the high ones",
+      "report_form": "JSON hand-back; verdict and severity copied unchanged, reasons condensed by the manager",
+      "findings": []
+    }
+  ],
+  "nesting": {
+    "env_CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "1",
+    "agent_tool_available": {
+      "W1": false,
+      "W2": false,
+      "W3": false,
+      "SUP": false
+    },
+    "observed_depth_below_manager": 1,
+    "tiers_in_run": "CEO (Duet main chat) -> manager (thread session) -> workers and supervisor (subagents)",
+    "note": "Duet adds one tier above Claude Code subagents, so the manifest's CEO -> manager -> worker shape ran without raising the depth setting. A supervisor layer between manager and workers still needs depth 2."
+  },
+  "gates": [
+    {
+      "name": "governance-approvals-and-isolation",
+      "manager_gate": "governance",
+      "paths": [
+        "tests/test_governance.py",
+        "tests/test_governance_api.py",
+        "tests/test_approval_policy.py",
+        "tests/test_companyos_approval_ledger.py",
+        "tests/test_resource_execution_governor.py",
+        "tests/test_client_workspace_isolation.py",
+        "tests/test_trustos_control_plane.py",
+        "tests/test_secret_marker_boundaries.py",
+        "tests/test_security_ci_gate.py"
+      ],
+      "exit_code": 2,
+      "summary": "7 of 9 files failed to collect: scipy not installed (evaluation/__init__.py imports it). Not installed in this run."
+    },
+    {
+      "name": "governance-approvals-and-isolation (collectable subset)",
+      "manager_gate": "governance",
+      "paths": [
+        "tests/test_governance.py",
+        "tests/test_approval_policy.py"
+      ],
+      "exit_code": 0,
+      "summary": "28 passed in 0.13s"
+    }
+  ],
+  "findings": [
+    {
+      "id": "W1-F1",
+      "backlog_id": null,
+      "found_by": "W1",
+      "worker_severity": "high",
+      "severity": "medium",
+      "status": "open",
+      "owner": "governance",
+      "file": "evaluation/companyos/approval_ledger.py",
+      "line": 437,
+      "quote": "    if status is None:",
+      "claim": "make_request derives a status only when the caller passes none. A caller-supplied status 'approved' goes straight into ApprovalRequest for a LIVE_ACTION_TYPES action with no human approver; __post_init__ only checks membership in STATUS_VALUES. transition_status and _request_from_mapping refuse 'approved', but this path skips them.",
+      "supervisor_verdict": "confirmed_downgrade",
+      "supervisor_reason": "Reproduced. The ledger is report-only; its callers pass literal statuses and nothing reads status=='approved' to authorize anything. Impact: a public API breaks its own invariant and inflates the approved count in reports.",
+      "verification": "verify matched; reproduced by repro script",
+      "act_before_live_mode": false
+    },
+    {
+      "id": "W1-F2",
+      "backlog_id": null,
+      "found_by": "W1",
+      "worker_severity": "high",
+      "severity": "low",
+      "status": "open",
+      "owner": "governance",
+      "file": "evaluation/companyos/approval_ledger.py",
+      "line": 480,
+      "quote": "    if str(item.get(\"status\", \"pending_review\")).strip().lower() == \"approved\":",
+      "claim": "The request-input guard rejects only 'approved'. Status, required_approver_role, risk_level and requested_by_agent all come from the input mapping, so a live payment_creation request can arrive as 'draft' with an agent as approver role and risk 'low'.",
+      "supervisor_verdict": "confirmed_downgrade",
+      "supervisor_reason": "Reproduced. 'approved' cannot get through in any case or padding. Effect is a report that understates risk; failed quality gates still force blocked_by_policy (approval_ledger.py:559-560).",
+      "verification": "verify matched; reproduced or read by worker and supervisor, not in repro script",
+      "act_before_live_mode": false
+    },
+    {
+      "id": "W1-F3",
+      "backlog_id": null,
+      "found_by": "W1",
+      "worker_severity": "high",
+      "severity": "low",
+      "status": "open",
+      "owner": "governance",
+      "file": "evaluation/companyos/approval_ledger.py",
+      "line": 573,
+      "quote": "    if request.status in {\"revoked\", \"expired\", \"denied\"} and new_status not in {request.status}:",
+      "claim": "Only revoked, expired and denied are terminal. 'blocked_by_policy' can move back to pending_review, draft or simulated; actor is any string; there is no allowed-transition table; expiry is never compared with a clock.",
+      "supervisor_verdict": "confirmed_downgrade",
+      "supervisor_reason": "Reproduced. transition_status refuses 'approved' unconditionally (line 576), so leaving blocked_by_policy never reaches authority. Audit-trail weakness.",
+      "verification": "verify matched; reproduced or read by worker and supervisor, not in repro script",
+      "act_before_live_mode": false
+    },
+    {
+      "id": "W1-F4",
+      "backlog_id": null,
+      "found_by": "W1",
+      "worker_severity": "high",
+      "severity": "medium",
+      "status": "open",
+      "owner": "governance",
+      "file": "backend/governance/approval_policy.py",
+      "line": 60,
+      "quote": "    if finance_review_required and not any(getattr(item, \"decision\", \"\") == \"approved\" and \"finance\" in getattr(item, \"decided_by_agent_id\", \"\") for item in prior_decisions):",
+      "claim": "Finance, risk and human sign-off is recognised by a substring match on the free-text decided_by_agent_id, and prior_decisions is not filtered by proposal_id or workspace_id, so a decision for another proposal in another workspace can clear the gate.",
+      "supervisor_verdict": "confirmed_downgrade",
+      "supervisor_reason": "Reproduced for budget within authority (allowed False -> True). With budget above authority, finance_review_required/risk_review_required still block (approval_policy.py:45-47). The only real caller (planner_executor_reviewer.py:46-47) passes decisions for a freshly minted proposal and never sets requested_budget.",
+      "verification": "verify matched; reproduced by repro script",
+      "act_before_live_mode": false
+    },
+    {
+      "id": "W1-F5",
+      "backlog_id": null,
+      "found_by": "W1",
+      "worker_severity": "high",
+      "severity": "low",
+      "status": "open",
+      "owner": "governance",
+      "file": "backend/governance/approval_policy.py",
+      "line": 29,
+      "quote": "def evaluate_proposal_approval(proposal, agent_role, workspace=None, live_action_requested: bool = False,",
+      "claim": "Whether an action is live comes only from a caller boolean that defaults to False. backend/governance never references LIVE_ACTION_TYPES, so it cannot agree with the canonical ledger.",
+      "supervisor_verdict": "confirmed_downgrade",
+      "supervisor_reason": "True, but the real path blocks live input keys twice and forces dry_run/read_only True (planner_executor_reviewer.py:49-52, service_adapters.py:93-106). No live side effect is reachable.",
+      "verification": "verify matched; reproduced or read by worker and supervisor, not in repro script",
+      "act_before_live_mode": false
+    },
+    {
+      "id": "W1-F6",
+      "backlog_id": null,
+      "found_by": "W1",
+      "worker_severity": "medium",
+      "severity": "low",
+      "status": "open",
+      "owner": "governance",
+      "file": "backend/governance/proposal.py",
+      "line": 59,
+      "quote": "    def mark_approved(self): return self.transition(\"approved\")",
+      "claim": "mark_approved takes no approver identity and needs no approval_refs. VALID_TRANSITIONS is enforced only in transition(); the constructor and from_dict accept any status, so a serialized proposal restores straight into 'approved' or 'executing'.",
+      "supervisor_verdict": "confirmed_downgrade",
+      "supervisor_reason": "Reproduced. POST /api/governance/proposals/{id}/transition lets any caller approve. Proposal status does not trigger execution, so this is record integrity.",
+      "verification": "verify matched; reproduced by repro script",
+      "act_before_live_mode": true
+    },
+    {
+      "id": "W1-F7",
+      "backlog_id": null,
+      "found_by": "W1",
+      "worker_severity": "medium",
+      "severity": "medium",
+      "status": "open",
+      "owner": "governance",
+      "file": "evaluation/companyos/approval_ledger.py",
+      "line": 35,
+      "quote": "    r\"(?:api[_-]?key|password|secret|token|bearer|private[_-]?key|\"",
+      "claim": "The ledger secret detector misses sk-ant-, sk-proj-, ghp_, AKIA, xoxb-, JWTs, 'passwd', 'credential' and 'api key' with a space. It is the only check that ApprovalEvidence is secret-free.",
+      "supervisor_verdict": "confirmed",
+      "supervisor_reason": "Reproduced; operator evidence with those keys flows into ledger reports.",
+      "verification": "verify matched; reproduced by repro script",
+      "act_before_live_mode": true
+    },
+    {
+      "id": "W1-F8",
+      "backlog_id": null,
+      "found_by": "W1",
+      "worker_severity": "low",
+      "severity": "low",
+      "status": "open",
+      "owner": "governance",
+      "file": "backend/governance/approval_policy.py",
+      "line": 52,
+      "quote": "    if policy.require_reviewer and not live_action_requested and getattr(agent_role, \"role_type\", \"\") not in {\"manager\", \"executive\", \"reviewer\"}:",
+      "claim": "require_reviewer only adds 'reviewer' to required_reviews without blocking, and a negative requested_budget skips every budget gate.",
+      "supervisor_verdict": "confirmed",
+      "supervisor_reason": "Reproduced; the real loop never sets requested_budget.",
+      "verification": "verify matched; reproduced or read by worker and supervisor, not in repro script",
+      "act_before_live_mode": false
+    },
+    {
+      "id": "W2-F1",
+      "backlog_id": null,
+      "found_by": "W2",
+      "worker_severity": "high",
+      "severity": "medium",
+      "status": "open",
+      "owner": "governance",
+      "file": "backend/workspaces/live_mode_checklist.py",
+      "line": 61,
+      "quote": "                spent = 0.0",
+      "claim": "The monthly spend ceiling fails open: if the experiment registry lookup raises, spend is assumed 0 and within_monthly_ceiling passes. A negative proposed_amount passes both ceilings.",
+      "supervisor_verdict": "confirmed_downgrade",
+      "supervisor_reason": "Reproduced with stubbed dependencies. Real callers (api/routes/services.py:82, marketos/cli.py:95) always pass proposed_amount 0.0; live_mode_enabled defaults False and is set nowhere; output is a verdict only.",
+      "verification": "verify matched; reproduced or read by worker and supervisor, not in repro script",
+      "act_before_live_mode": false
+    },
+    {
+      "id": "W2-F2",
+      "backlog_id": null,
+      "found_by": "W2",
+      "worker_severity": "high",
+      "severity": "medium",
+      "status": "open",
+      "owner": "governance",
+      "file": "backend/workspaces/credential_scope.py",
+      "line": 76,
+      "quote": "        allowed = (not restrict) or (integration in workspace.allowed_integrations)",
+      "claim": "Credential scoping fails open: an empty allowed_integrations list (the default) marks every integration allowed, and live_mode_checklist copies that into integration_allowed.",
+      "supervisor_verdict": "confirmed_downgrade",
+      "supervisor_reason": "Reproduced. Documented intent (credential_scope.py:51-55); a non-empty list does restrict. Needs live_mode_enabled plus ceilings, and only produces a verdict.",
+      "verification": "verify matched; reproduced or read by worker and supervisor, not in repro script",
+      "act_before_live_mode": false
+    },
+    {
+      "id": "W2-F3",
+      "backlog_id": null,
+      "found_by": "W2",
+      "worker_severity": "medium",
+      "severity": "medium",
+      "status": "open",
+      "owner": "governance",
+      "file": "backend/workspaces/client_workspace.py",
+      "line": 65,
+      "quote": "            self.workspace_id = deterministic_id(\"workspace\", self.name or \"unnamed\")",
+      "claim": "workspace_id comes only from the display name, and WorkspaceRegistry.register overwrites an entry with the same id, so a second client with the same name (or any unnamed client) replaces the first tenant's record and shares its artifact directory.",
+      "supervisor_verdict": "confirmed",
+      "supervisor_reason": "Confirmed, and api/routes/services.py:19-30 resolves any caller-supplied name to an existing workspace with no authentication, so tenancy is keyed on an unauthenticated name.",
+      "verification": "verify matched; reproduced or read by worker and supervisor, not in repro script",
+      "act_before_live_mode": true
+    },
+    {
+      "id": "W2-F4",
+      "backlog_id": null,
+      "found_by": "W2",
+      "worker_severity": "medium",
+      "severity": "low",
+      "status": "open",
+      "owner": "governance",
+      "file": "backend/workspaces/credential_scope.py",
+      "line": 59,
+      "quote": "        configured = list_configured_services()",
+      "claim": "Credential status is process-global, not per workspace, so a client workspace can pass credential_configured using the operator's own keys.",
+      "supervisor_verdict": "confirmed_downgrade",
+      "supervisor_reason": "Accurate; feeds verdict-only checks gated by live_mode_enabled. Design limit for future multi-tenant live mode.",
+      "verification": "verify matched; reproduced or read by worker and supervisor, not in repro script",
+      "act_before_live_mode": false
+    },
+    {
+      "id": "W2-F5",
+      "backlog_id": null,
+      "found_by": "W2",
+      "worker_severity": "medium",
+      "severity": "medium",
+      "status": "open",
+      "owner": "governance",
+      "file": "backend/workspaces/artifact_store.py",
+      "line": 104,
+      "quote": "            if key_l in _SECRET_KEY_NAMES:",
+      "claim": "Artifact redaction matches key names exactly (client_secret, refresh_token, shopify_access_token are kept), and the value pattern needs a second hyphen, so sk_live_, plain sk- and sk-proj- keys are written unredacted.",
+      "supervisor_verdict": "confirmed",
+      "supervisor_reason": "Broader than reported: the value pattern needs a second hyphen, so plain sk- keys are not redacted either.",
+      "verification": "verify matched; reproduced by repro script",
+      "act_before_live_mode": true
+    },
+    {
+      "id": "W2-F6",
+      "backlog_id": null,
+      "found_by": "W2",
+      "worker_severity": "medium",
+      "severity": "medium",
+      "status": "open",
+      "owner": "governance",
+      "file": "evaluation/trustos/client_workspace_isolation.py",
+      "line": 663,
+      "quote": "        else: decision, blockers = (\"allow\" if action == \"client_report_generation\" else base.decision), base.blockers",
+      "claim": "client_report_generation is hard-coded to 'allow' even when the leakage check finds secrets or internal IP.",
+      "supervisor_verdict": "confirmed",
+      "supervisor_reason": "tests/test_client_workspace_isolation.py:211 asserts it is allowed, so it looks intentional, but it contradicts the leakage check.",
+      "verification": "verify matched; reproduced or read by worker and supervisor, not in repro script",
+      "act_before_live_mode": false
+    },
+    {
+      "id": "W2-F7",
+      "backlog_id": null,
+      "found_by": "W2",
+      "worker_severity": "low",
+      "severity": "low",
+      "status": "open",
+      "owner": "governance",
+      "file": "evaluation/trustos/client_workspace_isolation.py",
+      "line": 391,
+      "quote": "        except Exception:",
+      "claim": "If registry.list_all() raises, the error is swallowed and cross-client detection finds nothing.",
+      "supervisor_verdict": "confirmed",
+      "supervisor_reason": "Production callers call check_workspace_leakage without a registry, so cross-client id detection never runs outside tests.",
+      "verification": "verify matched; reproduced or read by worker and supervisor, not in repro script",
+      "act_before_live_mode": true
+    },
+    {
+      "id": "W2-F8",
+      "backlog_id": null,
+      "found_by": "W2",
+      "worker_severity": "low",
+      "severity": "low",
+      "status": "open",
+      "owner": "governance",
+      "file": "backend/workspaces/artifact_store.py",
+      "line": 91,
+      "quote": "    base = os.path.realpath(state_path(\"workspaces\"))",
+      "claim": "The realpath jail is the shared state/workspaces root, so a symlink in workspace A pointing to B's artifact passes.",
+      "supervisor_verdict": "confirmed",
+      "supervisor_reason": "Needs an attacker who can already create symlinks in the state directory.",
+      "verification": "verify matched; reproduced or read by worker and supervisor, not in repro script",
+      "act_before_live_mode": false
+    },
+    {
+      "id": "W3-F1",
+      "backlog_id": null,
+      "found_by": "W3",
+      "worker_severity": "high",
+      "severity": "medium",
+      "status": "open",
+      "owner": "governance",
+      "file": "evaluation/companyos/resource_execution_governor.py",
+      "line": 682,
+      "quote": "    if request.action_type in {\"send_sales_outreach\", \"launch_ad_experiment\", \"scale_ad_budget\", \"create_new_website\", \"create_new_brand\", \"increase_inventory_exposure\"} and request.approval_state != \"approved\": approvals.append(ExecutionApprovalRequirement(True, \"approval_ledger\", \"human_operator\", \"external-world or material-capital action requires approval\", request.action_type))",
+      "claim": "The human approval gate for external mutations is the free-text approval_state == 'approved', with no approver identity and no ledger lookup; request_from_mapping copies it from input. Same pattern at lines 664, 674 and 677.",
+      "supervisor_verdict": "confirmed_downgrade",
+      "supervisor_reason": "Reproduced. Reachable callers neutralise it (validation_experiments/ledger.py:631 hard-codes trustos_decision='hard_block'; experiment_draft_authorities.py:60 adds a learning blocker). The governor is simulation-only; nothing executes on 'queue'.",
+      "verification": "verify matched; reproduced by repro script",
+      "act_before_live_mode": false
+    },
+    {
+      "id": "W3-F2",
+      "backlog_id": null,
+      "found_by": "W3",
+      "worker_severity": "high",
+      "severity": "medium",
+      "status": "open",
+      "owner": "governance",
+      "file": "evaluation/companyos/resource_execution_governor.py",
+      "line": 653,
+      "quote": "    if request.trustos_decision in {\"hard_block\", \"blocked\"}: blockers.append(\"TrustOS gate is blocked\")",
+      "claim": "The TrustOS gate blocks only {'hard_block','blocked'} on a field that defaults to 'allow', so any other verdict fails open. Line 654 does the same for workspace_decision.",
+      "supervisor_verdict": "confirmed",
+      "supervisor_reason": "Reproduced. TrustOS's own GATE_BEHAVIORS (control_plane.py:21) include soft_block and needs_professional_review, and commerce_operations_cycle passes them through, so real TrustOS non-allow verdicts fail open. Simulation output only.",
+      "verification": "verify matched; reproduced by repro script",
+      "act_before_live_mode": true
+    },
+    {
+      "id": "W3-F3",
+      "backlog_id": null,
+      "found_by": "W3",
+      "worker_severity": "high",
+      "severity": "medium",
+      "status": "open",
+      "owner": "governance",
+      "file": "evaluation/companyos/resource_execution_governor.py",
+      "line": 668,
+      "quote": "        elif request.max_scale_increment > .30: approvals.append(ExecutionApprovalRequirement(True, \"scale_budget\", \"finance_manager\", \"scale increment exceeds controlled limit\", request.action_type))",
+      "claim": "max_scale_increment is never validated; NaN or a negative value skips the >0.30 finance approval and yields 'scale'.",
+      "supervisor_verdict": "confirmed_downgrade",
+      "supervisor_reason": "Reproduced. 'scale' still needs approval_state 'approved' (line 690), so NaN skips only the extra finance_manager sign-off.",
+      "verification": "verify matched; reproduced by repro script",
+      "act_before_live_mode": false
+    },
+    {
+      "id": "W3-F4",
+      "backlog_id": null,
+      "found_by": "W3",
+      "worker_severity": "medium",
+      "severity": "medium",
+      "status": "open",
+      "owner": "governance",
+      "file": "evaluation/companyos/resource_execution_governor.py",
+      "line": 626,
+      "quote": "    return BudgetCheckResult(request.resource_type, request.requested_amount, available, \"available\", \"within aggregate plan budget\" if prior_plan_amount else \"within budget\", projected_amount > budget.requires_approval_above)",
+      "claim": "BudgetCheckResult.approval_required is computed but evaluate_execution_request never reads it, so spend between requires_approval_above and soft_cap is not routed to approval.",
+      "supervisor_verdict": "confirmed",
+      "supervisor_reason": "Reproduced; the launch human-approval check usually also applies, which limits impact.",
+      "verification": "verify matched; reproduced by repro script",
+      "act_before_live_mode": true
+    },
+    {
+      "id": "W3-F5",
+      "backlog_id": null,
+      "found_by": "W3",
+      "worker_severity": "medium",
+      "severity": "low",
+      "status": "open",
+      "owner": "governance",
+      "file": "evaluation/companyos/resource_execution_governor.py",
+      "line": 691,
+      "quote": "    elif request.action_type in {\"run_security_scan\", \"run_companyos_review\", \"run_trustops_report\", \"run_local_llm_task\", \"run_cheap_llm_task\", \"screen_product_opportunities\"}: outcome = \"allow\"",
+      "claim": "Frontier-model approval and the evidence threshold key on action_type, not model_tier, so a cheap or local task with model_tier 'frontier_llm' is auto-allowed; apply_learning_influence can loosen a 'blocked' tier despite its docstring.",
+      "supervisor_verdict": "confirmed_downgrade",
+      "supervisor_reason": "Reproduced. apply_learning_influence has no non-test callers and routing is opt-in.",
+      "verification": "verify matched; reproduced or read by worker and supervisor, not in repro script",
+      "act_before_live_mode": false
+    },
+    {
+      "id": "W3-F6",
+      "backlog_id": null,
+      "found_by": "W3",
+      "worker_severity": "medium",
+      "severity": "low",
+      "status": "open",
+      "owner": "governance",
+      "file": "core/risk_rules.py",
+      "line": 59,
+      "quote": "        if roas < self.kill_roas:",
+      "claim": "decide() has no NaN guard, so NaN ROAS falls through to elite_winner and a 1.60x budget; max_daily_increase=0.30 is stored but never applied.",
+      "supervisor_verdict": "confirmed_downgrade",
+      "supervisor_reason": "From source. core.risk_rules.RiskRules is imported only by tests.",
+      "verification": "verify matched; reproduced by repro script",
+      "act_before_live_mode": false
+    },
+    {
+      "id": "W3-F7",
+      "backlog_id": null,
+      "found_by": "W3",
+      "worker_severity": "medium",
+      "severity": "low",
+      "status": "open",
+      "owner": "governance",
+      "file": "evaluation/trustos/public_launch_readiness.py",
+      "line": 148,
+      "quote": "        missing = tuple(key for key in keys if not ctx.get(key, False))",
+      "claim": "Evidence presence is a truthiness test, so the string 'false' counts as present: score 100, zero hard blockers. The TrustOS gate result at line 130 is never used.",
+      "supervisor_verdict": "confirmed_downgrade",
+      "supervisor_reason": "The go/no-go decision is hard-coded 'blocked_for_public_beta' (line 160); only score and blocker list mislead.",
+      "verification": "verify matched; reproduced or read by worker and supervisor, not in repro script",
+      "act_before_live_mode": false
+    },
+    {
+      "id": "W3-F8",
+      "backlog_id": null,
+      "found_by": "W3",
+      "worker_severity": "low",
+      "severity": "low",
+      "status": "open",
+      "owner": "governance",
+      "file": "evaluation/secret_markers.py",
+      "line": 9,
+      "quote": "_BOUNDARY_SK_PREFIX = re.compile(r\"(?<![a-z0-9])sk-\")",
+      "claim": "The shared secret check detects only a hyphenated sk- prefix; sk_live_, rk_live_ and AKIA are missed, and non-str input returns False instead of failing closed.",
+      "supervisor_verdict": "confirmed",
+      "supervisor_reason": "Reproduced. The function name scopes it to 'sk-' tokens; a coverage gap for callers using it as a general secret check.",
+      "verification": "verify matched; reproduced by repro script",
+      "act_before_live_mode": false
+    }
+  ],
+  "duplicates": [],
+  "reproduction": {
+    "script": "docs/ai/agent_org/pilots/governance-pilot-2026-12-13.repro.py",
+    "commands": [
+      "python3 -I -B docs/ai/agent_org/pilots/governance-pilot-2026-12-13.repro.py"
+    ],
+    "note": "Loads modules by file path under stub parent packages because evaluation/__init__.py needs scipy.",
+    "observed": {
+      "W1-F1": {
+        "status": "approved",
+        "live_type": true
+      },
+      "W1-F4": {
+        "no_decisions_allowed": false,
+        "foreign_decision_allowed": true
+      },
+      "W1-F6": {
+        "from_dict_status": "executing"
+      },
+      "W3-F1": {
+        "not_requested": "requires_approval",
+        "approved_text": "queue"
+      },
+      "W3-F2": {
+        "hard_block": "hard_block",
+        "soft_block": "queue",
+        "needs_professional_review": "queue",
+        "deny": "queue"
+      },
+      "W3-F3": {
+        "0.9": "requires_approval",
+        "nan": "scale",
+        "-5": "scale"
+      },
+      "W3-F4": {
+        "outcome": "queue",
+        "budget_approval_required": [
+          true
+        ]
+      },
+      "W3-F6": {
+        "action": "scale",
+        "reason": "elite_winner",
+        "new_budget": 160.0
+      },
+      "secrets": {
+        "sk-plain": {
+          "ledger_W1-F7": false,
+          "artifact_store_W2-F5": false,
+          "secret_markers_W3-F8": true
+        },
+        "sk-proj": {
+          "ledger_W1-F7": false,
+          "artifact_store_W2-F5": false,
+          "secret_markers_W3-F8": true
+        },
+        "sk_live": {
+          "ledger_W1-F7": true,
+          "artifact_store_W2-F5": false,
+          "secret_markers_W3-F8": false
+        },
+        "ghp": {
+          "ledger_W1-F7": false,
+          "artifact_store_W2-F5": true,
+          "secret_markers_W3-F8": false
+        },
+        "AKIA": {
+          "ledger_W1-F7": false,
+          "artifact_store_W2-F5": true,
+          "secret_markers_W3-F8": false
+        },
+        "xoxb": {
+          "ledger_W1-F7": false,
+          "artifact_store_W2-F5": false,
+          "secret_markers_W3-F8": false
+        }
+      }
+    }
+  },
+  "summary": {
+    "total": 24,
+    "verify_matched": 24,
+    "worker_severity": {
+      "high": 10,
+      "medium": 10,
+      "low": 4
+    },
+    "supervisor_severity": {
+      "medium": 12,
+      "low": 12
+    },
+    "supervisor_verdicts": {
+      "confirmed_downgrade": 14,
+      "confirmed": 10
+    },
+    "reachability": "All 24 behaviours are real at function level, but none leads to an external side effect today: the approval ledger and execution governor are report or simulation only, live_mode_enabled is never set through the API, and the governance loop forces dry_run and read_only.",
+    "act_before_live_mode": [
+      "W3-F2",
+      "W2-F3",
+      "W1-F6",
+      "W2-F5",
+      "W1-F7",
+      "W2-F7",
+      "W3-F4"
+    ]
+  },
+  "not_checked": [
+    "Seven of nine governance gate files: scipy missing.",
+    "backend/workspaces/org_chart.py and backend/identity/principal.py token verification.",
+    "Callers in services/* and api/* that build ClientWorkspace objects, beyond api/routes/services.py.",
+    "Findings were not added to the manifest's tracked-findings backlog; that change belongs to coordination."
+  ],
+  "limits": [
+    "Worker and supervisor claim text is condensed by the manager; file, line, quote, verdict and severity values are unchanged.",
+    "No token accounting was recorded.",
+    "No governance code was changed. Every fix needs approval first."
+  ],
+  "findings_count": 24
+}

@@ -1,0 +1,175 @@
+{
+  "total": 24,
+  "verified": 24,
+  "rejected": 0,
+  "results": [
+    {
+      "id": "W1-F1",
+      "file": "evaluation/companyos/approval_ledger.py",
+      "line": 437,
+      "status": "verified",
+      "reason": ""
+    },
+    {
+      "id": "W1-F2",
+      "file": "evaluation/companyos/approval_ledger.py",
+      "line": 480,
+      "status": "verified",
+      "reason": ""
+    },
+    {
+      "id": "W1-F3",
+      "file": "evaluation/companyos/approval_ledger.py",
+      "line": 573,
+      "status": "verified",
+      "reason": ""
+    },
+    {
+      "id": "W1-F4",
+      "file": "backend/governance/approval_policy.py",
+      "line": 60,
+      "status": "verified",
+      "reason": ""
+    },
+    {
+      "id": "W1-F5",
+      "file": "backend/governance/approval_policy.py",
+      "line": 29,
+      "status": "verified",
+      "reason": ""
+    },
+    {
+      "id": "W1-F6",
+      "file": "backend/governance/proposal.py",
+      "line": 59,
+      "status": "verified",
+      "reason": ""
+    },
+    {
+      "id": "W1-F7",
+      "file": "evaluation/companyos/approval_ledger.py",
+      "line": 35,
+      "status": "verified",
+      "reason": ""
+    },
+    {
+      "id": "W1-F8",
+      "file": "backend/governance/approval_policy.py",
+      "line": 52,
+      "status": "verified",
+      "reason": ""
+    },
+    {
+      "id": "W2-F1",
+      "file": "backend/workspaces/live_mode_checklist.py",
+      "line": 61,
+      "status": "verified",
+      "reason": ""
+    },
+    {
+      "id": "W2-F2",
+      "file": "backend/workspaces/credential_scope.py",
+      "line": 76,
+      "status": "verified",
+      "reason": ""
+    },
+    {
+      "id": "W2-F3",
+      "file": "backend/workspaces/client_workspace.py",
+      "line": 65,
+      "status": "verified",
+      "reason": ""
+    },
+    {
+      "id": "W2-F4",
+      "file": "backend/workspaces/credential_scope.py",
+      "line": 59,
+      "status": "verified",
+      "reason": ""
+    },
+    {
+      "id": "W2-F5",
+      "file": "backend/workspaces/artifact_store.py",
+      "line": 104,
+      "status": "verified",
+      "reason": ""
+    },
+    {
+      "id": "W2-F6",
+      "file": "evaluation/trustos/client_workspace_isolation.py",
+      "line": 663,
+      "status": "verified",
+      "reason": ""
+    },
+    {
+      "id": "W2-F7",
+      "file": "evaluation/trustos/client_workspace_isolation.py",
+      "line": 391,
+      "status": "verified",
+      "reason": ""
+    },
+    {
+      "id": "W2-F8",
+      "file": "backend/workspaces/artifact_store.py",
+      "line": 91,
+      "status": "verified",
+      "reason": ""
+    },
+    {
+      "id": "W3-F1",
+      "file": "evaluation/companyos/resource_execution_governor.py",
+      "line": 682,
+      "status": "verified",
+      "reason": ""
+    },
+    {
+      "id": "W3-F2",
+      "file": "evaluation/companyos/resource_execution_governor.py",
+      "line": 653,
+      "status": "verified",
+      "reason": ""
+    },
+    {
+      "id": "W3-F3",
+      "file": "evaluation/companyos/resource_execution_governor.py",
+      "line": 668,
+      "status": "verified",
+      "reason": ""
+    },
+    {
+      "id": "W3-F4",
+      "file": "evaluation/companyos/resource_execution_governor.py",
+      "line": 626,
+      "status": "verified",
+      "reason": ""
+    },
+    {
+      "id": "W3-F5",
+      "file": "evaluation/companyos/resource_execution_governor.py",
+      "line": 691,
+      "status": "verified",
+      "reason": ""
+    },
+    {
+      "id": "W3-F6",
+      "file": "core/risk_rules.py",
+      "line": 59,
+      "status": "verified",
+      "reason": ""
+    },
+    {
+      "id": "W3-F7",
+      "file": "evaluation/trustos/public_launch_readiness.py",
+      "line": 148,
+      "status": "verified",
+      "reason": ""
+    },
+    {
+      "id": "W3-F8",
+      "file": "evaluation/secret_markers.py",
+      "line": 9,
+      "status": "verified",
+      "reason": ""
+    }
+  ]
+}
