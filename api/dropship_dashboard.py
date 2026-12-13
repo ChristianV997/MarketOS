@@ -22,7 +22,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Header, Query
 
 from backend.core.persistence import state_path
 
@@ -493,6 +493,45 @@ async def get_credentials_needed() -> dict:
             "shopify": "Get API key from Shopify Store > Apps and channels > App and sales channel settings",
         },
     }
+
+
+# ── Launch proposals (operator approval for real-money launches) ─────────────
+
+@router.get("/proposals")
+def list_launch_proposals(status: str = Query("pending")):
+    """Products the cycle ranked first and staged for approval, with the
+    current launch rules and profit-based daily cap."""
+    from backend.dropship import launch_policy as policy
+    from backend.risk.profit_budget import budget_status
+    return {
+        "proposals": [{k: p.get(k) for k in ("id", "product", "rank_score", "budget_daily",
+                                             "platforms", "status", "ts")}
+                      for p in policy.list_proposals(status or None)],
+        "launch_block_reason": policy.launch_block_reason(),
+        "live_problems": policy.live_readiness(),
+        "budget": budget_status(),
+    }
+
+
+@router.post("/proposals/{proposal_id}/approve")
+def approve_launch_proposal(proposal_id: str,
+                            authorization: str | None = Header(default=None)):
+    """Build and launch an approved proposal. Needs the operator token; the
+    live-stage checks, trial rules and the daily cap still apply."""
+    from api.routes.agents_risk import require_operator
+    from backend.dropship import launch_policy as policy
+    require_operator(authorization)
+    return policy.approve_proposal(proposal_id)
+
+
+@router.post("/proposals/{proposal_id}/reject")
+def reject_launch_proposal(proposal_id: str,
+                           authorization: str | None = Header(default=None)):
+    from api.routes.agents_risk import require_operator
+    from backend.dropship import launch_policy as policy
+    require_operator(authorization)
+    found = policy.reject_proposal(proposal_id)
+    return {"status": "ok" if found else "not_found"}
 
 
 __all__ = ["router"]

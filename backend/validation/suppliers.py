@@ -51,6 +51,10 @@ class SupplierQuote:
     shipping: float           # shipping to customer
     fulfillment_days: int
     reliability: float        # 0–1 supplier track record
+    # "live" when the quote came from the supplier's real API; "mock" for the
+    # deterministic offline quote (dry-run, unconfigured, or a live failure).
+    # The launch policy refuses to spend real money on a mock quote.
+    source: str = "mock"
 
     @property
     def landed_cost(self) -> float:
@@ -59,7 +63,83 @@ class SupplierQuote:
     def to_dict(self) -> dict:
         d = asdict(self)
         d["landed_cost"] = self.landed_cost
+        # Only live quotes carry the marker, so offline verdicts (and any
+        # hashes computed over them) are unchanged.
+        if d.get("source") != "live":
+            d.pop("source", None)
         return d
+
+
+_CJ_API = "https://developers.cjdropshipping.com/api2.0/v1"
+
+# The three fields CJ's Create Order V2 rejects an order without, besides the
+# address and products. Older code sent none of them.
+CJ_REQUIRED_ORDER_FIELDS = ("shippingCustomerName", "logisticName", "fromCountryCode")
+
+
+def cj_from_country(order: dict) -> str:
+    """Warehouse country the order ships from: the order's own value, else
+    CJ_FROM_COUNTRY_CODE, else CN (CJ's main warehouses)."""
+    value = order.get("from_country") or os.getenv("CJ_FROM_COUNTRY_CODE", "CN")
+    return str(value or "").strip().upper()
+
+
+def build_cj_order_payload(order: dict, *, vid: str, logistic_name: str,
+                           from_country: str) -> tuple[dict, list[str]]:
+    """Build the JSON body for CJ's createOrderV2 and list any required field
+    that is missing or malformed. The caller must not submit when the list is
+    non-empty. Pure function so it can be tested without the network.
+
+    Payment: payType defaults to 3 (create the order only; nothing is paid
+    from the CJ balance). Set CJ_PAY_TYPE=2 to pay from the balance. The
+    order is a CJ sandbox order (simulated payment) unless
+    CJ_ORDER_SANDBOX=false.
+    """
+    shipping = order.get("shipping", {}) or {}
+    name = str(shipping.get("name") or order.get("customer_name") or "").strip()
+    country = str(shipping.get("country", "") or "").strip().upper()
+    address = str(shipping.get("line1", "") or "").strip()
+    qty = int(order.get("qty", 1) or 1)
+    try:
+        pay_type = int(os.getenv("CJ_PAY_TYPE", "3"))
+    except ValueError:
+        pay_type = 3
+    if pay_type not in (2, 3):
+        pay_type = 3
+    sandbox = os.getenv("CJ_ORDER_SANDBOX", "true").lower() != "false"
+
+    payload = {
+        "orderNumber": str(order.get("order_id", "")),
+        "shippingCustomerName": name,
+        "shippingCountryCode": country,
+        "shippingProvince": str(shipping.get("state", "") or ""),
+        "shippingCity": str(shipping.get("city", "") or ""),
+        "shippingAddress": address,
+        "shippingAddress2": str(shipping.get("line2", "") or ""),
+        "shippingZip": str(shipping.get("postal_code", "") or ""),
+        "shippingPhone": str(shipping.get("phone", "") or order.get("customer_phone", "") or ""),
+        "logisticName": str(logistic_name or "").strip(),
+        "fromCountryCode": str(from_country or "").strip().upper(),
+        "payType": pay_type,
+        "isSandbox": 1 if sandbox else 0,
+        "products": [{"vid": str(vid or ""), "quantity": qty}],
+    }
+
+    missing: list[str] = []
+    for key in CJ_REQUIRED_ORDER_FIELDS:
+        if not payload[key]:
+            missing.append(key)
+    if len(payload["fromCountryCode"]) != 2 and "fromCountryCode" not in missing:
+        missing.append("fromCountryCode")
+    if not payload["orderNumber"]:
+        missing.append("orderNumber")
+    if len(country) != 2:
+        missing.append("shippingCountryCode")
+    if not address:
+        missing.append("shippingAddress")
+    if not payload["products"][0]["vid"]:
+        missing.append("products.vid")
+    return payload, missing
 
 
 def _stable_fraction(seed: str) -> float:
@@ -97,7 +177,10 @@ class SupplierClient:
         if _DRY_RUN or not self.is_configured():
             return self._mock_quote(product_name)
         try:
-            return self._live_quote(product_name)
+            live_quote = self._live_quote(product_name)
+            if live_quote is not None:
+                live_quote.source = "live"
+            return live_quote
         except Exception as exc:
             wrapped = SupplierQuoteError(
                 f"{self.name} live quote failed for {product_name!r}: {exc}",
@@ -391,8 +474,60 @@ class CJDropshippingClient(SupplierClient):
                       order_number, exc)
         return ""
 
-    def _live_place_order(self, order: dict) -> dict:
+    def _resolve_variant_id(self, product_or_variant_id: str) -> str:
+        """CJ orders take a variant id (vid), but catalog quotes return the
+        product id (pid). Look up the product's variants and use the first
+        vid. If the lookup returns nothing usable, the id is assumed to be a
+        vid already (callers that stored a vid keep working)."""
         import requests
+        pid = str(product_or_variant_id or "")
+        if not pid:
+            return ""
+        try:
+            resp = requests.get(
+                f"{_CJ_API}/product/variant/query",
+                headers={"CJ-Access-Token": _cj_token_manager.access_token()},
+                params={"pid": pid},
+                timeout=15,
+            )
+            resp.raise_for_status()
+            rows = resp.json().get("data")
+            if isinstance(rows, list) and rows:
+                vid = str(rows[0].get("vid", "") or "")
+                if vid:
+                    return vid
+        except Exception as exc:
+            _log.debug("cj_variant_lookup_failed pid=%s error=%s", pid, exc)
+        return pid
+
+    def _choose_logistic_name(self, vid: str, qty: int, from_country: str,
+                              to_country: str) -> str:
+        """Pick the cheapest shipping method CJ offers for this route, or the
+        operator's default (CJ_DEFAULT_LOGISTIC_NAME) when the freight
+        lookup returns nothing. Returns "" when neither is available, which
+        makes the order refuse to submit rather than send an incomplete one."""
+        import requests
+        try:
+            resp = requests.post(
+                f"{_CJ_API}/logistic/freightCalculate",
+                headers={"CJ-Access-Token": _cj_token_manager.access_token()},
+                json={"startCountryCode": from_country, "endCountryCode": to_country,
+                      "products": [{"quantity": int(qty), "vid": vid}]},
+                timeout=15,
+            )
+            resp.raise_for_status()
+            options = resp.json().get("data")
+            if isinstance(options, list):
+                priced = [o for o in options
+                          if isinstance(o, dict) and o.get("logisticName")]
+                if priced:
+                    best = min(priced, key=lambda o: float(o.get("logisticPrice") or 1e9))
+                    return str(best["logisticName"])
+        except Exception as exc:
+            _log.debug("cj_freight_lookup_failed vid=%s error=%s", vid, exc)
+        return os.getenv("CJ_DEFAULT_LOGISTIC_NAME", "").strip()
+
+    def _live_place_order(self, order: dict) -> dict:
         order_number = order.get("order_id", "")
         existing_id = self._find_existing_order(order_number)
         if existing_id:
@@ -400,30 +535,39 @@ class CJDropshippingClient(SupplierClient):
                       order_number, existing_id)
             return {"status": "ok", "supplier_order_id": existing_id, "dry_run": False}
 
+        import requests
         shipping = order.get("shipping", {}) or {}
+        qty = int(order.get("qty", 1) or 1)
+        vid = self._resolve_variant_id(order.get("supplier_product_id", ""))
+        from_country = cj_from_country(order)
+        to_country = str(shipping.get("country", "") or "").strip().upper()
+        logistic_name = order.get("logistic_name") or self._choose_logistic_name(
+            vid, qty, from_country, to_country)
+
+        payload, missing = build_cj_order_payload(
+            order, vid=vid, logistic_name=logistic_name, from_country=from_country)
+        if missing:
+            _log.warning("cj_order_refused_missing_fields order=%s missing=%s",
+                         order_number, ",".join(missing))
+            return {"status": "error", "supplier_order_id": "",
+                    "error": "missing_required_fields:" + ",".join(missing),
+                    "dry_run": False}
+
         resp = requests.post(
-            "https://developers.cjdropshipping.com/api2.0/v1/shopping/order/createOrder",
+            f"{_CJ_API}/shopping/order/createOrderV2",
             headers={"CJ-Access-Token": _cj_token_manager.access_token()},
-            json={
-                "orderNumber": order_number,
-                "shippingCountryCode": shipping.get("country", ""),
-                "shippingProvince": shipping.get("state", ""),
-                "shippingCity": shipping.get("city", ""),
-                "shippingAddress": shipping.get("line1", ""),
-                "shippingAddress2": shipping.get("line2", ""),
-                "shippingZip": shipping.get("postal_code", ""),
-                "products": [{"vid": order.get("supplier_product_id", ""),
-                             "quantity": int(order.get("qty", 1))}],
-            },
+            json=payload,
             timeout=15,
         )
         resp.raise_for_status()
-        data = resp.json().get("data", {})
-        supplier_order_id = str(data.get("orderId", ""))
+        data = resp.json().get("data", {}) or {}
+        supplier_order_id = str(data.get("orderId", "") if isinstance(data, dict) else "")
         if not supplier_order_id:
             return {"status": "error", "supplier_order_id": "",
                    "error": "no_order_id_returned", "dry_run": False}
-        return {"status": "ok", "supplier_order_id": supplier_order_id, "dry_run": False}
+        return {"status": "ok", "supplier_order_id": supplier_order_id, "dry_run": False,
+                "sandbox": bool(payload.get("isSandbox")),
+                "paid": payload.get("payType") == 2}
 
     def _live_order_status(self, supplier_order_id: str) -> dict:
         import requests

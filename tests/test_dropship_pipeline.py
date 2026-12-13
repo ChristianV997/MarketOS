@@ -23,8 +23,8 @@ def test_full_cycle_dry_run(monkeypatch):
     if summary["status"] == "ok":
         launch = summary["launches"][0]
         assert launch["product"] == "Test Widget"
-        # Budget scales with confidence
-        assert launch["budget"] == round(40.0 * launch["confidence"], 2)
+        # Budget scales with confidence, within the $10 starting daily cap
+        assert launch["budget"] == round(min(40.0, 10.0) * launch["confidence"], 2)
         assert launch["predicted_roas"] > 0
 
 

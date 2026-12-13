@@ -227,7 +227,10 @@ def _run_obsidian_sync() -> dict[str, Any]:
     return {"status": "ok", "exported": exported}
 
 
-_DROPSHIP_MIN_INTERVAL_S = float(os.getenv("DROPSHIP_MIN_INTERVAL_S", "900"))
+# Research cycle at most every 6h (was 15 min). The cycle itself also
+# refuses to launch while a product's trial runs or within
+# DROPSHIP_MIN_LAUNCH_GAP_H of the last launch (backend.dropship.launch_policy).
+_DROPSHIP_MIN_INTERVAL_S = float(os.getenv("DROPSHIP_MIN_INTERVAL_S", "21600"))
 _dropship_limiter = RateLimiter(interval_s=_DROPSHIP_MIN_INTERVAL_S)
 
 _ORGANIC_POST_MIN_INTERVAL_S = float(os.getenv("ORGANIC_POST_MIN_INTERVAL_S", "21600"))
@@ -684,7 +687,13 @@ def _run_scaling_worker() -> dict[str, Any]:
         except Exception:
             pass
         from backend.decision.organic_gate import gate_launch
-        for pb in playbook_memory.all():
+        # Real-money launches come only from the validated, ranked, approved
+        # dropship path. Playbook relaunches stay dry-run unless explicitly
+        # allowed with PLAYBOOK_LIVE_LAUNCH=true.
+        playbooks = playbook_memory.all()
+        if not _DRY_RUN and os.getenv("PLAYBOOK_LIVE_LAUNCH", "false").lower() != "true":
+            playbooks = []
+        for pb in playbooks:
             if not gate_launch(pb):
                 continue
             now = time.time()

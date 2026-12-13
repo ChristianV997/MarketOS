@@ -65,6 +65,8 @@ def discover_products(limit: int = 10, min_signal_score: float = 0.5) -> list[di
         opp["market_saturation"] = comp["market_saturation"]
         opp["competitor_count"] = comp["competitor_count"]
         opp["competition_difficulty"] = comp["difficulty"]
+        if comp.get("data_source") == "live":
+            opp["competition_source"] = "live"
         opp["opportunity_score"] = round(
             opp["signal_score"] * (1 - 0.5 * comp["market_saturation"]), 4
         )

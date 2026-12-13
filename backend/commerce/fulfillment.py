@@ -120,6 +120,7 @@ def _place_one_order(order: Any) -> dict[str, Any]:
         "supplier_product_id": entry.supplier_product_id if entry else "",
         "qty": order.qty,
         "shipping": customer.shipping if customer else {},
+        "customer_name": customer.name if customer else "",
     }
 
     result = client.place_order(supplier_order)

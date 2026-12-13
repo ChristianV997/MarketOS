@@ -119,8 +119,28 @@ def compute_scaling_decisions(
     budgets = _current_budgets()
     decisions: list[dict[str, Any]] = []
 
+    # Dropship campaigns follow the trial rules (rank by results, boost
+    # winners, kill losers fast) at any spend level; see campaign_ranking.
+    dropship_ids: set[str] = set()
+    try:
+        from backend.optimization.campaign_ranking import rank_dropship_decisions
+        from backend.dropship.launch_policy import trial_window_hours
+        trial_days = int(trial_window_hours() // 24) + 1
+        dropship_decisions = rank_dropship_decisions(
+            campaign_performance(lookback_days=max(lookback_days, trial_days)), budgets)
+        for d in dropship_decisions:
+            d["new_budget"] = round(min(d["new_budget"],
+                                        d["current_budget"] * _MAX_GROWTH_MULT,
+                                        _MAX_DAILY_BUDGET), 2)
+        decisions.extend(dropship_decisions)
+        dropship_ids = {d["campaign_id"] for d in dropship_decisions}
+    except Exception as exc:
+        _log.warning("dropship_ranking_failed error=%s", exc)
+
     for perf in campaign_performance(lookback_days=lookback_days):
         spend = perf["spend"]
+        if perf["campaign_id"] in dropship_ids:
+            continue
         if spend < min_spend_threshold:
             continue
 
@@ -168,7 +188,10 @@ def compute_scaling_decisions(
         _log.info("scaling_decision campaign=%s action=%s budget %.2f→%.2f roas=%.2f",
                   cid, action, current, new_budget, roas)
 
-    return sorted(decisions, key=lambda d: d["roas"], reverse=True)
+    # Dropship campaigns first, in rank order (best results first), then
+    # everything else best-ROAS-first as before.
+    return sorted(decisions, key=lambda d: (d.get("source") != "dropship_trial",
+                                            d.get("rank", 0), -d["roas"]))
 
 
 def _journal_budget_apply(decision: dict, live: bool) -> None:

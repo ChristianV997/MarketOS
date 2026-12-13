@@ -151,7 +151,8 @@ def _handle_stripe_order_event(event_type: str, event: dict, event_id: str) -> d
             return {"status": "ok", "ignored": "payment_pending"}
 
     metadata = session.get("metadata", {}) or {}
-    shipping = (session.get("shipping_details") or {}).get("address", {}) or {}
+    shipping_details = session.get("shipping_details") or {}
+    shipping = shipping_details.get("address", {}) or {}
     customer_details = session.get("customer_details", {}) or {}
 
     payload = {
@@ -165,6 +166,10 @@ def _handle_stripe_order_event(event_type: str, event: dict, event_id: str) -> d
             "email": str(customer_details.get("email", "")),
             "name": str(customer_details.get("name", "")),
             "shipping": {
+                # Recipient name/phone: the supplier needs who to ship to,
+                # which can differ from the paying customer.
+                "name": str(shipping_details.get("name") or customer_details.get("name") or ""),
+                "phone": str(shipping_details.get("phone") or customer_details.get("phone") or ""),
                 "line1": shipping.get("line1", ""),
                 "line2": shipping.get("line2", ""),
                 "city": shipping.get("city", ""),
@@ -260,12 +265,18 @@ async def shopify_webhook(
                 "name": f"{customer.get('first_name', '')} {customer.get('last_name', '')}".strip(),
                 "customer_id": str(customer.get("id", "")),
                 "shipping": {
+                    "name": str(shipping.get("name")
+                                or f"{shipping.get('first_name', '')} {shipping.get('last_name', '')}".strip()
+                                or f"{customer.get('first_name', '')} {customer.get('last_name', '')}".strip()),
+                    "phone": str(shipping.get("phone", "") or ""),
                     "line1": shipping.get("address1", ""),
                     "line2": shipping.get("address2", ""),
                     "city": shipping.get("city", ""),
                     "state": shipping.get("province", ""),
                     "postal_code": shipping.get("zip", ""),
-                    "country": shipping.get("country", ""),
+                    # Suppliers need the ISO code; Shopify's "country" is the
+                    # full name ("United States"), country_code is "US".
+                    "country": shipping.get("country_code") or shipping.get("country", ""),
                 },
             },
             "utm": {k: v for k, v in note_attrs.items() if k.startswith("utm_")},

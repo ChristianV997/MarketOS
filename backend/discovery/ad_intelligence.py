@@ -37,12 +37,18 @@ def search_ads(keyword: str, country: str = "US", limit: int = 25) -> list[dict[
     Fail-silent: any API problem returns the deterministic mock so callers
     always get a usable (if approximate) competition picture.
     """
+    return _search_ads_with_source(keyword, country, limit)[0]
+
+
+def _search_ads_with_source(keyword: str, country: str = "US",
+                            limit: int = 25) -> tuple[list[dict[str, Any]], str]:
+    """search_ads plus where the data came from: "live" or "mock"."""
     if not _DRY_RUN and os.getenv("META_ACCESS_TOKEN"):
         try:
-            return _live_search(keyword, country, limit)
+            return _live_search(keyword, country, limit), "live"
         except Exception as exc:
             _log.debug("adlib_search_failed keyword=%s error=%s", keyword, exc)
-    return _mock_search(keyword, limit)
+    return _mock_search(keyword, limit), "mock"
 
 
 def _live_search(keyword: str, country: str, limit: int) -> list[dict[str, Any]]:
@@ -95,7 +101,7 @@ def competition_summary(keyword: str, country: str = "US") -> dict[str, Any]:
     market_saturation ∈ [0, 1]: distinct advertisers / saturation ceiling.
     difficulty: easy (<0.3), medium (0.3–0.6), hard (>0.6).
     """
-    ads = search_ads(keyword, country=country)
+    ads, source = _search_ads_with_source(keyword, country=country)
     advertisers = {a["advertiser"] for a in ads if a.get("advertiser")}
     competitor_count = len(advertisers)
     total_spend = sum(a.get("spend_upper", 0.0) for a in ads)
@@ -103,7 +109,7 @@ def competition_summary(keyword: str, country: str = "US") -> dict[str, Any]:
     saturation = min(1.0, competitor_count / _SATURATION_CEILING)
     difficulty = "hard" if saturation > 0.6 else ("medium" if saturation > 0.3 else "easy")
 
-    return {
+    summary = {
         "keyword": keyword,
         "competitor_count": competitor_count,
         "ad_count": len(ads),
@@ -112,3 +118,8 @@ def competition_summary(keyword: str, country: str = "US") -> dict[str, Any]:
         "market_saturation": round(saturation, 2),
         "difficulty": difficulty,
     }
+    # Only real Ad Library data is marked; the launch policy treats anything
+    # unmarked as mock and won't spend real money on it.
+    if source == "live":
+        summary["data_source"] = "live"
+    return summary

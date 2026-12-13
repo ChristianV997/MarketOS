@@ -35,6 +35,25 @@ import os
 
 _log = logging.getLogger(__name__)
 
+_EXPECTED_MONTHLY_REVENUE = 5000.0
+
+
+def _ad_cost_pct() -> float:
+    """Ad spend as a share of revenue used in the margin check (default 30%)."""
+    try:
+        return min(max(float(os.getenv("MARGIN_AD_COST_PCT", "0.30")), 0.0), 0.9)
+    except ValueError:
+        return 0.30
+
+
+def _max_markup() -> float:
+    """Highest retail price, as a multiple of landed cost, treated as sellable."""
+    try:
+        return max(float(os.getenv("MARGIN_MAX_MARKUP", "3.5")), 1.0)
+    except ValueError:
+        return 3.5
+
+
 _GREEN_THRESHOLD  = float(os.getenv("VALIDATE_GREEN_THRESHOLD", "0.60"))
 _YELLOW_THRESHOLD = float(os.getenv("VALIDATE_YELLOW_THRESHOLD", "0.45"))
 
@@ -125,15 +144,26 @@ def validate_product(
         _index_validated_product(product_name, verdict, category)
         return verdict
 
-    suggested = suggest_retail_price(quote.landed_cost, target_net_margin_pct=20.0)
+    # Realistic ad cost: paid-social dropshipping typically spends 25–40% of
+    # revenue on ads, not the 10% the calculator assumes by default.
+    ad_spend = _EXPECTED_MONTHLY_REVENUE * _ad_cost_pct()
+    suggested = suggest_retail_price(quote.landed_cost, target_net_margin_pct=20.0,
+                                     monthly_ad_spend=ad_spend,
+                                     expected_monthly_revenue=_EXPECTED_MONTHLY_REVENUE)
     price = retail_price if retail_price and retail_price > 0 else suggested
 
     margin = calculate_margin(
         supplier_cost=quote.cost,
         retail_price=price,
         shipping_cost=quote.shipping,
+        monthly_ad_spend=ad_spend,
+        expected_monthly_revenue=_EXPECTED_MONTHLY_REVENUE,
         category=category,
     )
+    # The price is solved to hit the margin target, so the margin alone can
+    # never fail. What can fail is whether anyone pays that price: above
+    # MARGIN_MAX_MARKUP x landed cost the product is treated as unsellable.
+    price_ceiling = round(quote.landed_cost * _max_markup(), 2)
     competition = competition_summary(product_name)
 
     margin_score   = _MARGIN_SCORES.get(margin["margin_status"], 0.0)
@@ -150,6 +180,8 @@ def validate_product(
     risk_flags = []
     if margin["margin_status"] == "loss":
         risk_flags.append("negative_margin")
+    if quote.landed_cost > 0 and price > price_ceiling:
+        risk_flags.append("price_above_market_ceiling")
     if competition["market_saturation"] > 0.8:
         risk_flags.append("saturated_market")
     if quote.reliability < 0.75:
@@ -182,6 +214,8 @@ def validate_product(
         "supplier": quote.to_dict(),
         "suggested_price": suggested,
         "retail_price": round(price, 2),
+        "price_ceiling": price_ceiling,
+        "ad_cost_pct": _ad_cost_pct(),
         "similar_past_products": similar_past_products,
     }
     _log.info("product_validated product=%s confidence=%s recommendation=%s",

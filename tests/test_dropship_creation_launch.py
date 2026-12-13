@@ -158,6 +158,10 @@ class TestLaunchProductRiskGate:
     def test_kill_switch_blocks_live_launch_before_any_platform_call(self, monkeypatch):
         import backend.launch.orchestrator as orch_mod
         monkeypatch.setattr(orch_mod, "_platform_is_live", lambda platform: True)
+        # Every other money stage counts as live here, so the risk gate (not
+        # the live-stage guard) is what stops the launch.
+        monkeypatch.setattr("backend.dropship.launch_policy.live_readiness",
+                            lambda page_url=None: [])
 
         platform_calls = []
         monkeypatch.setattr("backend.integrations.tiktok_ads.create_campaign",
@@ -174,3 +178,19 @@ class TestLaunchProductRiskGate:
         assert platform_calls == []  # blocked before the platform was ever touched
         assert result["campaigns"][0]["status"] == "error"
         assert "risk_gate_blocked" in result["campaigns"][0]["error"]
+
+
+class TestLiveStageGuard:
+    def test_live_ads_refused_when_other_stages_are_dry(self, monkeypatch):
+        import backend.launch.orchestrator as orch_mod
+        monkeypatch.setattr(orch_mod, "_platform_is_live", lambda platform: True)
+        platform_calls = []
+        monkeypatch.setattr("backend.integrations.tiktok_ads.create_campaign",
+                           lambda **kw: platform_calls.append(kw) or "should_not_be_called")
+        build = build_product(_green_verdict())
+        result = launch_product(build, budget_daily=10.0, platforms=("tiktok",))
+        assert platform_calls == []
+        assert result["status"] == "error"
+        assert result["reason"].startswith("live_stage_mismatch:")
+        assert "store_page_dry_run" in result["reason"]
+        assert "page_not_public_https" in result["reason"]

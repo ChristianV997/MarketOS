@@ -472,20 +472,31 @@ class TestRiskEngineEndpoints:
         data = resp.json()
         assert "kill_switch_active" in data
 
-    def test_activate_deactivate_kill_switch(self, client):
+    def test_activate_deactivate_kill_switch(self, client, monkeypatch):
+        monkeypatch.setenv("MARKETOS_OPERATOR_TOKEN", "op-secret")
         resp = client.post("/risk/killswitch/activate?reason=testing")
         assert resp.status_code == 200
         assert resp.json()["kill_switch_active"] is True
 
-        resp2 = client.post("/risk/killswitch/deactivate")
+        refused = client.post("/risk/killswitch/deactivate")
+        assert refused.status_code == 401
+
+        resp2 = client.post("/risk/killswitch/deactivate",
+                            headers={"Authorization": "Bearer op-secret"})
         assert resp2.status_code == 200
         assert resp2.json()["kill_switch_active"] is False
+
+    def test_deactivate_refused_without_configured_token(self, client, monkeypatch):
+        monkeypatch.delenv("MARKETOS_OPERATOR_TOKEN", raising=False)
+        resp = client.post("/risk/killswitch/deactivate")
+        assert resp.status_code == 503
 
     def test_kill_switch_reflected_in_status(self, client):
         client.post("/risk/killswitch/activate?reason=test_check")
         status = client.get("/risk/status").json()
         assert status["kill_switch_active"] is True
-        client.post("/risk/killswitch/deactivate")
+        from backend import api as _core
+        _core._global_risk_engine.deactivate_kill_switch()
 
 
 class TestCapitalAllocationEndpoint:

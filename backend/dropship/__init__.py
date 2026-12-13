@@ -35,21 +35,44 @@ _ROAS_PRIOR = {"profitable": 2.0, "breakeven": 1.2, "loss": 0.6}
 
 def run_dropship_cycle(
     max_products: int = 3,
-    budget_daily: float = 50.0,
+    budget_daily: float = 10.0,
     platforms: tuple[str, ...] = ("tiktok", "meta"),
 ) -> dict[str, Any]:
-    """Run one full discover→validate→create→launch cycle.
+    """Run one discover→validate→rank→(create→launch) cycle.
+
+    Launches at most ONE product per cycle: the top-ranked fully validated
+    product (see backend.dropship.launch_policy). ``max_products`` only sets
+    how wide discovery searches (3x candidates). When any ad platform is
+    live the top product is staged as a proposal for operator approval
+    instead of launching on its own.
 
     Returns a summary dict:
-      {status, discovered, validated, green, launched,
-       launches: [{product, confidence, campaigns, ...}]}
+      {status, reason, discovered, validated, green, ranking, launched,
+       launches: [...], proposal?}
     """
+    from backend.dropship import launch_policy as policy
+
     started = time.time()
+    real_money = policy.ads_live(platforms)
+
+    def _finish(summary: dict[str, Any]) -> dict[str, Any]:
+        summary.setdefault("launched", 0)
+        summary.setdefault("launches", [])
+        summary["duration_s"] = round(time.time() - started, 2)
+        summary["ts"] = time.time()
+        summary["real_money"] = real_money
+        save_json_atomic(_SNAPSHOT_PATH, summary)
+        return summary
+
+    # Cheap check first: no point researching while a trial is running.
+    block = policy.launch_block_reason()
+    if block:
+        return _finish({"status": "skipped", "reason": block})
 
     # ── Pipeline 1: discover ──────────────────────────────────────────────────
     try:
         from backend.discovery import discover_products
-        opportunities = discover_products(limit=max_products * 3)
+        opportunities = discover_products(limit=max(1, max_products) * 3)
     except Exception as exc:
         _log.exception("dropship_discovery_failed")
         return {"status": "error", "stage": "discover", "error": str(exc)}
@@ -67,84 +90,115 @@ def run_dropship_cycle(
         except Exception as exc:
             _log.debug("dropship_validate_failed product=%s error=%s",
                        opp.get("product"), exc)
-    green = [v for v in verdicts if v.get("ready_for_creation")][:max_products]
+    green = [v for v in verdicts if v.get("ready_for_creation")]
 
-    if not green:
-        summary = {
-            "status": "skipped",
-            "reason": "no_green_products",
-            "discovered": len(opportunities),
-            "validated": len(verdicts),
-            "green": 0,
-            "launched": 0,
-            "launches": [],
-            "duration_s": round(time.time() - started, 2),
-        }
-        save_json_atomic(_SNAPSHOT_PATH, summary)
-        return summary
+    # ── Rank: only fully validated products, best expected results first ────
+    ranked = policy.rank_candidates(green, opportunities, real_money)
+    ranking = [{"product": r["product"], "rank_score": r["rank_score"],
+                "fully_validated": r["fully_validated"], "problems": r["problems"]}
+               for r in ranked]
+    base = {"discovered": len(opportunities), "validated": len(verdicts),
+            "green": len(green), "ranking": ranking}
 
-    # ── Pipelines 3 + 4: create, then launch ─────────────────────────────────
+    top = next((r for r in ranked if r["fully_validated"]), None)
+    if top is None:
+        return _finish({"status": "skipped",
+                        "reason": "no_green_products" if not green else "no_fully_validated_products",
+                        **base})
+
+    # ── Real money: stage for operator approval instead of launching ────────
+    if real_money:
+        problems = policy.live_readiness()
+        if problems:
+            return _finish({"status": "skipped", "reason": "live_stage_mismatch",
+                            "problems": problems, **base})
+        if policy.approval_required():
+            proposal = policy.stage_proposal(top, budget_daily, platforms)
+            return _finish({"status": "pending_approval", "reason": "awaiting_operator",
+                            "proposal": {k: proposal[k] for k in
+                                         ("id", "product", "rank_score", "budget_daily")},
+                            **base})
+
+    # ── Pipelines 3 + 4: create, then launch the top product only ───────────
+    launch = launch_candidate(top, budget_daily=budget_daily, platforms=platforms)
+    launched = 1 if launch.get("launch_status") == "ok" else 0
+    summary = {"status": "ok" if launched else "skipped",
+               "reason": "" if launched else "no_launches",
+               **base, "launched": launched, "launches": [launch]}
+    _log.info("dropship_cycle_done discovered=%d green=%d launched=%d product=%s",
+              len(opportunities), len(green), launched, top["product"])
+    return _finish(summary)
+
+
+def launch_candidate(
+    candidate: dict[str, Any],
+    budget_daily: float = 10.0,
+    platforms: tuple[str, ...] = ("tiktok", "meta"),
+) -> dict[str, Any]:
+    """Build the store page and launch campaigns for one ranked candidate.
+
+    The daily budget is held to the profit-based cap ($10 to start); the
+    risk gate enforces the same cap again on every real spend."""
     from backend.creation import build_product
     from backend.launch import launch_product
+    from backend.dropship import launch_policy as policy
 
-    launches: list[dict] = []
-    for verdict in green:
-        product = verdict["product"]
-        try:
-            build = build_product(verdict)
-            if build.get("status") != "ok":
-                _log.debug("dropship_build_skipped product=%s reason=%s",
-                           product, build.get("reason", build.get("error", "")))
-                continue
+    verdict = candidate["verdict"]
+    product = verdict["product"]
+    try:
+        build = build_product(verdict)
+    except Exception as exc:
+        _log.exception("dropship_build_failed product=%s", product)
+        return {"product": product, "launch_status": "error", "error": str(exc)}
+    if build.get("status") != "ok":
+        return {"product": product, "launch_status": "skipped",
+                "reason": build.get("reason", build.get("error", "build_failed"))}
 
-            # Budget scales with validation confidence (0.6→60%, 1.0→100%)
-            budget = round(budget_daily * verdict["confidence"], 2)
-            launch = launch_product(build, budget_daily=budget, platforms=platforms)
+    try:
+        from backend.risk.profit_budget import daily_cap
+        cap = daily_cap()
+    except Exception:
+        cap = 10.0
+    budget = round(min(budget_daily, cap) * float(verdict.get("confidence", 1.0) or 1.0), 2)
 
-            # Stage a calibration prediction per product so the metrics loop
-            # can close the loop against real ROAS when outcomes arrive.
-            # The raw prior is de-biased by the observed prediction error from
-            # previous cycles (×1.0 until enough outcomes accumulate).
-            predicted = _ROAS_PRIOR.get(
-                (verdict.get("margin") or {}).get("margin_status", ""), 1.0)
-            try:
-                from backend.metrics.calibration_tuning import prior_correction
-                predicted = round(predicted * prior_correction(), 4)
-            except Exception as exc:
-                _log.debug("prior_correction_unavailable error=%s", exc)
-            try:
-                from simulation.calibration import calibration_store
-                calibration_store.record_prediction(product, predicted_roas=predicted)
-            except Exception as exc:
-                _log.debug("dropship_calibration_stage_failed error=%s", exc)
+    # Winning ad hooks/angles from earlier products go first in the new copy.
+    try:
+        from backend.optimization.campaign_ranking import apply_learning
+        build = apply_learning(build)
+    except Exception as exc:
+        _log.debug("dropship_learning_unavailable error=%s", exc)
 
-            launches.append({
-                "product": product,
-                "brand_id": build.get("brand_id", ""),
-                "confidence": verdict["confidence"],
-                "retail_price": verdict.get("retail_price"),
-                "predicted_roas": predicted,
-                "budget": budget,
-                "page_url": (build.get("page") or {}).get("url", ""),
-                "launch_status": launch.get("status"),
-                "campaigns": launch.get("campaigns", []),
-            })
-        except Exception:
-            _log.exception("dropship_launch_failed product=%s", product)
+    launch = launch_product(build, budget_daily=budget, platforms=platforms)
 
-    launched = sum(1 for l in launches if l.get("launch_status") == "ok")
-    summary = {
-        "status": "ok" if launched else "skipped",
-        "reason": "" if launched else "no_launches",
-        "discovered": len(opportunities),
-        "validated": len(verdicts),
-        "green": len(green),
-        "launched": launched,
-        "launches": launches,
-        "duration_s": round(time.time() - started, 2),
-        "ts": time.time(),
+    predicted = _ROAS_PRIOR.get((verdict.get("margin") or {}).get("margin_status", ""), 1.0)
+    try:
+        from backend.metrics.calibration_tuning import prior_correction
+        predicted = round(predicted * prior_correction(), 4)
+    except Exception as exc:
+        _log.debug("prior_correction_unavailable error=%s", exc)
+    try:
+        from simulation.calibration import calibration_store
+        calibration_store.record_prediction(product, predicted_roas=predicted)
+    except Exception as exc:
+        _log.debug("dropship_calibration_stage_failed error=%s", exc)
+
+    campaigns = launch.get("campaigns", [])
+    if launch.get("status") == "ok":
+        dry = all(str(c.get("campaign_id", "")).startswith("dry") for c in campaigns
+                  if c.get("status") == "live")
+        policy.record_launch(product, campaigns, dry_run=dry,
+                             rank=candidate.get("rank_score"))
+
+    return {
+        "product": product,
+        "brand_id": build.get("brand_id", ""),
+        "confidence": verdict.get("confidence"),
+        "rank_score": candidate.get("rank_score"),
+        "retail_price": verdict.get("retail_price"),
+        "predicted_roas": predicted,
+        "budget": budget,
+        "page_url": (build.get("page") or {}).get("url", ""),
+        "launch_status": "ok" if launch.get("status") == "ok" else launch.get("status", "error"),
+        "launch_reason": launch.get("reason", ""),
+        "campaigns": campaigns,
     }
-    save_json_atomic(_SNAPSHOT_PATH, summary)
-    _log.info("dropship_cycle_done discovered=%d green=%d launched=%d",
-              len(opportunities), len(green), launched)
-    return summary

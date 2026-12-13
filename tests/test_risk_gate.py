@@ -18,6 +18,9 @@ def _fresh_engine(monkeypatch):
     import backend.risk.gate as gate_mod
 
     engine = GlobalRiskEngine(max_daily_spend=1000.0, max_drawdown=0.30)
+    # These tests exercise the engine's own static cap; the profit-based
+    # cap ($10 base) has its own tests in test_profit_budget.py.
+    monkeypatch.setenv("DROPSHIP_BASE_DAILY_CAP", "1000000")
     monkeypatch.setattr(gate_mod, "_engine", lambda: engine)
     monkeypatch.setattr(gate_mod, "_capital_context", lambda: (1000.0, 1000.0))
     return engine

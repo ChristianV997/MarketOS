@@ -67,6 +67,7 @@ class GlobalRiskEngine:
         self,
         max_daily_spend: float = BASE_MAX_DAILY_SPEND,
         max_drawdown: float = BASE_MAX_DRAWDOWN,
+        persist_name: str = "",
     ):
         self.max_daily_spend = max_daily_spend
         self.max_drawdown = max_drawdown
@@ -79,6 +80,57 @@ class GlobalRiskEngine:
         # Rolling daily spend tracker: list of (timestamp, amount)
         self._spend_log: list[tuple[float, float]] = []
 
+        # Optional persistence (the process-wide singleton uses it): the
+        # kill switch and the 24h spend log survive a restart, so a crash
+        # or redeploy can neither clear an active kill switch nor reset
+        # today's spend to zero and let the daily cap be spent twice.
+        self._persist_name = persist_name
+        self._loaded = not persist_name
+
+    # ------------------------------------------------------------------
+    # Persistence (must be called under lock)
+    # ------------------------------------------------------------------
+
+    def _ensure_loaded(self) -> None:
+        if self._loaded:
+            return
+        self._loaded = True
+        try:
+            from backend.core.persistence import load_json, state_path
+            data = load_json(state_path(self._persist_name), default=None)
+        except Exception:
+            data = None
+        if not isinstance(data, dict):
+            return
+        if data.get("kill_switch_active"):
+            self._kill_switch_active = True
+            self._kill_switch_reason = str(data.get("kill_switch_reason", "") or "restored")
+            self._kill_switch_ts = data.get("kill_switch_ts")
+        cutoff = time.time() - 86_400.0
+        restored = []
+        for row in data.get("spend_log", []) or []:
+            try:
+                ts, amount = float(row[0]), float(row[1])
+            except (TypeError, ValueError, IndexError):
+                continue
+            if ts >= cutoff and amount > 0:
+                restored.append((ts, amount))
+        self._spend_log = restored + self._spend_log
+
+    def _save(self) -> None:
+        if not self._persist_name:
+            return
+        try:
+            from backend.core.persistence import save_json_atomic, state_path
+            save_json_atomic(state_path(self._persist_name), {
+                "kill_switch_active": self._kill_switch_active,
+                "kill_switch_reason": self._kill_switch_reason,
+                "kill_switch_ts": self._kill_switch_ts,
+                "spend_log": [[t, a] for t, a in self._spend_log],
+            })
+        except Exception:
+            pass
+
     # ------------------------------------------------------------------
     # Kill switch
     # ------------------------------------------------------------------
@@ -86,20 +138,25 @@ class GlobalRiskEngine:
     def activate_kill_switch(self, reason: str = "manual") -> None:
         """Immediately halt all new spend."""
         with self._lock:
+            self._ensure_loaded()
             self._kill_switch_active = True
             self._kill_switch_reason = reason
             self._kill_switch_ts = time.time()
+            self._save()
 
     def deactivate_kill_switch(self) -> None:
         """Re-enable spend after investigation."""
         with self._lock:
+            self._ensure_loaded()
             self._kill_switch_active = False
             self._kill_switch_reason = ""
             self._kill_switch_ts = None
+            self._save()
 
     @property
     def kill_switch_active(self) -> bool:
         with self._lock:
+            self._ensure_loaded()
             return self._kill_switch_active
 
     # ------------------------------------------------------------------
@@ -108,6 +165,7 @@ class GlobalRiskEngine:
 
     def _prune_spend_log(self, now: float) -> None:
         """Remove entries older than 24 hours (must be called under lock)."""
+        self._ensure_loaded()
         cutoff = now - 86_400.0
         self._spend_log = [(t, s) for t, s in self._spend_log if t >= cutoff]
 
@@ -117,6 +175,7 @@ class GlobalRiskEngine:
         with self._lock:
             self._prune_spend_log(now)
             self._spend_log.append((now, amount))
+            self._save()
 
     def today_spend(self) -> float:
         """Total spend recorded in the rolling 24-hour window."""
@@ -214,6 +273,7 @@ class GlobalRiskEngine:
             pass  # journaling must never block risk enforcement
 
         with self._lock:
+            self._ensure_loaded()
             # 1. Kill switch — hard stop
             if self._kill_switch_active:
                 return RiskOverride(
@@ -283,4 +343,4 @@ class GlobalRiskEngine:
 # Module-level singleton
 # ---------------------------------------------------------------------------
 
-global_risk_engine = GlobalRiskEngine()
+global_risk_engine = GlobalRiskEngine(persist_name="risk_engine.json")

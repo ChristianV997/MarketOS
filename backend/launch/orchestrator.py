@@ -25,6 +25,25 @@ def _platform_is_live(platform: str) -> bool:
     return False
 
 
+def _live_stage_refusal(build: dict[str, Any],
+                        platforms: tuple[str, ...]) -> dict[str, Any] | None:
+    """Never spend real money on a half-live setup: if any ad platform is
+    live, every money stage (store page, checkout, supplier quotes and
+    orders, fulfillment) must be live too and the page must be public
+    https. Returns an error result to hand back, or None when it's safe."""
+    if not any(_platform_is_live(p) for p in platforms):
+        return None
+    from backend.dropship.launch_policy import live_readiness
+    product = build.get("product", "unknown")
+    problems = live_readiness((build.get("page") or {}).get("url", ""))
+    if not problems:
+        return None
+    _log.warning("launch_refused_live_stage_mismatch product=%s problems=%s",
+                 product, ",".join(problems))
+    return {"status": "error", "product": product, "campaigns": [],
+            "total_budget": 0.0, "reason": "live_stage_mismatch:" + ",".join(problems)}
+
+
 def launch_product(
     build: dict[str, Any],
     budget_daily: float = 50.0,
@@ -49,6 +68,10 @@ def launch_product(
     except Exception:
         pass
     weights = select_weights(platforms, brand=brand)
+
+    refusal = _live_stage_refusal(build, platforms)
+    if refusal:
+        return refusal
 
     campaigns: list[dict[str, Any]] = []
     for platform in platforms:
@@ -105,6 +128,10 @@ def launch_product_tx(
     pauses live campaigns when a sibling platform fails.
     """
     from backend.orchestration.transaction import LaunchTransaction
+
+    refusal = _live_stage_refusal(build, platforms)
+    if refusal:
+        return refusal
 
     tx = LaunchTransaction(atomic=atomic).execute(
         build, budget_daily=budget_daily, platforms=platforms)

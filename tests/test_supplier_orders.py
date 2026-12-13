@@ -22,8 +22,8 @@ def _dry_env(monkeypatch):
 def _order(order_id="o1"):
     return {
         "order_id": order_id, "supplier_product_id": "sp_1", "qty": 1,
-        "shipping": {"line1": "1 Main St", "city": "Austin", "state": "TX",
-                    "postal_code": "78701", "country": "US"},
+        "shipping": {"name": "Ana Ruiz", "line1": "1 Main St", "city": "Austin",
+                    "state": "TX", "postal_code": "78701", "country": "US"},
     }
 
 
@@ -305,6 +305,7 @@ class TestCJOrderIdempotency:
         monkeypatch.setattr("requests.get", lambda *a, **kw: _EmptyResponse())
         monkeypatch.setattr("requests.post", lambda *a, **kw: _CreatedResponse())
 
+        monkeypatch.setenv("CJ_DEFAULT_LOGISTIC_NAME", "CJPacket Ordinary")
         client = CJDropshippingClient()
         result = client._live_place_order(_order("order_2"))
         assert result["status"] == "ok"
@@ -329,6 +330,7 @@ class TestCJOrderIdempotency:
                            lambda *a, **kw: (_ for _ in ()).throw(ConnectionError("down")))
         monkeypatch.setattr("requests.post", lambda *a, **kw: _CreatedResponse())
 
+        monkeypatch.setenv("CJ_DEFAULT_LOGISTIC_NAME", "CJPacket Ordinary")
         client = CJDropshippingClient()
         result = client._live_place_order(_order("order_3"))
         assert result["status"] == "ok"
