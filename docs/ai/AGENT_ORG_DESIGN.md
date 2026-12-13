@@ -2,13 +2,13 @@
 
 Status: pilot, development-time only. Date: 2026-12-13. Branch: `claude/elegant-mendel-a9f3l4`.
 
-This models the repository as a company, to assign code ownership, review and evidence for development work. It is not the runtime CompanyOS model (`evaluation/companyos/agent_registry.py`) and runs nothing in production. `agents/hierarchy.py` is an unrelated trading-agent module.
+This models the repository as a company, to assign code ownership, review and evidence for development work. It is not the runtime CompanyOS model (`evaluation/companyos/agent_registry.py`) and runs nothing in production. `agents/hierarchy.py` is an existing module of scaling, geo, audience and risk decision agents, unrelated to this organization.
 
 ## Roles
 
 | Role | Who | Does | Enforced by |
 |---|---|---|---|
-| Board | the user | Approves live external actions, budgets, priority changes, and any change to money logic | policy; no tool |
+| Board | the user | Approves live external actions, budgets and priority changes (manifest). For this pilot, it also approves any change to money logic. | policy; no tool |
 | CEO | orchestrating session | Assigns work and resolves cross-unit disputes. Edits no code. | policy; `check`, `scan` |
 | Manager (10) | one per vertical | Owns its claimed units; splits work into packets; edits only inside its claims | `check`: one owner per unit, no overlap |
 | Supervisor | the reviewer manager named in the manifest | Reviews another manager's change; verifies worker evidence | `check`: no self-review; `verify` |
@@ -105,7 +105,7 @@ No money code was changed in this pilot. Fixes that change a number or a label n
 
 - Agents running modules unattended. None ran unattended.
 - A separate manager or supervisor agent. Those roles were played by the orchestrating session.
-- Worker output verbatim for W1 and W3. Only W2's JSON is stored as received. W1 and W3 are stored as the supervisor's summary, taken after context compaction. Their file, line and quote values were re-read from source.
+- Worker output verbatim for W1 and W3. W2's claims are copied unchanged into the record. W1 and W3 are stored as the supervisor's summary, taken after context compaction. Their file, line and quote values were re-read from source.
 - Coverage beyond one vertical.
 - Full duplicate detection. The scan finds only the four listed patterns. A new calculator with a different name is not caught.
 
