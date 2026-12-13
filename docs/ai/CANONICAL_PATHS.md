@@ -5,6 +5,7 @@ Updated: 2026-12-13
 | Concern | Inspect first |
 |---|---|
 | Financial calculations and money | `backend/economics/kernel.py` |
+| Margin thresholds and geo margin ratio (owned by finance) | `backend/economics/margin_ratios.py` |
 | Event spine & envelope | `backend/contracts/events.py` |
 | Replay certification & identity | `backend/events/replay_certification.py` |
 | Operator identity & route authorization | `backend/identity/http.py` (`require_workspace_permission`), `docs/IDENTITY_WORKSPACE_FOUNDATION.md` |
