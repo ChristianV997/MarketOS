@@ -21,3 +21,6 @@ artifacts/operator-browser-acceptance/
 frontend/playwright-report/
 frontend/test-results/
 **/marketos-operator-browser-acceptance/
+
+# Generated pipeline outputs at the repository root (backend/pipeline/run_pipeline.py)
+output_ads.*
