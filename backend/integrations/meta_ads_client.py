@@ -307,6 +307,7 @@ def get_ad_spend(last_n_minutes=60):
         {"campaign_id": "camp_3", "spend": 30.0},
     ]
     campaigns = fallback_campaigns
+    source = "fallback"
 
     if ACCESS_TOKEN and AD_ACCOUNT_ID and FacebookAdsApi is not None:
         try:
@@ -326,10 +327,12 @@ def get_ad_spend(last_n_minutes=60):
                     parsed.append({"campaign_id": campaign_id, "spend": spend})
             if parsed:
                 campaigns = parsed
+                source = "live"
         except (KeyboardInterrupt, SystemExit):
             raise
         except Exception:
             campaigns = fallback_campaigns
+            source = "fallback"
 
     total_spend = sum(c["spend"] for c in campaigns)
 
@@ -338,4 +341,49 @@ def get_ad_spend(last_n_minutes=60):
         "total_spend": total_spend,
         "since": since.isoformat(),
         "until": now.isoformat(),
+        # "fallback" = the built-in placeholder figures above, not real
+        # spend; callers that record or act on spend must skip them.
+        "source": source,
     }
+
+
+def get_campaign_lifetime_insights(campaign_ids: list[str]) -> dict[str, dict] | None:
+    """Lifetime totals per campaign: {campaign_id: {spend, clicks, impressions}}.
+
+    Lifetime figures (date_preset=maximum) are cumulative, so callers turn
+    them into increments with campaign_metrics.record_lifetime_totals and
+    never add two readings together. Returns None when Meta isn't live or
+    the call fails — never placeholder numbers.
+    """
+    ids = [str(c) for c in campaign_ids or [] if c and not str(c).startswith("dry")]
+    if not ids or not _live():
+        return None
+    try:
+        _ensure_api()
+        insights = _call_with_guards("insights_lifetime", lambda: AdAccount(f"act_{AD_ACCOUNT_ID}").get_insights(
+            fields=["campaign_id", "spend", "clicks", "impressions"],
+            params={
+                "level": "campaign",
+                "date_preset": "maximum",
+                "filtering": [{"field": "campaign.id", "operator": "IN", "value": ids}],
+            },
+        ))
+        out: dict[str, dict] = {}
+        for row in insights:
+            cid = str(row["campaign_id"]) if "campaign_id" in row else ""
+            if not cid:
+                continue
+            out[cid] = {
+                "spend": float(row["spend"]) if "spend" in row else 0.0,
+                "clicks": int(float(row["clicks"])) if "clicks" in row else 0,
+                "impressions": int(float(row["impressions"])) if "impressions" in row else 0,
+            }
+        # A campaign with no delivery yet has no insights row: it spent 0.
+        for cid in ids:
+            out.setdefault(cid, {"spend": 0.0, "clicks": 0, "impressions": 0})
+        return out
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except Exception as exc:
+        _log.warning("meta_lifetime_insights_failed error=%s", exc)
+        return None

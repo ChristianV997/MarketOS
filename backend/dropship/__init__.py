@@ -33,10 +33,20 @@ _SNAPSHOT_PATH = state_path("dropship.json")
 _ROAS_PRIOR = {"profitable": 2.0, "breakeven": 1.2, "loss": 0.6}
 
 
+def default_platforms() -> tuple[str, ...]:
+    """Ad platforms the dropship path uses (DROPSHIP_PLATFORMS, comma list;
+    default "tiktok,meta"). The first supervised test uses "meta" alone."""
+    import os
+    raw = os.getenv("DROPSHIP_PLATFORMS", "tiktok,meta")
+    picked = tuple(p.strip().lower() for p in raw.split(",")
+                   if p.strip().lower() in ("tiktok", "meta"))
+    return picked or ("tiktok", "meta")
+
+
 def run_dropship_cycle(
     max_products: int = 3,
     budget_daily: float = 10.0,
-    platforms: tuple[str, ...] = ("tiktok", "meta"),
+    platforms: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     """Run one discover→validate→rank→(create→launch) cycle.
 
@@ -52,6 +62,7 @@ def run_dropship_cycle(
     """
     from backend.dropship import launch_policy as policy
 
+    platforms = tuple(platforms or default_platforms())
     started = time.time()
     real_money = policy.ads_live(platforms)
 
@@ -90,6 +101,22 @@ def run_dropship_cycle(
         except Exception as exc:
             _log.debug("dropship_validate_failed product=%s error=%s",
                        opp.get("product"), exc)
+    return _finish(_rank_and_launch(opportunities, verdicts, budget_daily,
+                                    platforms, real_money))
+
+
+def _rank_and_launch(
+    opportunities: list[dict],
+    verdicts: list[dict],
+    budget_daily: float,
+    platforms: tuple[str, ...],
+    real_money: bool,
+) -> dict[str, Any]:
+    """Shared tail of the automatic cycle and the operator's own picks:
+    rank the green products, then launch (or, with real money, stage for
+    approval) only the top fully validated one."""
+    from backend.dropship import launch_policy as policy
+
     green = [v for v in verdicts if v.get("ready_for_creation")]
 
     # ── Rank: only fully validated products, best expected results first ────
@@ -102,32 +129,91 @@ def run_dropship_cycle(
 
     top = next((r for r in ranked if r["fully_validated"]), None)
     if top is None:
-        return _finish({"status": "skipped",
-                        "reason": "no_green_products" if not green else "no_fully_validated_products",
-                        **base})
+        return {"status": "skipped",
+                "reason": "no_green_products" if not green else "no_fully_validated_products",
+                **base}
 
     # ── Real money: stage for operator approval instead of launching ────────
     if real_money:
         problems = policy.live_readiness()
         if problems:
-            return _finish({"status": "skipped", "reason": "live_stage_mismatch",
-                            "problems": problems, **base})
+            return {"status": "skipped", "reason": "live_stage_mismatch",
+                    "problems": problems, **base}
         if policy.approval_required():
             proposal = policy.stage_proposal(top, budget_daily, platforms)
-            return _finish({"status": "pending_approval", "reason": "awaiting_operator",
-                            "proposal": {k: proposal[k] for k in
-                                         ("id", "product", "rank_score", "budget_daily")},
-                            **base})
+            return {"status": "pending_approval", "reason": "awaiting_operator",
+                    "proposal": {k: proposal[k] for k in
+                                 ("id", "product", "rank_score", "budget_daily")},
+                    **base}
 
     # ── Pipelines 3 + 4: create, then launch the top product only ───────────
     launch = launch_candidate(top, budget_daily=budget_daily, platforms=platforms)
     launched = 1 if launch.get("launch_status") == "ok" else 0
-    summary = {"status": "ok" if launched else "skipped",
-               "reason": "" if launched else "no_launches",
-               **base, "launched": launched, "launches": [launch]}
     _log.info("dropship_cycle_done discovered=%d green=%d launched=%d product=%s",
               len(opportunities), len(green), launched, top["product"])
-    return _finish(summary)
+    return {"status": "ok" if launched else "skipped",
+            "reason": "" if launched else "no_launches",
+            **base, "launched": launched, "launches": [launch]}
+
+
+def research_picked_product(product: str) -> dict[str, Any]:
+    """Research record for a product the operator picked by hand.
+
+    The pick itself stands in for the trend signal (source "operator_pick").
+    Competition data is looked up for the product as usual, so a real-money
+    launch still needs live competition data and a live supplier quote, and
+    validation must still mark it green."""
+    opp: dict[str, Any] = {"product": product, "signal_score": 1.0,
+                           "source": "operator_pick", "platform": ""}
+    try:
+        from backend.discovery.ad_intelligence import competition_summary
+        comp = competition_summary(product) or {}
+        saturation = float(comp.get("market_saturation", 0.5) or 0.5)
+        opp.update({"competition": comp,
+                    "competition_source": "live" if comp.get("data_source") == "live" else "mock",
+                    "opportunity_score": round(1.0 - 0.5 * saturation, 4)})
+    except Exception as exc:
+        _log.debug("picked_product_competition_failed product=%s error=%s", product, exc)
+        opp.update({"competition_source": "unavailable", "opportunity_score": 0.5})
+    return opp
+
+
+def run_selected_products(
+    products: list[str],
+    budget_daily: float = 10.0,
+    platforms: tuple[str, ...] | None = None,
+) -> dict[str, Any]:
+    """Validate and rank only the products the operator picked, then launch
+    the top fully validated one, under the same rules as the automatic
+    cycle (one product, trial and launch gap respected, operator approval
+    and every money stage live before real spend)."""
+    from backend.dropship import launch_policy as policy
+    from backend.validation import validate_product
+
+    platforms = tuple(platforms or default_platforms())
+    real_money = policy.ads_live(platforms)
+    picked = [p.strip() for p in dict.fromkeys(products or []) if p and p.strip()]
+    if not picked:
+        return {"status": "skipped", "reason": "no_products_picked",
+                "launched": 0, "launches": [], "real_money": real_money}
+    block = policy.launch_block_reason()
+    if block:
+        return {"status": "skipped", "reason": block, "picked": picked,
+                "launched": 0, "launches": [], "real_money": real_money}
+
+    opportunities = [research_picked_product(p) for p in picked]
+    verdicts: list[dict] = []
+    for p in picked:
+        try:
+            verdicts.append(validate_product(p))
+        except Exception as exc:
+            _log.debug("picked_validate_failed product=%s error=%s", p, exc)
+    summary = _rank_and_launch(opportunities, verdicts, budget_daily, platforms, real_money)
+    summary.setdefault("launched", 0)
+    summary.setdefault("launches", [])
+    summary["picked"] = picked
+    summary["real_money"] = real_money
+    return summary
 
 
 def launch_candidate(
@@ -145,6 +231,12 @@ def launch_candidate(
 
     verdict = candidate["verdict"]
     product = verdict["product"]
+    # With real money on, put the whole budget on the live platforms: a
+    # dry-run platform would only take a weighted share of the budget and
+    # produce a placeholder campaign.
+    live_platforms = tuple(p for p in platforms if policy.ads_live((p,)))
+    if live_platforms:
+        platforms = live_platforms
     try:
         build = build_product(verdict)
     except Exception as exc:
@@ -187,7 +279,9 @@ def launch_candidate(
         dry = all(str(c.get("campaign_id", "")).startswith("dry") for c in campaigns
                   if c.get("status") == "live")
         policy.record_launch(product, campaigns, dry_run=dry,
-                             rank=candidate.get("rank_score"))
+                             rank=candidate.get("rank_score"),
+                             catalog_product_id=str((build.get("page") or {}).get("product_id", "")),
+                             economics=policy.unit_economics(verdict))
 
     return {
         "product": product,

@@ -943,8 +943,10 @@ def _run_metrics_ingestion() -> dict[str, Any]:
     try:
         from backend.integrations.meta_ads_client import get_ad_spend
         meta = get_ad_spend(last_n_minutes=60)
-        metrics["meta_spend"]     = meta.get("total_spend", 0.0)
-        metrics["meta_campaigns"] = len(meta.get("campaigns", []))
+        # Placeholder figures (Meta not live or the call failed) are not spend.
+        if meta.get("source") == "live":
+            metrics["meta_spend"]     = meta.get("total_spend", 0.0)
+            metrics["meta_campaigns"] = len(meta.get("campaigns", []))
     except Exception as exc:
         _log.debug("metrics_meta_failed error=%s", exc)
 
@@ -964,8 +966,19 @@ def _run_metrics_ingestion() -> dict[str, Any]:
         from core.content.patterns import extract_patterns, pattern_store
         from core.content.feedback import classify_video, engagement_score
 
+        # Only TikTok campaigns go to TikTok's report (a Meta campaign id
+        # there got TikTok's simulated dry-run ROAS). Dropship campaigns are
+        # measured by backend.dropship.performance from real spend and real
+        # orders, so they are left out here to avoid counting them twice.
+        try:
+            from backend.optimization.campaign_ranking import dropship_campaigns
+            dropship_ids = set(dropship_campaigns())
+        except Exception:
+            dropship_ids = set()
         with _campaign_state_lock:
-            campaign_ids = list(_campaign_artifacts.keys())[:10]
+            campaign_ids = [cid for cid in _campaign_artifacts
+                            if _campaign_platforms.get(cid, "tiktok") == "tiktok"
+                            and cid not in dropship_ids][:10]
         if campaign_ids:
             roas_map = fetch_roas(campaign_ids)
             metrics["tiktok_campaign_count"] = len(roas_map)
@@ -1019,6 +1032,16 @@ def _run_metrics_ingestion() -> dict[str, Any]:
                 _log.debug("metrics_tiktok campaign=%s product=%s roas=%s", cid, product, roas)
     except Exception as exc:
         _log.debug("metrics_tiktok_failed error=%s", exc)
+
+    # Dropship campaigns: real platform spend + real paid orders, logged as
+    # increments, for the trial ranking (boost winners, kill losers).
+    try:
+        from backend.dropship.performance import collect_dropship_metrics
+        dropship = collect_dropship_metrics()
+        if dropship.get("status") == "ok":
+            metrics["dropship_campaigns_measured"] = dropship.get("recorded", 0)
+    except Exception as exc:
+        _log.debug("dropship_metrics_failed error=%s", exc)
 
     commerce_reconciled = _reconcile_delayed_commerce_metrics(calibration_store)
     if commerce_reconciled:

@@ -200,21 +200,97 @@ def launched_products() -> set[str]:
     return {str(l.get("product")) for l in launch_history()}
 
 
+def unit_economics(verdict: dict) -> dict[str, float | None]:
+    """Per-sale numbers that decide whether a campaign makes money.
+
+    gross_per_sale = retail price - landed cost - payment fees: the most a
+    sale can pay for its ads and still break even (breakeven CPA).
+    breakeven_roas = retail / gross_per_sale: below it a campaign loses money
+    even though its ROAS may look fine (a $40 product that costs $14 landed
+    breaks even at ROAS ~1.6, not 1.0). None when the cost isn't known.
+    """
+    try:
+        retail = float(verdict.get("retail_price") or 0.0)
+        landed = float((verdict.get("supplier") or {}).get("landed_cost") or 0.0)
+        fee_pct = float(os.getenv("MARGIN_PAYMENT_FEE_PCT", "0.029"))
+        fee_fixed = float(os.getenv("MARGIN_PAYMENT_FEE_FIXED", "0.30"))
+    except (TypeError, ValueError):
+        return {"retail_price": None, "landed_cost": None,
+                "gross_per_sale": None, "breakeven_roas": None}
+    gross = retail - landed - (retail * fee_pct + fee_fixed)
+    if retail <= 0 or landed <= 0 or gross <= 0:
+        return {"retail_price": retail or None, "landed_cost": landed or None,
+                "gross_per_sale": None, "breakeven_roas": None}
+    return {"retail_price": round(retail, 2), "landed_cost": round(landed, 2),
+            "gross_per_sale": round(gross, 2), "breakeven_roas": round(retail / gross, 3)}
+
+
 def record_launch(product: str, campaigns: list[dict], dry_run: bool,
-                  rank: float | None = None) -> None:
+                  rank: float | None = None, *, catalog_product_id: str = "",
+                  economics: dict | None = None) -> None:
     data = _load(_LAUNCHES)
     launches = list(data.get("launches", []))
-    launches.append({"product": product, "ts": time.time(), "status": "trial",
+    now = time.time()
+    launches.append({"product": product, "ts": now, "status": "trial",
                      "dry_run": bool(dry_run), "rank_score": rank,
+                     "catalog_product_id": catalog_product_id,
+                     "economics": dict(economics or {}),
                      "campaign_ids": [str(c.get("campaign_id", "")) for c in campaigns
                                       if c.get("campaign_id")],
                      "campaigns": [{"campaign_id": str(c.get("campaign_id", "")),
                                     "platform": c.get("platform", ""),
+                                    "adgroup_id": str(c.get("adgroup_id", "") or ""),
                                     "hook": c.get("hook", ""), "angle": c.get("angle", ""),
-                                    "budget": c.get("budget", 0.0)}
+                                    "budget": c.get("budget", 0.0),
+                                    "status": "active", "budget_ts": now}
                                    for c in campaigns if c.get("campaign_id")]})
     data["launches"] = launches
     save_json_atomic(state_path(_LAUNCHES), data)
+
+
+def update_campaign(campaign_id: str, **fields: Any) -> bool:
+    """Save a change to one launched campaign (budget after a boost, status
+    after a kill). Returns True if the campaign was found."""
+    data = _load(_LAUNCHES)
+    found = False
+    for launch in data.get("launches", []):
+        for c in launch.get("campaigns", []) or []:
+            if str(c.get("campaign_id", "")) == str(campaign_id):
+                c.update(fields)
+                found = True
+    if found:
+        save_json_atomic(state_path(_LAUNCHES), data)
+    return found
+
+
+def committed_daily_budget() -> float:
+    """Daily budgets of the real campaigns the dropship path still has
+    running (not killed). This is what they keep spending every day, long
+    after the launch itself has left the 24h spend log."""
+    total = 0.0
+    for launch in launch_history():
+        if launch.get("dry_run"):
+            continue
+        for c in launch.get("campaigns", []) or []:
+            cid = str(c.get("campaign_id", "") or "")
+            if not cid or cid.startswith("dry") or c.get("status") == "killed":
+                continue
+            try:
+                total += float(c.get("budget", 0.0) or 0.0)
+            except (TypeError, ValueError):
+                continue
+    return round(total, 2)
+
+
+def adgroup_ids() -> dict[str, str]:
+    """campaign_id → Meta ad set id for launched campaigns (Meta budgets
+    live on the ad set, so boosting a winner needs it)."""
+    out: dict[str, str] = {}
+    for launch in launch_history():
+        for c in launch.get("campaigns", []) or []:
+            if c.get("campaign_id") and c.get("adgroup_id"):
+                out[str(c["campaign_id"])] = str(c["adgroup_id"])
+    return out
 
 
 def set_product_status(product: str, status: str) -> None:
@@ -315,6 +391,7 @@ __all__ = [
     "trial_window_hours", "min_launch_gap_hours", "approval_required", "ads_live",
     "live_readiness", "research_problems", "rank_score", "rank_candidates",
     "launch_history", "launched_products", "record_launch", "set_product_status",
+    "unit_economics", "update_campaign", "committed_daily_budget", "adgroup_ids",
     "launch_block_reason", "stage_proposal", "list_proposals", "reject_proposal",
     "approve_proposal",
 ]

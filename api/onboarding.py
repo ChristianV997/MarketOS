@@ -258,11 +258,9 @@ async def discover_products(
     try:
         from backend.discovery import discover_products as discover_fn
 
-        products = discover_fn(
-            category=category,
-            limit=max_products,
-            score_threshold=0.6,
-        )
+        # discover_products() has no category filter; the category is kept
+        # in the session for the operator's own reference.
+        products = discover_fn(limit=max_products, min_signal_score=0.6)
 
         state.discovered_products = len(products)
         _log.info("onboarding_discover session=%s category=%s count=%d",
@@ -297,7 +295,7 @@ async def validate_selected_product(
 
         result = validate_product(product_id)
 
-        if result.get("valid"):
+        if result.get("ready_for_creation"):
             state.validated_products += 1
             _log.info("onboarding_validate session=%s product=%s valid=true",
                      session_id, product_id)
@@ -326,7 +324,10 @@ async def launch_campaigns(
     session_id: str = Body(...),
     product_ids: list[str] = Body(...),
 ) -> dict:
-    """Launch campaigns for validated products."""
+    """Launch the operator's picks: only the products in *product_ids* are
+    validated and ranked, and only the top fully validated one launches (or,
+    with real money on, is staged for approval), under the same rules as
+    the automatic cycle."""
     state = _sessions.get(session_id)
     if not state:
         raise HTTPException(status_code=404, detail="Session not found")
@@ -338,21 +339,37 @@ async def launch_campaigns(
         raise HTTPException(status_code=400, detail="Store info not set")
 
     try:
-        from backend.dropship import run_dropship_cycle
+        from backend.dropship import run_selected_products
 
-        result = run_dropship_cycle(
-            max_products=len(product_ids),
+        result = run_selected_products(
+            product_ids,
             budget_daily=state.store_info.budget_daily,
         )
 
-        state.launched_campaigns = result.get("launched", 0)
+        launches = result.get("launches", [])
+        campaign_ids = [c.get("campaign_id") for l in launches
+                        for c in l.get("campaigns", []) if c.get("campaign_id")]
+        state.launched_campaigns = len(campaign_ids) if result.get("launched") else 0
         state.step = 4
-        _log.info("onboarding_launch session=%s campaigns=%d", session_id, state.launched_campaigns)
+        _log.info("onboarding_launch session=%s picked=%d status=%s campaigns=%d",
+                  session_id, len(product_ids), result.get("status"), state.launched_campaigns)
+
+        if result.get("status") == "pending_approval":
+            message = (f"{result['proposal']['product']} is ready and waiting for "
+                       "operator approval before any real spend.")
+        elif result.get("launched"):
+            message = f"Launched {launches[0].get('product', '')} ({state.launched_campaigns} campaigns)."
+        else:
+            message = f"Nothing launched: {result.get('reason', 'unknown')}."
 
         return {
-            "status": "ok" if state.launched_campaigns > 0 else "warning",
-            "message": f"Launched {state.launched_campaigns} campaigns!",
-            "campaigns": result.get("campaign_ids", []),
+            "status": "ok" if result.get("launched") or result.get("status") == "pending_approval" else "warning",
+            "message": message,
+            "result_status": result.get("status"),
+            "reason": result.get("reason", ""),
+            "ranking": result.get("ranking", []),
+            "proposal": result.get("proposal"),
+            "campaigns": campaign_ids,
             "next_steps": [
                 "Monitor campaign performance in your dashboard",
                 "Adjust budgets based on ROAS",

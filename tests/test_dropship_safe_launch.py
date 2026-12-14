@@ -167,12 +167,14 @@ class TestProfitBudget:
 
     def test_dry_run_campaign_spend_is_not_counted(self, monkeypatch):
         import backend.risk.profit_budget as pb
+        # Rows are increments (lifetime totals are logged as increases), so
+        # real spend is their sum; dry-run campaigns never count.
         rows = [{"campaign_id": "dry_tt_1", "timestamp": 1_000, "spend_usd": 99.0},
                 {"campaign_id": "c1", "timestamp": 1_000, "spend_usd": 4.0},
-                {"campaign_id": "c1", "timestamp": 2_000, "spend_usd": 6.0},  # same day
-                {"campaign_id": "c1", "timestamp": 90_000, "spend_usd": 5.0}]  # next day
+                {"campaign_id": "c1", "timestamp": 2_000, "spend_usd": 6.0},
+                {"campaign_id": "c1", "timestamp": 90_000, "spend_usd": 5.0}]
         monkeypatch.setattr("backend.metrics.campaign_metrics._read_rows", lambda since=0.0: rows)
-        assert pb._real_ad_spend() == 11.0
+        assert pb._real_ad_spend() == 15.0
 
 
 class TestGateProfitCap:

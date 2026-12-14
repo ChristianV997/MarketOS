@@ -24,6 +24,7 @@ import pytest  # noqa: E402
 # next and block its launch, since the temp state dir is session-scoped.
 _PER_TEST_STATE_FILES = (
     "dropship_launches.json", "dropship_proposals.json", "dropship_learning.json",
+    "campaign_metric_cursors.json",
 )
 
 

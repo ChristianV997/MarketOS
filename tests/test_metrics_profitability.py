@@ -265,6 +265,9 @@ def test_product_timeline(isolated_metrics):
 # ── standalone ingest ─────────────────────────────────────────────────────────
 
 def test_ingest_campaign_metrics(isolated_metrics):
+    # Meta is not live in tests: its placeholder figures must not be logged.
     result = cm.ingest_campaign_metrics()
-    assert result["status"] == "ok"
-    assert isinstance(result["num_campaigns"], int)
+    assert result["status"] == "skipped"
+    assert result["reason"] == "meta_not_live"
+    assert result["num_campaigns"] == 0
+    assert not isolated_metrics["metrics"].exists()

@@ -65,23 +65,37 @@ def test_metrics_worker_records_campaign_metrics(isolated, monkeypatch):
         hook="h", angle="a", phase="DROPSHIP", estimated_roas=2.0, budget=86.4,
     )
     om._campaign_artifacts[cid] = artifact
-    om._campaign_platforms[cid] = "meta"
+    om._campaign_platforms[cid] = "tiktok"
     om._campaign_last_metric_ts.pop(cid, None)
+    # A Meta campaign must not be sent to TikTok's report or get its ROAS.
+    meta_cid = f"m_{uuid.uuid4().hex[:8]}"
+    om._campaign_artifacts[meta_cid] = om._CampaignArtifact(
+        campaign_id=meta_cid, adgroup_id="ag", ad_ids=["a"], product="Meta Widget",
+        hook="h", angle="a", phase="DROPSHIP", estimated_roas=2.0, budget=86.4,
+    )
+    om._campaign_platforms[meta_cid] = "meta"
+    asked = []
 
-    monkeypatch.setattr("backend.integrations.tiktok_ads.fetch_roas",
-                        lambda ids: {cid: 2.5})
+    def fake_roas(ids):
+        asked.extend(ids)
+        return {i: 2.5 for i in ids}
+
+    monkeypatch.setattr("backend.integrations.tiktok_ads.fetch_roas", fake_roas)
     try:
         result = om._run_metrics_ingestion()
         assert result["status"] == "ok"
+        assert meta_cid not in asked
+        assert not [r for r in cm._read_rows() if r["campaign_id"] == meta_cid]
         rows = [r for r in cm._read_rows() if r["campaign_id"] == cid]
         assert len(rows) == 1
         row = rows[0]
         assert row["product"] == "Attr Widget"
-        assert row["platform"] == "meta"
+        assert row["platform"] == "tiktok"
         # First observation assumes a 1h window: 86.4/day → 3.6 spend
         assert row["spend_usd"] == pytest.approx(3.6, rel=0.05)
         assert row["revenue_usd"] == pytest.approx(9.0, rel=0.05)
     finally:
-        om._campaign_artifacts.pop(cid, None)
-        om._campaign_platforms.pop(cid, None)
-        om._campaign_last_metric_ts.pop(cid, None)
+        for c in (cid, meta_cid):
+            om._campaign_artifacts.pop(c, None)
+            om._campaign_platforms.pop(c, None)
+            om._campaign_last_metric_ts.pop(c, None)
