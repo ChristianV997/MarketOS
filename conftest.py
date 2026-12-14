@@ -21,6 +21,11 @@ os.environ["PATTERNSTORE_PATH"] = os.path.join(_TEST_STATE_DIR, "patternstore.js
 # Disable the discovery signal cache: the temp state dir is session-scoped, so
 # a nonzero TTL would leak one test's (monkeypatched) signals into the next.
 os.environ["SIGNAL_CACHE_TTL_H"] = "0"
+# The owner's profit-based daily cap ($10 to start) applies to every real
+# launch through the risk gate. Suites that exercise other launch paths with
+# larger budgets get a high base cap; the dropship cap tests delete this to
+# check the $10 default.
+os.environ.setdefault("DROPSHIP_BASE_DAILY_CAP", "1000000")
 
 # Live provider validation is a separate, operator-authorized lane, never an
 # incidental consequence of credentials or DRY_RUN flags in the ordinary suite.
@@ -123,6 +128,7 @@ def sign_in_operator(monkeypatch):
 # next and block its launch, since the temp state dir is session-scoped.
 _PER_TEST_STATE_FILES = (
     "dropship_launches.json", "dropship_proposals.json", "dropship_learning.json",
+    "campaign_metric_cursors.json",
 )
 
 

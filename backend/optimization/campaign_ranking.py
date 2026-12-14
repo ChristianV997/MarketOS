@@ -5,19 +5,28 @@ Rules (set by the owner, Dec 2026; values are defaults, all env-tunable):
 
 * Every product launched by the dropship cycle gets a trial of
   DROPSHIP_TRIAL_HOURS (72h).
-* Kill fast: a campaign that has spent DROPSHIP_KILL_SPEND_NO_SALE ($15)
-  without one sale is killed at once, even inside the trial. When the
-  trial ends, a campaign below DROPSHIP_TRIAL_MIN_ROAS (1.0, breakeven)
+* Kill fast: a campaign that has spent its no-sale limit without one sale
+  is killed at once, even inside the trial. The limit is the larger of
+  DROPSHIP_KILL_SPEND_NO_SALE ($15) and the product's breakeven cost per
+  sale (what one sale earns after goods and fees), so a product isn't
+  killed before it had the money for one sale. When the trial ends, a
+  campaign below breakeven ROAS (never below DROPSHIP_TRIAL_MIN_ROAS, 1.0)
   is killed.
-* Winners prevail: ROAS >= DROPSHIP_WINNER_ROAS (1.5) with at least
-  DROPSHIP_WINNER_MIN_SALES (2) sales gets its budget boosted by
-  DROPSHIP_WINNER_BOOST (x1.3). Every boost still passes the risk gate,
+* Winners prevail: at least DROPSHIP_WINNER_MIN_SALES (2) sales and ROAS of
+  at least DROPSHIP_WINNER_ROAS (1.5) and DROPSHIP_WINNER_MARGIN (1.2) x
+  breakeven ROAS, so a "winner" is actually making money. A winner's daily
+  budget is boosted by DROPSHIP_WINNER_BOOST (x1.3), at most once per
+  DROPSHIP_BOOST_INTERVAL_H (24h). Every boost still passes the risk gate,
   so total real spend never exceeds the profit-based daily cap.
 * Learn: a winner's hook and angle are saved and put first in the ad copy
   of the next product's launch.
+* Killed campaigns stay killed; they are not judged again.
 
 The ranking score is ROAS damped by sample size: roas x sales/(sales+2),
 so one lucky sale doesn't outrank a steady performer.
+
+Inputs come from the campaign metric log, which backend.dropship.performance
+fills with the platforms' real spend and the store's real paid orders.
 """
 from __future__ import annotations
 
@@ -60,49 +69,94 @@ def winner_boost() -> float:
     return _f("DROPSHIP_WINNER_BOOST", 1.3)
 
 
+def winner_margin() -> float:
+    return _f("DROPSHIP_WINNER_MARGIN", 1.2)
+
+
+def boost_interval_hours() -> float:
+    return _f("DROPSHIP_BOOST_INTERVAL_H", 24.0)
+
+
+def thresholds(economics: dict | None = None) -> dict[str, float]:
+    """Kill/winner thresholds for one product, from its unit economics."""
+    econ = economics or {}
+    gross = econ.get("gross_per_sale")
+    be_roas = econ.get("breakeven_roas")
+    try:
+        gross = float(gross) if gross else 0.0
+        be_roas = float(be_roas) if be_roas else 0.0
+    except (TypeError, ValueError):
+        gross, be_roas = 0.0, 0.0
+    return {
+        "kill_spend_no_sale": round(max(kill_spend_no_sale(), gross), 2),
+        "trial_min_roas": round(max(trial_min_roas(), be_roas), 3),
+        "winner_roas": round(max(winner_roas(), be_roas * winner_margin()), 3),
+        "winner_min_sales": winner_min_sales(),
+    }
+
+
 def result_score(roas: float, sales: int) -> float:
     sales = max(0, int(sales or 0))
     return round(float(roas or 0.0) * sales / (sales + 2), 4)
 
 
 def dropship_campaigns() -> dict[str, dict[str, Any]]:
-    """campaign_id → {product, launched_ts, hook, angle, budget} for every
-    campaign the dropship cycle launched."""
+    """campaign_id → {product, launched_ts, hook, angle, budget, status,
+    last_boost_ts, economics} for every campaign the dropship cycle launched."""
     from backend.dropship.launch_policy import launch_history
     out: dict[str, dict[str, Any]] = {}
     for launch in launch_history():
+        econ = dict(launch.get("economics") or {})
         for c in launch.get("campaigns", []) or []:
             cid = c.get("campaign_id")
             if cid:
                 out[cid] = {"product": launch.get("product", ""),
                             "launched_ts": float(launch.get("ts", 0) or 0),
                             "hook": c.get("hook", ""), "angle": c.get("angle", ""),
-                            "budget": float(c.get("budget", 0.0) or 0.0)}
+                            "budget": float(c.get("budget", 0.0) or 0.0),
+                            "status": c.get("status", "active"),
+                            "last_boost_ts": float(c.get("last_boost_ts", 0) or 0),
+                            "economics": econ}
         for cid in launch.get("campaign_ids", []) or []:
             out.setdefault(cid, {"product": launch.get("product", ""),
                                  "launched_ts": float(launch.get("ts", 0) or 0),
-                                 "hook": "", "angle": "", "budget": 0.0})
+                                 "hook": "", "angle": "", "budget": 0.0,
+                                 "status": "active", "last_boost_ts": 0.0,
+                                 "economics": econ})
     return out
 
 
 def trial_decision(perf: dict, launched_ts: float, current_budget: float,
-                   now: float | None = None) -> tuple[str, float, str]:
+                   now: float | None = None, economics: dict | None = None,
+                   last_boost_ts: float = 0.0) -> tuple[str, float, str]:
     """(action, new_budget, reason) for one dropship campaign."""
     from backend.dropship.launch_policy import trial_window_hours
     now = time.time() if now is None else now
+    t = thresholds(economics)
     spend = float(perf.get("spend", 0.0) or 0.0)
-    roas = float(perf.get("roas", 0.0) or 0.0)
+    revenue = float(perf.get("revenue", 0.0) or 0.0)
+    # Recompute ROAS from the summed revenue and spend when both are known;
+    # an averaged per-row ROAS overstates small, lucky rows.
+    if spend > 0 and "revenue" in perf:
+        roas = revenue / spend
+    else:
+        roas = float(perf.get("roas", 0.0) or 0.0)
     sales = int(perf.get("conversions", 0) or 0)
     age_h = (now - launched_ts) / 3600 if launched_ts else 0.0
 
-    if sales == 0 and spend >= kill_spend_no_sale():
-        return "kill", 0.0, f"no sales after ${spend:.2f} spent"
-    if roas >= winner_roas() and sales >= winner_min_sales():
+    if sales == 0 and spend >= t["kill_spend_no_sale"]:
+        return "kill", 0.0, f"no sales after ${spend:.2f} spent (limit ${t['kill_spend_no_sale']:.2f})"
+    if roas >= t["winner_roas"] and sales >= t["winner_min_sales"]:
+        since_boost_h = (now - last_boost_ts) / 3600 if last_boost_ts else None
+        if since_boost_h is not None and since_boost_h < boost_interval_hours():
+            return ("maintain", current_budget,
+                    f"winner: ROAS {roas:.2f} with {sales} sales; boosted {since_boost_h:.0f}h ago")
         return ("scale_up", current_budget * winner_boost(),
-                f"winner: ROAS {roas:.2f} with {sales} sales")
+                f"winner: ROAS {roas:.2f} with {sales} sales (needs {t['winner_roas']:.2f})")
     if age_h >= trial_window_hours():
-        if roas < trial_min_roas():
-            return "kill", 0.0, f"trial over ({age_h:.0f}h), ROAS {roas:.2f} below {trial_min_roas():.2f}"
+        if roas < t["trial_min_roas"]:
+            return ("kill", 0.0, f"trial over ({age_h:.0f}h), ROAS {roas:.2f} "
+                                 f"below breakeven {t['trial_min_roas']:.2f}")
         return "maintain", current_budget, f"trial over, ROAS {roas:.2f} holds"
     return "maintain", current_budget, f"in trial ({age_h:.0f}h of {trial_window_hours():.0f}h)"
 
@@ -118,10 +172,14 @@ def rank_dropship_decisions(perfs: list[dict], budgets: dict[str, float],
     for perf in perfs:
         cid = perf.get("campaign_id", "")
         meta = known.get(cid)
-        if not meta:
+        if not meta or meta.get("status") == "killed":
             continue
-        current = budgets.get(cid) or meta.get("budget") or 0.0
-        action, new_budget, reason = trial_decision(perf, meta["launched_ts"], current, now)
+        # The launch record holds the budget actually running (updated after
+        # each applied boost); fall back to the in-memory view.
+        current = meta.get("budget") or budgets.get(cid) or 0.0
+        action, new_budget, reason = trial_decision(
+            perf, meta["launched_ts"], current, now,
+            economics=meta.get("economics"), last_boost_ts=meta.get("last_boost_ts", 0.0))
         decisions.append({
             "campaign_id": cid,
             "platform": perf.get("platform", ""),
@@ -222,5 +280,5 @@ def apply_learning(build: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-__all__ = ["result_score", "trial_decision", "rank_dropship_decisions",
+__all__ = ["result_score", "thresholds", "trial_decision", "rank_dropship_decisions",
            "remember_winner", "winning_patterns", "apply_learning"]

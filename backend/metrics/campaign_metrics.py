@@ -94,31 +94,139 @@ def record_metric(
     ))
 
 
-def ingest_campaign_metrics() -> dict[str, Any]:
-    """Pull spend from the ad platforms and log it (no product attribution).
+# ── lifetime totals → increments ─────────────────────────────────────────────
+#
+# Every row in the metric log is an INCREMENT (spend/revenue/sales since the
+# previous row for that campaign), so readers can simply add rows up. Ad
+# platforms report cumulative figures, though; writing those straight into
+# the log (as ingestion used to, once per pull) counted the same spend again
+# on every pull. record_lifetime_totals() keeps the last cumulative reading
+# per campaign and logs only the increase.
 
-    The orchestrator path (record_metric) is richer; this exists so the
-    dashboard can trigger a pull without the orchestrator running.
+_CURSORS_PATH = Path(state_path("campaign_metric_cursors.json"))
+_CURSOR_FIELDS = ("spend", "revenue", "conversions", "clicks", "impressions")
+
+
+def _locked_cursors():
+    """Context manager: (cursors dict, save fn) under an exclusive file lock,
+    so the API and orchestrator processes never both log one increase."""
+    import contextlib
+    import fcntl
+
+    @contextlib.contextmanager
+    def _cm():
+        _CURSORS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        lock_path = _CURSORS_PATH.with_suffix(".lock")
+        with open(lock_path, "a+") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                try:
+                    data = json.loads(_CURSORS_PATH.read_text()) if _CURSORS_PATH.exists() else {}
+                except (OSError, json.JSONDecodeError):
+                    data = {}
+                data = data if isinstance(data, dict) else {}
+
+                def _save(d: dict) -> None:
+                    tmp = _CURSORS_PATH.with_suffix(".tmp")
+                    tmp.write_text(json.dumps(d))
+                    tmp.replace(_CURSORS_PATH)
+
+                yield data, _save
+            finally:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+    return _cm()
+
+
+def record_lifetime_totals(
+    campaign_id: str,
+    platform: str,
+    product: str = "",
+    *,
+    spend: float | None = None,
+    revenue: float | None = None,
+    conversions: int | None = None,
+    clicks: int | None = None,
+    impressions: int | None = None,
+) -> dict[str, float] | None:
+    """Log the increase since the last cumulative reading of this campaign.
+
+    Pass only the figures you actually read (None = not read this time; that
+    figure's cursor is left alone). A figure that went down (a refund, a
+    platform correction) logs a negative increment so the sum stays equal to
+    the latest total. Returns the increments written, or None if nothing
+    changed or the write failed. Never raises.
+    """
+    if not campaign_id:
+        return None
+    readings = {"spend": spend, "revenue": revenue, "conversions": conversions,
+                "clicks": clicks, "impressions": impressions}
+    try:
+        with _locked_cursors() as (cursors, save):
+            prev = dict(cursors.get(campaign_id) or {})
+            delta: dict[str, float] = {}
+            for name in _CURSOR_FIELDS:
+                value = readings[name]
+                if value is None:
+                    continue
+                value = float(value)
+                delta[name] = value - float(prev.get(name, 0.0) or 0.0)
+                prev[name] = value
+            if not any(abs(v) > 1e-9 for v in delta.values()):
+                return None
+            ok = record_metric(
+                campaign_id, platform=platform, product=product,
+                spend_usd=delta.get("spend", 0.0),
+                revenue_usd=delta.get("revenue", 0.0),
+                conversions=int(round(delta.get("conversions", 0.0))),
+                clicks=int(round(delta.get("clicks", 0.0))),
+                impressions=int(round(delta.get("impressions", 0.0))),
+            )
+            if not ok:
+                return None
+            prev["ts"] = time.time()
+            cursors[campaign_id] = prev
+            save(cursors)
+            return delta
+    except Exception as exc:
+        _log.error("campaign_lifetime_record_failed campaign=%s error=%s", campaign_id, exc)
+        return None
+
+
+def ingest_campaign_metrics() -> dict[str, Any]:
+    """Pull lifetime spend per campaign from Meta and log the increase since
+    the last pull (no product attribution).
+
+    The orchestrator path is richer; this exists so the dashboard can
+    trigger a pull without the orchestrator running. Pulling twice in a row
+    logs nothing the second time. Nothing is logged unless Meta is live:
+    the client's placeholder figures are never recorded as spend.
     """
     campaigns: list[dict] = []
     total_spend = 0.0
+    status = "ok"
 
     try:
         from backend.integrations import meta_ads_client
         spend_data = meta_ads_client.get_ad_spend(last_n_minutes=1440)
-        for c in spend_data.get("campaigns", []):
-            cid = str(c.get("campaign_id", ""))
-            spend = float(c.get("spend", 0.0))
-            if not cid:
-                continue
-            record_metric(cid, "meta", product="", spend_usd=spend)
-            campaigns.append({"campaign_id": cid, "platform": "meta", "spend": spend})
-            total_spend += spend
+        if spend_data.get("source") != "live":
+            return {"status": "skipped", "reason": "meta_not_live", "campaigns": [],
+                    "total_spend": 0.0, "num_campaigns": 0, "timestamp": time.time()}
+        ids = [str(c.get("campaign_id", "")) for c in spend_data.get("campaigns", [])
+               if c.get("campaign_id")]
+        lifetime = meta_ads_client.get_campaign_lifetime_insights(ids) or {}
+        for cid, totals in lifetime.items():
+            record_lifetime_totals(cid, "meta", spend=totals.get("spend", 0.0),
+                                   clicks=totals.get("clicks"),
+                                   impressions=totals.get("impressions"))
+            campaigns.append({"campaign_id": cid, "platform": "meta",
+                              "lifetime_spend": totals.get("spend", 0.0)})
+            total_spend += float(totals.get("spend", 0.0) or 0.0)
     except Exception as exc:
+        status = "error"
         _log.warning("meta_metrics_ingest_failed error=%s", exc)
 
     return {
-        "status": "ok",
+        "status": status,
         "campaigns": campaigns,
         "total_spend": round(total_spend, 2),
         "num_campaigns": len(campaigns),
@@ -237,6 +345,7 @@ def campaign_by_id(campaign_id: str) -> Optional[dict]:
 __all__ = [
     "CampaignMetric",
     "record_metric",
+    "record_lifetime_totals",
     "ingest_campaign_metrics",
     "campaign_performance",
     "campaign_by_id",

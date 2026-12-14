@@ -15,6 +15,7 @@ def _fake_opportunities(limit=10, **kw):
 
 
 def test_full_cycle_dry_run(monkeypatch):
+    monkeypatch.delenv("DROPSHIP_BASE_DAILY_CAP", raising=False)  # the owner's $10 default
     monkeypatch.setattr("backend.discovery.discover_products", _fake_opportunities)
     summary = run_dropship_cycle(max_products=1, budget_daily=40.0)
     assert summary["status"] in ("ok", "skipped")

@@ -14,8 +14,9 @@ grow on numbers that are not real money:
                not-yet-fulfilled orders count for nothing
   - goods      catalog landed cost x qty for those orders
   - fees       payment fees (MARGIN_PAYMENT_FEE_PCT / _FIXED)
-  - ad spend   real (non-dry-run) ad spend from the campaign metric log,
-               one figure per campaign per day (the largest reported)
+  - ad spend   real (non-dry-run) ad spend: the sum of the campaign
+               metric log, whose rows are increments (platform lifetime
+               totals are turned into increments before they are logged)
 
 Any error while computing profit yields 0, so the cap falls back to the
 base, never above it. This module only reads; the gate applies the cap.
@@ -73,20 +74,16 @@ def _order_profit() -> tuple[float, float, float, int]:
 
 
 def _real_ad_spend() -> float:
-    """Real ad spend to date: per campaign per UTC day, the largest figure
-    the platform reported (ingestion logs a rolling 24h total repeatedly)."""
+    """Real ad spend to date: every row of the metric log is an increment,
+    so the total is their sum (dry-run campaigns left out)."""
     from backend.metrics.campaign_metrics import _read_rows
-    per_day: dict[tuple[str, str], float] = {}
+    total = 0.0
     for row in _read_rows(0.0):
         cid = str(row.get("campaign_id", "") or "")
         if not cid or cid.startswith("dry"):
             continue
-        day = time.strftime("%Y-%m-%d", time.gmtime(float(row.get("timestamp", 0) or 0)))
-        spend = float(row.get("spend_usd", 0.0) or 0.0)
-        key = (cid, day)
-        if spend > per_day.get(key, 0.0):
-            per_day[key] = spend
-    return sum(per_day.values())
+        total += float(row.get("spend_usd", 0.0) or 0.0)
+    return max(0.0, total)
 
 
 def realized_profit() -> dict[str, Any]:
