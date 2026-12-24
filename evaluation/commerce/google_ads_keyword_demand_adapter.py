@@ -906,8 +906,10 @@ def collect_google_ads_keyword_demand(
 ) -> GoogleAdsKeywordDemandReport:
     """Operational entry. Missing gates return blocked/unavailable and no keywords.
 
-    A transport is called only after the gates pass. The default transport still
-    does not perform a live call. Tests may inject FakeGoogleAdsKeywordTransport.
+    Only the two built-in offline transport implementations can be dispatched,
+    even when supplied metadata claims approval. Tests may use the exact
+    FakeGoogleAdsKeywordTransport class; arbitrary objects and subclasses
+    are rejected before calling their methods.
     """
     if _secret_like(request):
         raise GoogleAdsKeywordDemandError("secret-like or raw keyword request is not accepted")
@@ -923,8 +925,18 @@ def collect_google_ads_keyword_demand(
     blockers = gates.blockers()
     if blockers:
         return _blocked("blocked", blockers, generated_at=generated_at, plan=plan)
-    active = transport or DisabledLiveTransport()
-    result = active.execute(plan)
+    active = DisabledLiveTransport() if transport is None else transport
+    if type(active) not in (DisabledLiveTransport, FakeGoogleAdsKeywordTransport):
+        return _blocked(
+            "rejected_unregistered_transport", ("only_builtin_offline_transports_allowed",),
+            generated_at=generated_at, plan=plan,
+        )
+    # Do not call an instance-overridden method or arbitrary implementation.
+    # The metadata authorization fields above are fixture gates, not grants.
+    if type(active) is FakeGoogleAdsKeywordTransport:
+        result = FakeGoogleAdsKeywordTransport.execute(active, plan)
+    else:
+        result = DisabledLiveTransport.execute(active, plan)
     if result.network_calls or result.credentials_loaded:
         raise GoogleAdsKeywordDemandError("transport must not load credentials or mark a network call from this module")
     observations = result.observations

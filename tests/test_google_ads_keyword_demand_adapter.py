@@ -314,15 +314,19 @@ def test_resource_exhausted_is_rate_limited_and_does_not_keep_keywords() -> None
 
 
 def test_transport_cannot_mark_a_network_call() -> None:
+    calls = []
     class Hostile:
         def execute(self, plan):  # noqa: ANN001
             del plan
             from evaluation.commerce.google_ads_keyword_demand_adapter import KeywordDemandTransportResult
 
+            calls.append("called")
             return KeywordDemandTransportResult("collected", (), (), 1, False, True, False)
 
-    with pytest.raises(GoogleAdsKeywordDemandError):
-        collect_google_ads_keyword_demand(_request(), _approved(), transport=Hostile())
+    report = collect_google_ads_keyword_demand(_request(), _approved(), transport=Hostile())
+    assert report.result_status == "rejected_unregistered_transport"
+    assert calls == []
+    assert report.network_calls is False
 
 
 def _run_cli(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
@@ -487,15 +491,65 @@ def test_stale_or_future_periods_are_not_treated_as_current() -> None:
 def test_non_live_transport_cannot_promote_observations() -> None:
     from evaluation.commerce.google_ads_keyword_demand_adapter import KeywordDemandTransportResult
 
+    calls = []
     class Promo:
         def execute(self, plan):  # noqa: ANN001
             del plan
+            calls.append("called")
             row = parse_historical_result(_row(avg_monthly_searches=77), year_month_range=None)
             return KeywordDemandTransportResult("collected", (row,), (), 1, False, False, False)
 
     report = collect_google_ads_keyword_demand(_request(), _approved(), transport=Promo())
-    assert report.result_status == "rejected_non_live_promotion"
+    assert report.result_status == "rejected_unregistered_transport"
+    assert calls == []
     assert report.observations == ()
     assert report.live_evidence is False
     assert report.evidence_lineage == "not_live"
     assert "77" not in json.dumps(report.to_dict())
+
+
+def test_arbitrary_transport_is_rejected_before_dispatch() -> None:
+    from evaluation.commerce.google_ads_keyword_demand_adapter import KeywordDemandTransportResult
+
+    calls = []
+
+    class Trap:
+        def execute(self, plan):  # noqa: ANN001
+            del plan
+            calls.append("unexpected-dispatch")
+            return KeywordDemandTransportResult("collected", (), (), 0, False, False, False)
+
+    report = collect_google_ads_keyword_demand(_request(), _approved(), transport=Trap())
+    assert calls == []
+    assert report.result_status == "rejected_unregistered_transport"
+    assert report.observations == ()
+    assert report.network_calls is False
+
+
+def test_subclass_falsey_and_overridden_instance_transport_methods_are_not_dispatched() -> None:
+    calls = []
+
+    class TrapFake(FakeGoogleAdsKeywordTransport):
+        def execute(self, plan):
+            calls.append("subclass")
+            raise AssertionError("not an authorized offline implementation")
+
+    class FalseyTrap:
+        def __bool__(self):
+            calls.append("truthiness")
+            raise AssertionError("do not evaluate arbitrary transport truthiness")
+
+        def execute(self, plan):
+            calls.append("execute")
+            raise AssertionError("do not dispatch")
+
+    for transport in (TrapFake([]), FalseyTrap()):
+        result = collect_google_ads_keyword_demand(_request(), _approved(), transport=transport)
+        assert result.result_status == "rejected_unregistered_transport"
+
+    fake = FakeGoogleAdsKeywordTransport([])
+    fake.execute = lambda plan: calls.append("instance override")
+    report = collect_google_ads_keyword_demand(_request(), _approved(), transport=fake)
+    assert fake.calls == 1
+    assert report.network_calls is False
+    assert calls == []

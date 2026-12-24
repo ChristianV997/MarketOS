@@ -119,3 +119,11 @@ This lane adds only:
 - `docs/GOOGLE_ADS_KEYWORD_DEMAND.md`
 
 Revert that commit. Do not merge this branch to enable a live call.
+
+## Offline dispatch boundary
+
+The operational adapter accepts only its exact built-in disabled and fixture-fake
+transport classes. Unregistered objects, subclasses, and instance-overridden
+transport methods are never dispatched, even if metadata is labeled approved.
+Metadata gates do not authorize a network operation; the current implementation
+remains offline-only and no credentials are loaded.
