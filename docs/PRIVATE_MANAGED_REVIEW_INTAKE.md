@@ -35,3 +35,34 @@ and #534 plus MARKETOS_REQUIRE_MANAGED_REVIEW_COMPOSITION=1 and
 MARKETOS_REQUIRE_CAMPAIGN_ECONOMICS_TEST=1; dependency tests must not skip in
 that composition. Provider authorization, transactional compare-and-set and
 account-binding resolvers remain prerequisites for future supervised execution.
+
+## Local campaign disposition and observed-state receipts
+
+The typed local campaign entrypoints also support a terminal human checklist
+disposition (`record_campaign_review_disposition`) and one independently
+reviewed post-disposition state observation (`record_campaign_budget_observation`).
+They require the exact persisted original review, same verified internal actor,
+current typed source recomputation and unexpired review. The disposition is
+only `selected_for_manual_review` or `declined`, never an approval. The canonical
+receipt slot is keyed by workspace, campaign aliases, currency, original
+budget snapshot commitment and exact current/proposed amounts, rather than
+the time-specific review ID. A later review of the same observation/proposal
+cannot create a second disposition. Exact retries are idempotent; competing
+choices, actor, review or other content are conflicts. This is a local single
+writer, not a provider lock, multi-writer CAS, or an external execution queue.
+
+A separately authorized human may perform work in their provider console
+outside this system. No MarketOS receipt grants that authority. To record
+subsequent campaign state, the observer must provide a distinct, freshly
+reviewed `ReviewedCampaignBudget` and whole-campaign coverage reference,
+captured after disposition and within original review expiry. The existing
+campaign validator rechecks complete mature cohort controls, exact account,
+campaign, currency, budget hash and coverage; stale, mismatched, over-cap or
+unverified evidence produces no observation receipt. An in-policy independently
+reviewed budget may match or differ from the proposal. The event records
+`matching_proposal` or `different_observed_budget` with both amounts and hashes
+of evidence references, not raw provider or document data. Neither proves who
+changed the budget, execution of the proposal, additional profit or causality.
+No new provider calls, HTTP controls, mutable approval store or sales outcome
+claim is introduced. Sales would need independently observed outgoing or paid
+facts and explicit correlation, not a human "done" flag.

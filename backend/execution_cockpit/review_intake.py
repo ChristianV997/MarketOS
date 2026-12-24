@@ -26,7 +26,7 @@ from evaluation.companyos.resource_execution_governor import ExecutionDecisionRe
 from .cockpit_models import CockpitAction
 
 if TYPE_CHECKING:
-    from backend.optimization.campaign_budget_review import CampaignBudgetReviewRequest
+    from backend.optimization.campaign_budget_review import CampaignBudgetReviewRequest, ReviewedCampaignBudget
     from services.sales_automation.pilot import PilotInbox
 
 _VERSION = "managed-review-intake-v1"
@@ -289,3 +289,206 @@ def prepare_sales_review(
     return _project(access, request_type=typ, action_name=name,
                     target_hash=_digest((inbox.workspace_id, inbox.inbox_id, inbox.channel, conversation_id)),
                     source_hash=source_hash, details=details, as_of=as_of, expires_at=expiry, repository=repository)
+
+
+@dataclass(frozen=True)
+class RecordedReviewEvent:
+    """A local canonical receipt, not a decision granting execution."""
+
+    event: Event
+    receipt: AppendResult
+
+
+def _local_repository(repository: EventRepository) -> None:
+    if type(repository) not in (InMemoryEventRepository, JsonlEventRepository):
+        raise ReviewUnavailable("review_repository_not_local")
+
+
+def _exact_persisted(event: Event, repository: EventRepository) -> None:
+    _local_repository(repository)
+    saved = repository.get(event.event_id)
+    if (saved is None or saved.workspace_id != event.workspace_id
+            or saved.replay_hash() != event.replay_hash()):
+        raise ReviewUnavailable("review_receipt_missing_or_conflicting")
+
+
+def _receipt_time(value: str) -> datetime:
+    try:
+        return _moment(datetime.fromisoformat(value))
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        raise ReviewUnavailable("review_time_invalid") from None
+
+
+def _campaign_disposition_event(
+    request: CampaignBudgetReviewRequest, *, access: WorkspaceAccess,
+    expected_review_id: str, disposition: str, decided_at: datetime,
+    repository: EventRepository,
+) -> Event:
+    _local_repository(repository)
+    if disposition not in ("selected_for_manual_review", "declined"):
+        raise ReviewUnavailable("review_disposition_invalid")
+    original = prepare_campaign_budget_review(request, access=access)
+    if original.event.event_id != expected_review_id:
+        raise ReviewUnavailable("review_selection_mismatch")
+    _exact_persisted(original.event, repository)
+    original_payload = original.event.payload
+    decided_at = _moment(decided_at)
+    if not request.as_of <= decided_at < _receipt_time(original_payload["expires_at"]):
+        raise ReviewUnavailable("review_disposition_outside_window")
+    # A persisted review is not proof its source evidence remains actionable.
+    # Re-evaluate the same independently supplied typed facts at decision time;
+    # no caller-provided action/result JSON is accepted.
+    current = prepare_campaign_budget_review(replace(request, as_of=decided_at), access=access)
+    for field in ("policy_hash", "actor_ref", "workspace_id", "request_type", "action",
+                  "target_hash", "source_hash", "details"):
+        if current.event.payload[field] != original_payload[field]:
+            raise ReviewUnavailable("review_disposition_superseded")
+    details = original_payload["details"]
+    # Do not use the review ID alone: it changes with as_of and actor. The
+    # same budget observation and exact proposal have one disposition slot.
+    # A new observation needs new reviewed evidence; this is not a global lock
+    # or authority over a provider account.
+    intent = _digest({
+        "workspace_id": access.workspace_id,
+        "platform": details["platform"], "ad_account_ref": details["ad_account_ref"],
+        "campaign_id": details["campaign_id"], "currency": details["currency"],
+        "current": details["current"], "proposed": details["proposed"],
+        "action": original_payload["action"],
+        "budget_observation_hash": request.budget.reference.snapshot_hash,
+    })
+    return Event(
+        event_id="managed-disposition:" + intent, workspace_id=access.workspace_id,
+        aggregate_type="operator_review", aggregate_id=expected_review_id,
+        event_type="operator.review_disposition_recorded", schema_version=1,
+        occurred_at=decided_at.timestamp(), causation_id=expected_review_id,
+        correlation_id=expected_review_id, source=_VERSION,
+        payload={
+            "intent_hash": intent, "review_id": expected_review_id,
+            "review_hash": original.event.replay_hash(),
+            "actor_ref": original_payload["actor_ref"], "disposition": disposition,
+            "decided_at": decided_at.isoformat(), "expires_at": original_payload["expires_at"],
+            "target_hash": original_payload["target_hash"],
+            "approval_status": "blocked_by_policy", "execution_authorized": False,
+            "review_only": True, "provider_mutations": False,
+        },
+    )
+
+
+def record_campaign_review_disposition(
+    request: CampaignBudgetReviewRequest, *, access: WorkspaceAccess,
+    expected_review_id: str, disposition: str, decided_at: datetime,
+    repository: EventRepository,
+) -> RecordedReviewEvent:
+    """Record a human checklist disposition; never approve or execute an ad.
+
+    Only the exact persisted review, original actor and still-actionable typed
+    sources are eligible. The immutable semantic slot rejects conflicting
+    choices or another review of the same proposal. One trusted local writer;
+    there is no multi-process transaction or provider dispatch.
+    """
+    event = _campaign_disposition_event(
+        request, access=access, expected_review_id=expected_review_id,
+        disposition=disposition, decided_at=decided_at, repository=repository,
+    )
+    receipt = _record(event, repository)
+    assert receipt is not None
+    return RecordedReviewEvent(event, receipt)
+
+
+def record_campaign_budget_observation(
+    request: CampaignBudgetReviewRequest, *, access: WorkspaceAccess,
+    expected_review_id: str, expected_disposition_id: str,
+    observed_budget: ReviewedCampaignBudget, observed_at: datetime,
+    repository: EventRepository,
+) -> RecordedReviewEvent:
+    """Record a separately reviewed budget state, not who changed it or why.
+
+    A later typed snapshot must be independently reviewed, within the original
+    fresh review window, and pass the same full campaign controls. No provider
+    read, write or assertion of human action, attribution, or financial lift.
+    """
+    _local_repository(repository)
+    original = prepare_campaign_budget_review(request, access=access)
+    if original.event.event_id != expected_review_id:
+        raise ReviewUnavailable("review_selection_mismatch")
+    _exact_persisted(original.event, repository)
+    prior = repository.get(expected_disposition_id)
+    if (prior is None or prior.workspace_id != access.workspace_id
+            or prior.event_type != "operator.review_disposition_recorded"
+            or prior.payload.get("review_id") != expected_review_id
+            or prior.payload.get("disposition") != "selected_for_manual_review"):
+        raise ReviewUnavailable("review_disposition_missing_or_conflicting")
+    # Reconstruct and verify the canonical disposition, rather than trusting
+    # a caller-supplied boolean or a record with spoofed approval state.
+    selected = _campaign_disposition_event(
+        request, access=access, expected_review_id=expected_review_id,
+        disposition="selected_for_manual_review",
+        decided_at=_receipt_time(prior.payload.get("decided_at")), repository=repository,
+    )
+    if selected.event_id != expected_disposition_id:
+        raise ReviewUnavailable("review_disposition_missing_or_conflicting")
+    _exact_persisted(selected, repository)
+
+    from backend.optimization.campaign_budget_review import (
+        ReviewedCampaignBudget, budget_snapshot_hash, campaign_coverage_hash, review_campaign_budget,
+    )
+    observed_at = _moment(observed_at)
+    decided_at = _receipt_time(selected.payload["decided_at"])
+    if not decided_at < observed_at < _receipt_time(selected.payload["expires_at"]):
+        raise ReviewUnavailable("review_observation_outside_window")
+    if not isinstance(observed_budget, ReviewedCampaignBudget) or observed_budget.scope != request.scope:
+        raise ReviewUnavailable("review_observation_scope_mismatch")
+    # Existing full campaign review must certify the new evidence, including
+    # exact money, independent whole-campaign roster and fresh cohort controls.
+    # Distinct identifiers and document references prevent re-labeling the
+    # original evidence as a post-disposition observation.
+    budget_ref, coverage_ref = observed_budget.reference, observed_budget.coverage_reference
+    original_refs = [request.budget.reference, request.budget.coverage_reference]
+    for item in request.source_reviews.values():
+        original_refs.extend((item.source_reference, item.review_reference))
+    try:
+        if (coverage_ref is None or any(ref is None for ref in original_refs)
+                or not decided_at < _receipt_time(budget_ref.captured_at) <= observed_at
+                or not _receipt_time(budget_ref.captured_at) <= _receipt_time(coverage_ref.captured_at) <= observed_at
+                or any(new.evidence_id == old.evidence_id or new.document_ref == old.document_ref
+                       or new.snapshot_hash == old.snapshot_hash
+                       for new in (budget_ref, coverage_ref) for old in original_refs)
+                or budget_ref.snapshot_hash != budget_snapshot_hash(observed_budget)
+                or coverage_ref.snapshot_hash != campaign_coverage_hash(observed_budget)):
+            raise ReviewUnavailable("review_observation_evidence_unverified")
+    except (AttributeError, TypeError, ValueError, ArithmeticError):
+        raise ReviewUnavailable("review_observation_evidence_unverified") from None
+
+    verified = review_campaign_budget(replace(request, budget=observed_budget, as_of=observed_at))
+    if (verified.get("blockers") or verified.get("execution_authorized") is not False
+            or verified.get("economics_evidence") != "operator_reviewed_campaign_events"
+            or verified.get("campaign_product_coverage") != "operator_reviewed_single_product_through_period_and_budget_capture"):
+        raise ReviewUnavailable("review_observation_evidence_unverified")
+    details = original.event.payload["details"]
+    amount = observed_budget.daily_budget.amount
+    proposed = Decimal(details["proposed"])
+    if amount != amount.quantize(Decimal(".01")) or amount < 0 or amount >= Decimal("1e12"):
+        raise ReviewUnavailable("review_observation_evidence_unverified")
+    event = Event(
+        event_id="managed-observation:" + selected.payload["intent_hash"],
+        workspace_id=access.workspace_id, aggregate_type="operator_review",
+        aggregate_id=expected_review_id, event_type="operator.review_outcome_observed",
+        schema_version=1, occurred_at=observed_at.timestamp(),
+        causation_id=selected.event_id, correlation_id=expected_review_id, source=_VERSION,
+        payload={
+            "intent_hash": selected.payload["intent_hash"], "review_id": expected_review_id,
+            "disposition_id": selected.event_id, "disposition_hash": selected.replay_hash(),
+            "actor_ref": selected.payload["actor_ref"], "target_hash": selected.payload["target_hash"],
+            "currency": details["currency"], "proposed": details["proposed"], "observed": str(amount),
+            "observation": "matching_proposal" if amount == proposed else "different_observed_budget",
+            "budget_evidence_hash": _digest(budget_ref.to_dict()),
+            "coverage_evidence_hash": _digest(coverage_ref.to_dict()),
+            "budget_captured_at": _receipt_time(budget_ref.captured_at).isoformat(),
+            "observed_at": observed_at.isoformat(), "operator_action_verified": False,
+            "incremental_lift": None, "approval_status": "blocked_by_policy",
+            "execution_authorized": False, "review_only": True, "provider_mutations": False,
+        },
+    )
+    receipt = _record(event, repository)
+    assert receipt is not None
+    return RecordedReviewEvent(event, receipt)
