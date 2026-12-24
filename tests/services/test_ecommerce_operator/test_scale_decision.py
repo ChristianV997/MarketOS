@@ -17,7 +17,7 @@ def _isolated(monkeypatch, tmp_path):
 
 
 def _envelope_with_kill_criteria(**kill_criteria):
-    return create_commerce_experiment("Widget", kill_criteria=kill_criteria)
+    return create_commerce_experiment("Widget", budget_ceiling=1000.0, kill_criteria=kill_criteria)
 
 
 def _reviewed(env, *, roas=3.0, **metrics):
@@ -130,3 +130,35 @@ class TestDecisionReasonAndOutputsAndNeverRaises:
         assert decision.decision in (
             "kill", "iterate_offer", "iterate_creative", "continue_test", "scale_cautiously", "scale_approved",
         )
+
+@pytest.mark.parametrize("key,value", [
+    ("min_roas", "2"), ("min_roas", float("nan")), ("min_roas", -1),
+    ("min_contribution_margin", 2), ("min_contribution_margin", True),
+    ("max_spend_before_kill", float("inf")), ("max_spend_before_kill", -5),
+])
+def test_invalid_thresholds_block(key, value):
+    env = _envelope_with_kill_criteria(**{key: value})
+    assert make_kill_scale_decision(env, _reviewed(env), roas=3).decision == "blocked"
+
+
+def test_high_roas_cannot_bypass_test_spend_threshold():
+    env = _envelope_with_kill_criteria(min_roas=1, max_spend_before_kill=20)
+    result = _reviewed(env, actual_spend=20, roas=3)
+    assert make_kill_scale_decision(env, result, roas=3).decision == "blocked"
+    assert make_kill_scale_decision(env, _reviewed(env, actual_spend=15), roas=3, proposed_scale_amount=10).decision == "blocked"
+
+
+def test_incremental_scale_cannot_exceed_remaining_experiment_budget():
+    env = _envelope_with_kill_criteria()
+    result = _reviewed(env, actual_spend=950)
+    assert make_kill_scale_decision(env, result, roas=3, proposed_scale_amount=100).decision == "blocked"
+
+
+@pytest.mark.parametrize("response", [None, {}, {"allowed":True,"adjusted_amount":float("nan"),"reason":"ok"},
+                                      {"allowed":True,"adjusted_amount":101,"reason":"ok"},
+                                      {"allowed":True,"adjusted_amount":-1,"reason":"ok"}])
+def test_invalid_risk_response_blocks(monkeypatch, response):
+    monkeypatch.setattr("backend.risk.gate.check_spend", lambda amount: response)
+    env = _envelope_with_kill_criteria()
+    result = _reviewed(env)
+    assert make_kill_scale_decision(env, result, roas=3, proposed_scale_amount=100).decision == "blocked"

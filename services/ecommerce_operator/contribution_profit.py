@@ -30,7 +30,8 @@ def _amount(value: Any) -> float | None:
 
 
 def _save(envelope: CommercialRunEnvelope, result: ContributionProfitResult) -> ContributionProfitResult:
-    if result.actual_spend is not None:
+    # Raw observations stay in the result; do not certify them as experiment spend.
+    if result.actual_spend is not None and result.measurement_verified:
         envelope.actual_spend = result.actual_spend
     workspace = get_workspace_registry().get(envelope.workspace_id)
     payload = result.to_dict()

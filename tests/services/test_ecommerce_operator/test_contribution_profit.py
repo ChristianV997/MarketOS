@@ -107,6 +107,7 @@ def test_unverified_raw_spend_visible():
     result = reconcile_contribution_profit(env, campaign_revenue={"camp1": 500}, ground_truth_revenue=None, actual_spend=100)
     assert result.actual_revenue_raw == 500
     assert result.actual_spend == 100
+    assert env.actual_spend == 0  # raw observation is not verified experiment spend
     assert result.contribution_profit is None
 
 
