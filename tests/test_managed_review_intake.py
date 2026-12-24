@@ -127,6 +127,16 @@ def test_actual_campaign_review_intake_composed(request):
     detail = outcome.event.payload["details"]
     assert detail["currency"] == "MXN" and detail["proposed"] == "110.0"
     assert detail["campaign_id"] == campaign.scope.campaign_id
+    assert detail["cohort_cutoff_at"] == "2026-10-15T06:00:00+00:00"
+    assert detail["cohort_measurement_basis"] == "reviewed_capture_cohort_through_cutoff"
+    # A still-valid cohort can expire before budget or source references.
+    short_policy = replace(campaign.policy, max_cohort_age_hours=7)
+    short_cohort = intake.prepare_campaign_budget_review(replace(campaign, policy=short_policy), access=access)
+    assert short_cohort.event.payload["expires_at"] == "2026-10-15T13:00:00+00:00"
+    assert short_cohort.event.payload["details"]["max_cohort_age_hours"] == 7
+    with pytest.raises(intake.ReviewUnavailable, match="campaign_review_not_actionable"):
+        intake.prepare_campaign_budget_review(replace(campaign, policy=replace(campaign.policy,
+                                                    max_cohort_age_hours=6)), access=access)
     assert outcome.governor.outcome == "hard_block" and outcome.receipt.appended
     assert intake.prepare_campaign_budget_review(campaign, access=access, repository=repo).receipt.idempotent
     # A short-lived independently reviewed coverage proof must also bound

@@ -168,6 +168,18 @@ def prepare_campaign_budget_review(
             or result.get("economics_evidence") != "operator_reviewed_campaign_events"):
         raise ReviewUnavailable("campaign_review_not_actionable")
     as_of = _moment(request.as_of)
+    cutoff_text = result.get("cohort_cutoff_at")
+    max_cohort_age = result.get("max_cohort_age_hours")
+    if (result.get("cohort_coverage_complete_through_cutoff") is not True
+            or result.get("cohort_measurement_basis") != "reviewed_capture_cohort_through_cutoff"
+            or result.get("cohort_cutoff_freshness") != "reviewed_within_policy"
+            or not isinstance(cutoff_text, str) or type(max_cohort_age) is not int
+            or max_cohort_age != request.policy.max_cohort_age_hours):
+        raise ReviewUnavailable("campaign_review_requires_mature_cohort")
+    cutoff = _moment(datetime.fromisoformat(cutoff_text))
+    cutoff_expiry = cutoff + timedelta(hours=max_cohort_age)
+    if not cutoff <= as_of < cutoff_expiry:
+        raise ReviewUnavailable("campaign_review_cohort_stale")
     coverage = getattr(request.budget, "coverage_reference", None)
     if coverage is None:
         raise ReviewUnavailable("campaign_review_requires_coverage")
@@ -175,7 +187,7 @@ def prepare_campaign_budget_review(
     for item in request.source_reviews.values():
         refs.extend((item.source_reference, item.review_reference))
     budget_captured_at = _moment(datetime.fromisoformat(request.budget.reference.captured_at.replace("Z", "+00:00")))
-    expiry = min(as_of + timedelta(hours=24),
+    expiry = min(as_of + timedelta(hours=24), cutoff_expiry,
                  budget_captured_at + timedelta(hours=request.policy.max_budget_age_hours),
                  request.scope.period_close + timedelta(days=request.policy.max_period_age_days),
                  *(_moment(datetime.fromisoformat(ref.valid_until.replace("Z", "+00:00"))) for ref in refs))
@@ -212,6 +224,9 @@ def prepare_campaign_budget_review(
         "maturation_days": request.policy.maturation_days,
         "max_period_age_days": request.policy.max_period_age_days,
         "max_budget_age_hours": request.policy.max_budget_age_hours,
+        "cohort_cutoff_at": cutoff.isoformat(),
+        "cohort_measurement_basis": result["cohort_measurement_basis"],
+        "max_cohort_age_hours": max_cohort_age,
     }
     return _project(access, request_type="ad_budget_change", action_name=result["action"],
                     target_hash=_digest(result["measurement_scope"]), source_hash=source_hash,
