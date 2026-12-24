@@ -251,3 +251,16 @@ An independent campaign reviewer must additionally enforce its own
 maturation, freshness, campaign coverage, budget and approval policies.
 No cutoff promises that future refunds will not arrive, confirms
 incremental ad lift, or authorizes provider actions.
+
+The reviewed-event reducer offers an explicit private in-process
+`include_order_lineage=True` projection for authorized internal outcome
+composition. It reuses the same fully validated capture/reversal reducer and
+positive-net-capture status, includes the reviewed cohort cutoff and exact
+canonical capture/reversal evidence references, and only binds a lead when
+every capture explicitly has the same conversation and an independently
+reviewed matching lead predates capture. Ambiguous or missing correlation
+does not establish lineage. The normal contribution statement and diagnostics
+are unchanged and never contain this opt-in private per-order projection.
+It is not proof of full payment, fulfillment, message delivery, attribution,
+or future retained revenue. Cross-workspace access and receipt allowlisting
+remain the responsibility of the internal caller.

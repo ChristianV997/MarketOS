@@ -553,3 +553,64 @@ def test_cutoff_on_capture_manifest_is_not_allowed(case):
     reviews = mature_reviews_for(scope, groups)
     reviews["payments"] = with_cohort_cutoff(reviews_for(scope, groups)["payments"], "payments")
     assert "payments:unexpected_cohort_cutoff_role" in build_reviewed_event_statement(scope, flatten(groups), reviews).blockers
+
+
+def test_opt_in_private_order_lineage_reuses_canonical_retained_status(case):
+    _, scope, groups = case
+    reviews = reviews_for(scope, groups)
+    events = flatten(groups)
+    ordinary = build_reviewed_event_statement(scope, events, reviews)
+    private = build_reviewed_event_statement(scope, events, reviews, include_order_lineage=True)
+    assert not ordinary.order_lineage
+    assert private.statement == ordinary.statement and private.diagnostics == ordinary.diagnostics
+    assert "order_lineage" not in private.diagnostics
+    by_order = {row.order_id: row for row in private.order_lineage}
+    assert set(by_order) == {"o1", "o2", "o3"}
+    assert by_order["o1"].retained_positive_net_capture is True
+    assert by_order["o1"].lead_id == "lead-a" and by_order["o1"].conversation_id == "conversation-1"
+    assert by_order["o1"].lead_occurred_at < by_order["o1"].first_capture_at
+    assert by_order["o1"].merchant_account_ref == "merchant-a"
+    assert len(by_order["o1"].capture_refs) == len(by_order["o1"].reversal_refs) == 1
+    assert by_order["o2"].lead_id is None
+    assert by_order["o3"].retained_positive_net_capture is False
+    assert private == build_reviewed_event_statement(scope, list(reversed(events)) + [events[0]], reviews,
+                                                       include_order_lineage=True)
+
+
+def test_private_lineage_requires_all_capture_correlations_and_independent_lead(case):
+    _, scope, groups = case
+    # Add another positive capture and explicit zero fee for the same order,
+    # but no conversation on that capture. Existing aggregate accounting is
+    # unchanged; private receipt lineage is intentionally unavailable.
+    merchant = {"provider": "stripe", "merchant_account_ref": "merchant-a", "status": "succeeded"}
+    groups["payments"].append(make_event(scope,"payments","second-p",amount=1,order_id="o1",
+                                         transaction_id="second-capture",**merchant))
+    groups["payment_fees"].append(make_event(scope,"payment_fees","second-f",amount=0,offset=1,order_id="o1",
+                                             transaction_id="second-fee",capture_transaction_id="second-capture",**merchant))
+    controls={**CONTROLS,"payments":(4,201),"payment_fees":(4,5)}
+    result=build_reviewed_event_statement(scope,flatten(groups),reviews_for(scope,groups,controls),include_order_lineage=True)
+    assert not result.blockers
+    row=next(row for row in result.order_lineage if row.order_id=="o1")
+    assert row.retained_positive_net_capture and row.lead_id is None and row.conversation_id is None
+    mutated=replace(groups["payments"][0],payload={**groups["payments"][0].payload,"amount":"999"})
+    invalid=build_reviewed_event_statement(scope,[mutated,*flatten(groups)[1:]],reviews_for(scope,groups,controls),
+                                          include_order_lineage=True)
+    assert invalid.blockers and not invalid.order_lineage
+
+
+def test_private_order_lineage_updates_for_late_full_reversal_and_never_persists(case):
+    env, scope, groups = case
+    first=build_reviewed_event_statement(scope,flatten(groups),mature_reviews_for(scope,groups),include_order_lineage=True)
+    assert not first.blockers
+    row=next(row for row in first.order_lineage if row.order_id=="o1")
+    assert row.retained_positive_net_capture and row.cohort_cutoff_at==CUTOFF
+    controls=add_late_facts(scope,groups)
+    reviews=mature_reviews_for(scope,groups,controls)
+    later=build_reviewed_event_statement(scope,flatten(groups),reviews,include_order_lineage=True)
+    revised=next(row for row in later.order_lineage if row.order_id=="o1")
+    assert not later.blockers and not revised.retained_positive_net_capture
+    assert revised.capture_refs==row.capture_refs and len(revised.reversal_refs)>len(row.reversal_refs)
+    assert revised.lead_id==row.lead_id and revised.conversation_id==row.conversation_id
+    public=reconcile_reviewed_events(env,scope=scope,events=flatten(groups),source_reviews=reviews)
+    assert public.measurement_verified
+    assert "order_lineage" not in public.reconciliation["reviewed_event_aggregation"]

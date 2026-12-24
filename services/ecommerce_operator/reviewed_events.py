@@ -70,10 +70,38 @@ class ReviewedEventSource:
 
 
 @dataclass(frozen=True)
+class ReviewedOrderLineage:
+    """Private opt-in order observation, not a client-facing diagnostic.
+
+    Identifiers are the exact independently reviewed canonical aliases. A
+    correlation is complete only when every capture for this order carries
+    the same explicit conversation and the reviewed lead predates capture.
+    Retained status reuses the authoritative cohort reducer, not a new total.
+    """
+
+    order_id: str
+    merchant_provider: str
+    merchant_account_ref: str
+    conversation_id: str | None
+    lead_id: str | None
+    lead_occurred_at: float | None
+    first_capture_at: float
+    last_capture_at: float
+    retained_positive_net_capture: bool
+    cohort_cutoff_at: str | None
+    capture_refs: tuple[tuple[str, str], ...]
+    reversal_refs: tuple[tuple[str, str], ...]
+    capture_sources: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class ReviewedEventAggregation:
     statement: Mapping[str, Any] | None
     blockers: tuple[str, ...]
     diagnostics: Mapping[str, Any]
+    # Never copied into contribution result diagnostics. Callers must opt in
+    # explicitly and protect access before consuming order/lead relationships.
+    order_lineage: tuple[ReviewedOrderLineage, ...] = ()
 
 
 def _digest(value: Any) -> str:
@@ -304,7 +332,7 @@ def _order_id(event: Event) -> str:
     return _id(event.payload.get("order_id"))
 
 
-def _aggregation(scope: ContributionScope, events: Sequence[Event], reviews: Mapping[str, ReviewedEventSource], *, campaign_key: tuple[str, str, str] | None) -> ReviewedEventAggregation:
+def _aggregation(scope: ContributionScope, events: Sequence[Event], reviews: Mapping[str, ReviewedEventSource], *, campaign_key: tuple[str, str, str] | None, include_order_lineage: bool = False) -> ReviewedEventAggregation:
     if not isinstance(scope, ContributionScope) or not isinstance(reviews, Mapping) or len(events) > _MAX_EVENTS:
         raise ReviewedEventError("invalid_aggregation_input")
     if set(reviews) - (REQUIRED_ROLES | {"leads"}) or REQUIRED_ROLES - set(reviews):
@@ -350,6 +378,8 @@ def _aggregation(scope: ContributionScope, events: Sequence[Event], reviews: Map
     capture_remaining: dict[tuple[str, str, str], Money] = {}
     lead_correlations: dict[str, set[str]] = {}
     first_capture_times: dict[str, float] = {}
+    lineage_captures: dict[str, list[Event]] = {}
+    lineage_reversals: dict[str, list[Event]] = {}
     for role in ("payments", "refunds", "chargebacks", "payment_fees"):
         for event in validated[role]:
             key = _transaction_key(event)
@@ -374,6 +404,8 @@ def _aggregation(scope: ContributionScope, events: Sequence[Event], reviews: Map
                 if previous_source != source:
                     raise ReviewedEventError("ambiguous_order_capture_source")
                 captures[key] = event
+                if include_order_lineage:
+                    lineage_captures.setdefault(order, []).append(event)
                 order_totals[order] = order_totals.get(order, _zero(scope)) + amount
                 order_remaining[order] = order_remaining.get(order, _zero(scope)) + amount
                 order_remaining_at_close[order] = order_remaining_at_close.get(order, _zero(scope)) + amount
@@ -387,6 +419,8 @@ def _aggregation(scope: ContributionScope, events: Sequence[Event], reviews: Map
                 if capture is None or _order_id(capture) != order or capture.occurred_at > event.occurred_at:
                     raise ReviewedEventError("orphan_or_mismatched_capture_link")
                 if role in {"refunds", "chargebacks"}:
+                    if include_order_lineage:
+                        lineage_reversals.setdefault(order, []).append(event)
                     capture_remaining[linked] -= amount
                     order_remaining[order] -= amount
                     if event.occurred_at < period_close.timestamp():
@@ -533,16 +567,43 @@ def _aggregation(scope: ContributionScope, events: Sequence[Event], reviews: Map
                                   else "reviewed_historical_period_only_no_post_period_coverage"),
         "advisory_only": True,
     }
-    return ReviewedEventAggregation(statement, (), diagnostics)
+    lineage = []
+    if include_order_lineage:
+        for order, rows in sorted(lineage_captures.items()):
+            # Existing aggregate metric permits one explicit correlation with
+            # other missing capture links. The private per-order projection is
+            # stricter: every capture must explicitly agree, and one reviewed
+            # lead must match before the first capture.
+            correlations = {event.correlation_id for event in rows}
+            conversation = next(iter(correlations)) if len(correlations) == 1 else None
+            match = leads.get(conversation) if conversation else None
+            first = first_capture_times[order]
+            if match is None or match[1] > first:
+                conversation, match = None, None
+            provider, account = order_capture_sources[order]
+            lineage.append(ReviewedOrderLineage(
+                order_id=order, merchant_provider=provider, merchant_account_ref=account,
+                conversation_id=conversation, lead_id=match[0] if match else None,
+                lead_occurred_at=match[1] if match else None, first_capture_at=first,
+                last_capture_at=max(event.occurred_at for event in rows),
+                retained_positive_net_capture=order_remaining[order].amount > 0,
+                cohort_cutoff_at=cutoff_text,
+                capture_refs=tuple(sorted((event.event_id, event.replay_hash()) for event in rows)),
+                reversal_refs=tuple(sorted((event.event_id, event.replay_hash())
+                                           for event in lineage_reversals.get(order, ()))),
+                capture_sources=tuple(sorted({event.source for event in rows})),
+            ))
+    return ReviewedEventAggregation(statement, (), diagnostics, tuple(lineage))
 
 
 def build_reviewed_event_statement(
     scope: ContributionScope, events: Sequence[Event], source_reviews: Mapping[str, ReviewedEventSource],
-    *, campaign_key: tuple[str, str, str] | None = None,
+    *, campaign_key: tuple[str, str, str] | None = None, include_order_lineage: bool = False,
 ) -> ReviewedEventAggregation:
     """Pure adapter; any invalid/ambiguous economics source blocks dependent outputs."""
     try:
-        return _aggregation(scope, events, source_reviews, campaign_key=campaign_key)
+        return _aggregation(scope, events, source_reviews, campaign_key=campaign_key,
+                            include_order_lineage=include_order_lineage is True)
     except ReviewedEventError as exc:
         diagnostics = {}
         try:
