@@ -38,3 +38,15 @@ The current worker profile is therefore **not security-cleared**; do not deploy
 the optional image. Replacing those exact upstream pins requires review of a
 compatible upstream Browser Use release, a fresh dependency audit, and
 separate validation. No findings are waived by this compatibility amendment.
+
+The independent **Browser Use Worker Security / audit-worker** workflow
+resolves the Dockerfile's reviewed default Browser Use version with the worker
+manifest in one Python 3.12 environment, runs `pip check`, then audits the
+installed environment using `requirements-security.txt` in a separate
+scanner environment and strict mode. A scanner or resolution failure fails
+the job. It runs on pull requests and main pushes touching the worker profile,
+sidecar, overlay, security requirements, Python version, or workflow itself.
+It performs no browser execution or deployment. It is separate from the core
+runtime audit and does not certify arbitrary Docker build-argument overrides
+or change branch-protection settings. An independently green worker audit
+on the exact proposed revision is required before reconsidering this draft.

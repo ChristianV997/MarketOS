@@ -1,0 +1,63 @@
+name: Browser Use Worker Security
+
+"on":
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/browser-worker-security.yml'
+      - 'Dockerfile.browser-use-worker'
+      - 'requirements-browser-use-worker.txt'
+      - 'requirements-security.txt'
+      - '.python-version'
+      - 'backend/sidecars/**'
+      - 'docker-compose.oss.example.yml'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/browser-worker-security.yml'
+      - 'Dockerfile.browser-use-worker'
+      - 'requirements-browser-use-worker.txt'
+      - 'requirements-security.txt'
+      - '.python-version'
+      - 'backend/sidecars/**'
+      - 'docker-compose.oss.example.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  audit-worker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Resolve isolated worker profile
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t pins < <(sed -n 's/^ARG BROWSER_USE_VERSION=//p' Dockerfile.browser-use-worker)
+          test "${#pins[@]}" -eq 1
+          [[ "${pins[0]}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          python -m venv "$RUNNER_TEMP/browser-worker"
+          worker_python="$RUNNER_TEMP/browser-worker/bin/python"
+          "$worker_python" -m pip install --disable-pip-version-check -r requirements-browser-use-worker.txt "browser-use==${pins[0]}"
+          "$worker_python" -m pip check
+
+      - name: Audit installed worker dependencies (strict)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Keep scanner dependencies outside the environment being audited.
+          python -m venv "$RUNNER_TEMP/browser-worker-audit"
+          "$RUNNER_TEMP/browser-worker-audit/bin/python" -m pip install --disable-pip-version-check -r requirements-security.txt
+          worker_python="$RUNNER_TEMP/browser-worker/bin/python"
+          worker_site="$("$worker_python" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
+          test -d "$worker_site"
+          "$RUNNER_TEMP/browser-worker-audit/bin/pip-audit" --strict --path "$worker_site"
