@@ -7,11 +7,12 @@ Supabase state tables.
 """
 from __future__ import annotations
 
+import json
 import os
 from typing import Any, Iterator, Sequence
 
 from backend.contracts.events import Event
-from backend.events.repository import AppendResult
+from backend.events.repository import AppendResult, EventIdentityConflict
 
 
 class SupabaseEventRepositoryError(RuntimeError):
@@ -21,6 +22,14 @@ class SupabaseEventRepositoryError(RuntimeError):
 def _response_rows(response: Any) -> list[dict[str, Any]]:
     rows = getattr(response, "data", response)
     return list(rows or []) if isinstance(rows, (list, tuple)) else []
+
+
+def _strict_rows(response: Any) -> list[dict[str, Any]]:
+    # An empty SQL result is evidence only if its response shape is valid.
+    rows = response.get("data") if isinstance(response, dict) else getattr(response, "data", None)
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise SupabaseEventRepositoryError("invalid canonical event response")
+    return rows
 
 
 class SupabaseEventRepository:
@@ -43,7 +52,6 @@ class SupabaseEventRepository:
         self.key = key if key is not None else os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
         self._client = client
         self.table = table
-        self._known_ids: set[str] = set()
 
     @property
     def configured(self) -> bool:
@@ -69,27 +77,58 @@ class SupabaseEventRepository:
     def _event(row: dict[str, Any]) -> Event:
         return Event.from_dict({key: row.get(key) for key in Event.__dataclass_fields__})
 
+    @classmethod
+    def _verified_event(cls, row: dict[str, Any], event_id: str) -> Event:
+        if not Event.__dataclass_fields__.keys() <= row.keys():
+            raise SupabaseEventRepositoryError("incomplete canonical event response")
+        observed = cls._event(row)
+        if observed.event_id != event_id:
+            raise SupabaseEventRepositoryError("unexpected canonical event identity")
+        return observed
+
     def append(self, event: Event) -> AppendResult:
-        if event.event_id in self._known_ids:
-            return AppendResult(event.event_id, appended=False, idempotent=True)
+        # No process-local shortcut: PostgreSQL's primary key is the arbiter.
+        # Ignore conflicts atomically instead of ever updating existing data.
+        # The stored representation must match the snapshot exactly.
+        snapshot = Event.from_dict(json.loads(event.canonical_json()))
         try:
             table = self._get_client().table(self.table)
-            table.upsert(self._row(event), on_conflict="event_id").execute()
-        except SupabaseEventRepositoryError:
+            response = table.upsert(
+                self._row(snapshot), on_conflict="event_id",
+                ignore_duplicates=True, returning="representation",
+            ).execute()
+            rows = _strict_rows(response)
+            if len(rows) > 1:
+                raise SupabaseEventRepositoryError("ambiguous canonical append response")
+            if rows:
+                observed = self._verified_event(rows[0], snapshot.event_id)
+            else:
+                # ON CONFLICT DO NOTHING returns no inserted row. An exact
+                # readback, not the empty response, proves idempotent retry.
+                observed = self.get(snapshot.event_id)
+                if observed is None:
+                    raise SupabaseEventRepositoryError("canonical conflict row unavailable for verification")
+            if observed.canonical_json() != snapshot.canonical_json():
+                raise EventIdentityConflict("conflicting canonical event identity")
+            return AppendResult(snapshot.event_id, appended=bool(rows), idempotent=not rows)
+        except (SupabaseEventRepositoryError, EventIdentityConflict):
             raise
         except Exception as exc:
-            raise SupabaseEventRepositoryError(f"Supabase canonical append failed: {type(exc).__name__}") from exc
-        self._known_ids.add(event.event_id)
-        return AppendResult(event.event_id, appended=True, idempotent=False)
+            # The write may have committed before a transport failure. Do not
+            # report success or retry blindly; a future explicit retry will
+            # verify exact stored content without overwriting the first row.
+            raise SupabaseEventRepositoryError(f"Supabase canonical append failed: {type(exc).__name__}") from None
 
     def append_many(self, events: Sequence[Event]) -> list[AppendResult]:
         return [self.append(event) for event in events]
 
     def get(self, event_id: str) -> Event | None:
         try:
-            response = self._get_client().table(self.table).select("*").eq("event_id", event_id).limit(1).execute()
-            rows = _response_rows(response)
-            return self._event(rows[0]) if rows else None
+            response = self._get_client().table(self.table).select("*").eq("event_id", event_id).limit(2).execute()
+            rows = _strict_rows(response)
+            if len(rows) > 1:
+                raise SupabaseEventRepositoryError("ambiguous canonical get response")
+            return self._verified_event(rows[0], event_id) if rows else None
         except SupabaseEventRepositoryError:
             raise
         except Exception as exc:
