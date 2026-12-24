@@ -240,6 +240,10 @@ def replay_supervised_inbox(
     leads: dict[str, _Lead] = {}
     conversations: dict[str, _Conversation] = {}
     inbound_count = 0
+    # Count distinct normalized inbound messages at each lead's latest timestamp.
+    # The canonical sort key is deterministic but its opaque event ID is not
+    # a provider sequence and cannot resolve equal-time ordering.
+    latest_message_counts: dict[str, tuple[float, int]] = {}
     for event in ordered:
         lead_id = inbox.lead_id(event.payload["contact_id"])
         lead = leads.setdefault(lead_id, _Lead())
@@ -251,6 +255,12 @@ def replay_supervised_inbox(
                 lead.consent_ref = event.payload["evidence_ref"]
             continue
         inbound_count += 1
+        prior_latest = latest_message_counts.get(lead_id)
+        latest_message_counts[lead_id] = (
+            (event.occurred_at, 1)
+            if prior_latest is None or event.occurred_at > prior_latest[0]
+            else (event.occurred_at, prior_latest[1] + 1)
+        )
         conversation = conversations.setdefault(
             event.aggregate_id, _Conversation(ChatSession(session_id=event.aggregate_id, vertical=inbox.vertical), lead_id),
         )
@@ -284,19 +294,25 @@ def replay_supervised_inbox(
         last = conversation.last_event
         assert last is not None
         within_window = as_of - last.occurred_at < _WINDOW_SECONDS
+        ambiguous_latest = latest_message_counts[conversation.lead_id][1] > 1
         reason = (
             "opted_out" if lead.opted_out else "outside_review_window" if not within_window
+            else "ambiguous_latest_message" if ambiguous_latest
             else "human_handoff" if conversation.lead_id in leads_with_handoff
             else "superseded_conversation" if latest_by_lead[conversation.lead_id][2] != conversation_id
             else "consent_missing" if not lead.consent_ref
             else "follow_up_too_soon" if as_of - last.occurred_at < _FOLLOWUP_MIN_SECONDS else None
         )
-        draft = conversation.draft if not lead.opted_out and within_window else None
+        draft = conversation.draft if not lead.opted_out and within_window and not ambiguous_latest else None
         receipt = _key(
             "sales_review", conversation_id, _token(last.payload["message_id"]), inbox.context_ref,
             draft or "", reason or "", lead.consent_ref or "",
         )
-        handoff = create_appointment_handoff(conversation.session) if conversation.handoff_reason and not lead.opted_out else None
+        handoff = (
+            create_appointment_handoff(conversation.session)
+            if conversation.handoff_reason and not lead.opted_out and not ambiguous_latest
+            else None
+        )
         reviews.append({
             "review_id": receipt, "lead_id": conversation.lead_id, "conversation_id": conversation_id,
             "source_event_id": last.event_id, "context_ref": inbox.context_ref,

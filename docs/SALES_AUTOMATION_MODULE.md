@@ -129,7 +129,16 @@ FAQ answers require exact approved context match; unknown questions and
 commercial terms (price, availability, shipping, commitments) go to
 human review rather than guesses. Handoffs never claim a booking or sale.
 
-Only the latest conversation per lead is eligible for follow-up. Follow-up
+Only the latest conversation per lead is eligible for follow-up. The
+[Chatwoot message model](https://github.com/chatwoot/chatwoot/blob/develop/app/models/message.rb)
+explicitly notes that distinct messages can share creation times; keyed aliases are
+not chronological tie-breakers. When distinct messages share the lead's newest
+timestamp, every conversation for that lead is non-actionable
+(`ambiguous_latest_message`), with no reply/follow-up draft or handoff.
+An exact retry does not increase ambiguity; a later unique message can clear
+this ordering blocker but never reverses opt-out. Any source event ID in a
+blocked row is a deterministic observation reference, not proof of chronology.
+Follow-up
 candidates require consent, no opt-out or unresolved human handoff, and
 an inbound message at least two hours but less than 24 hours old. This
 conservative pilot review window is not legal or platform authorization.

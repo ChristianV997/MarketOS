@@ -262,3 +262,44 @@ def test_signed_noncommand_statement_preserves_ordinary_review():
     assert review["follow_up_blocker"] is None
     assert review["follow_up_draft"]
     assert not review["send_authorized"]
+
+
+@pytest.mark.parametrize("other_conversation", [13, 18])
+@pytest.mark.parametrize("first_content", ["What are your opening hours?", "What is the price?"])
+def test_equal_latest_signed_timestamps_are_not_ordered_by_keyed_alias(other_conversation, first_content):
+    first = normalize(*signed(payload(content=first_content, message_id=15)))
+    second = normalize(*signed(payload(content="I want to buy", conversation_id=other_conversation, message_id=18)))
+    consent = consent_for(first, ts=NOW-100, event_id="prior-consent")
+    as_of = NOW+7200
+    result = replay([second, first, consent, first], as_of=as_of)
+    assert result == replay([consent, first, second, first], as_of=as_of)
+    assert result["processed_inbound_events"] == 2
+    assert result["duplicate_deliveries"] == 1
+    # In the cross-thread case the opaque HMAC alias of the earlier numeric ID
+    # sorts after the newer numeric ID. Neither is chronological evidence.
+    assert first.event_id > second.event_id
+    for review in result["reviews"]:
+        assert review["follow_up_blocker"] == "ambiguous_latest_message"
+        assert review["draft"] is None and review["follow_up_draft"] is None and review["handoff"] is None
+        assert review["send_authorized"] is False
+
+
+def test_later_unique_signed_message_clears_latest_tie_but_not_sticky_optout():
+    first = normalize(*signed(payload(content="What are your opening hours?", message_id=15)))
+    second = normalize(*signed(payload(content="I want to buy", conversation_id=18, message_id=18)))
+    newer = payload(content="What are your opening hours?", conversation_id=19, message_id=19)
+    newer["created_at"] = NOW-1
+    latest = normalize(*signed(newer))
+    consent = consent_for(first, ts=NOW-100, event_id="prior-consent")
+    as_of = NOW+7200
+    result = replay([first, second, latest, latest, consent], as_of=as_of)
+    review = next(row for row in result["reviews"] if row["conversation_id"] == latest.aggregate_id)
+    assert result["duplicate_deliveries"] == 1
+    assert review["draft"] == FAQ["What are your opening hours?"]
+    assert review["follow_up_blocker"] is None and review["follow_up_draft"]
+    assert sum(bool(row["follow_up_draft"]) for row in result["reviews"]) == 1
+    optout = normalize(*signed(payload(content="STOP ALL", conversation_id=18, message_id=20)))
+    result = replay([first, second, latest, consent, optout], as_of=as_of)
+    for row in result["reviews"]:
+        assert row["follow_up_blocker"] == "opted_out"
+        assert not row["draft"] and not row["follow_up_draft"] and not row["handoff"]
