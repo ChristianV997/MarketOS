@@ -213,7 +213,10 @@ def _normalize_row(
         _alias("merchant-source-row", document, _ref(source_row, "invalid_source_row_id"))
         if source_row not in ("", None) else None
     )
-    event_id = _alias("merchant-event", workspace, provider, account, txn)
+    # Transaction identity identifies money; document/mode identify an observation.
+    # Keep the fact (and row aliases) out of the identity: a changed fact under
+    # the same document/mode must conflict in the content-checking repository.
+    event_id = _alias("merchant-event", workspace, provider, account, txn, document, mode)
     payload = {
         "order_id": order_id,
         "transaction_id": txn,
@@ -231,9 +234,10 @@ def _normalize_row(
         **campaign_scope,
     }
     event_type = EVENT_TYPES[kind]
-    # Stable identity and snapshot are about the sanitized transaction fact.
-    # Different source documents may corroborate the same transaction but must
-    # never be counted as a second capture.
+    # Snapshot describes the sanitized fact, not the source document location.
+    # Different document observations remain separate evidence of the same
+    # transaction, never independent money. Financial review must select one,
+    # reject duplicate transaction identities and resolve disagreement explicitly.
     fact = {k: v for k, v in payload.items() if k != "source_row_id"}
     evidence = EvidenceRef(
         evidence_id=event_id,

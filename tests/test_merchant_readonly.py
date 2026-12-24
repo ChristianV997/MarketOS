@@ -214,7 +214,8 @@ def test_transaction_identity_distinguishes_provider_account_workspace_not_docum
     c = normalize_merchant_transactions([_row()], **(SCOPE | {"provider": "shopify"})).events[0]
     d = normalize_merchant_transactions([_row()], **(SCOPE | {"merchant_account_ref": "second-acct"})).events[0]
     e = normalize_merchant_transactions([_row()], **(SCOPE | {"workspace_id": "workspace-2"})).events[0]
-    assert a.event_id == b.event_id
+    assert a.event_id != b.event_id
+    assert a.payload["transaction_id"] == b.payload["transaction_id"]
     assert a.payload["evidence_ref"]["snapshot_hash"] == b.payload["evidence_ref"]["snapshot_hash"]
     assert a.payload["evidence_ref"]["document_ref"] != b.payload["evidence_ref"]["document_ref"]
     assert len({event.event_id for event in (a, c, d, e)}) == 4
@@ -262,3 +263,19 @@ def test_operator_pseudonymous_campaign_aliases_are_exact_but_not_verified():
     ], **SCOPE)
     assert [event.event_type for event in mismatch.events] == ["PaymentCaptured"]
     assert dict(mismatch.rejection_counts) == {"capture_link_mismatch_or_invalid_capture": 1}
+
+
+def test_observation_identity_preserves_same_document_conflicts_and_ignores_raw_metadata():
+    first = normalize_merchant_transactions([_row(source_row_id="row-1")], **SCOPE).events[0]
+    changed = normalize_merchant_transactions([_row(source_row_id="row-2", amount="1001")], **SCOPE).events[0]
+    changed_row = normalize_merchant_transactions([_row(source_row_id="row-2")], **SCOPE).events[0]
+    same = normalize_merchant_transactions([_row(source_row_id="row-1", discarded="ignore")], **SCOPE).events[0]
+    fixture = normalize_merchant_transactions([_row(source_row_id="row-1")], **(SCOPE | {"mode": "fixture"})).events[0]
+    assert first.event_id == changed.event_id == changed_row.event_id == same.event_id
+    assert first.replay_hash() != changed.replay_hash()
+    assert first.replay_hash() != changed_row.replay_hash()
+    assert first.replay_hash() == same.replay_hash()
+    assert fixture.event_id != first.event_id
+    assert fixture.payload["transaction_id"] == first.payload["transaction_id"]
+    assert fixture.payload["evidence_ref"]["evidence_state"] == "fixture"
+    assert first.payload["evidence_ref"]["human_confirmed"] is False
