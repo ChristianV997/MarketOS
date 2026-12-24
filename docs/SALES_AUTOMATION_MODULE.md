@@ -86,3 +86,63 @@ python -m marketos.cli services sales-bot-sim --vertical car_sales \
   supplied context, never to freelance new claims.
 - Performance-bonus billing per qualified appointment (mentioned in the
   original pricing brief) — requires real booking/CRM integration first.
+
+## Supervised inbox replay (managed growth pilot)
+
+The local service `services.sales_automation.pilot.replay_supervised_inbox`
+reuses the existing qualification flow with normalized canonical
+`backend.contracts.events.Event` envelopes, producing one latest internal
+review per conversation. It does not accept raw webhooks, send messages,
+make provider changes, book appointments, close deals, or count payments.
+
+An internal caller supplies server-resolved `WorkspaceAccess` with the
+internal operator role and independently configured `PilotInbox` (workspace,
+opaque inbox identifier, channel, vertical and approved FAQ context
+reference). Workspace identities must match. The input must be a complete
+bounded history for that inbox. A production integration must separately
+verify source/webhook authenticity, provider-account-to-workspace binding
+and durable consent history; the pilot does not establish that permission.
+
+Version 1 events use aggregate type `sales_conversation`, aggregate ID from
+`PilotInbox.conversation_id(contact_id, conversation_id)`, and opaque
+identifiers (not emails, telephone numbers, or names).
+
+- `sales.inbound_message`, source `chatwoot`, payload `inbox_id`,
+  `channel`, `contact_id`, `conversation_id`, `message_id`,
+  `direction: incoming`, and bounded `message`. Outgoing/private
+  messages, mismatched scope, future times, conflicts and authority claims
+  are rejected.
+- `sales.outreach_consent`, source `marketos.operator`, same scope
+  identifiers plus explicit Boolean `granted` and opaque `evidence_ref`.
+  Inbound payload flags never convey consent. Recognized opt-out text and
+  consent revocation suppress the lead across this inbox's conversations;
+  grants cannot silently resume an opted-out lead in this replay.
+
+Equivalent retries are deduplicated by event and provider message ID;
+conflicting retries fail closed. Qualification uses source timestamps.
+Lead, conversation and review identifiers remain stable for replay.
+FAQ answers require exact approved context match; unknown questions and
+commercial terms (price, availability, shipping, commitments) go to
+human review rather than guesses. Handoffs never claim a booking or sale.
+
+Only the latest conversation per lead is eligible for follow-up. Follow-up
+candidates require consent, no opt-out or unresolved human handoff, and
+an inbound message at least two hours but less than 24 hours old. This
+conservative pilot review window is not legal or platform authorization.
+Reply drafts are withheld after opt-out or expiry. Any future sender must
+revalidate consent, current platform rules, and the existing Approval
+Ledger before each action.
+
+For a **synthetic fixture only** JSON file containing `inbox` (the five
+`PilotInbox` fields), `approved_faq_context` (question/answer mapping),
+`as_of` (UTC epoch seconds), and `events` (canonical Event dictionaries):
+
+```
+python -m marketos.cli services sales-bot-replay --fixture synthetic-sales.json
+```
+
+The CLI explicitly labels output `synthetic_fixture_only`. The projection
+does not persist or export customer transcripts, create a second event
+store, or contact a provider. A production CRM, authenticated inbox,
+cross-channel identity, and permission-enforced sending remain separate
+integration work. Do not supply raw customer transcripts to the CLI.

@@ -7,6 +7,7 @@
     python -m marketos.cli services customer-intelligence --business-type TYPE [...]
     python -m marketos.cli services digital-product --offer-name NAME [...]
     python -m marketos.cli services sales-bot-sim --vertical car_sales [--message "..." ...] [--attempt-real-handoff]
+    python -m marketos.cli services sales-bot-replay --fixture PATH
     python -m marketos.cli services profit-stack-advisor --business-name NAME --business-model own_ecommerce [...]
     python -m marketos.cli stack recommend --business-model own_ecommerce --target-geo MX [...]
 
@@ -185,6 +186,31 @@ def _cmd_sales_bot_sim(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_sales_bot_replay(args: argparse.Namespace) -> int:
+    """Synthetic, local-only fixture entrypoint; not a webhook or auth path."""
+    from pathlib import Path
+
+    from backend.contracts.events import Event
+    from backend.identity.roles import INTERNAL_OPERATOR
+    from backend.identity.workspaces import WorkspaceAccess
+    from services.sales_automation.pilot import PilotInbox, replay_supervised_inbox
+
+    fixture = json.loads(Path(args.fixture).read_text(encoding="utf-8"))
+    inbox = PilotInbox(**fixture["inbox"])
+    access = WorkspaceAccess(
+        issuer="fixture", subject="fixture-operator", workspace_id=inbox.workspace_id,
+        workspace_type="internal", display_name="Synthetic operator", role=INTERNAL_OPERATOR,
+    )
+    result = replay_supervised_inbox(
+        [Event.from_dict(row) for row in fixture["events"]],
+        access=access, inbox=inbox, approved_faq_context=fixture["approved_faq_context"],
+        as_of=fixture["as_of"],
+    )
+    result["evidence"] = "synthetic_fixture_only"
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+    return 0
+
+
 def _add_stack_request_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--business-model", default="own_ecommerce", help="e.g. own_ecommerce, client_ecommerce, marketos_owned_stack")
     parser.add_argument("--target-geo", default="MX")
@@ -323,6 +349,12 @@ def build_parser() -> argparse.ArgumentParser:
     sales_bot.add_argument("--attempt-real-handoff", action="store_true", help="Explicitly request the configured Chatwoot draft-only path")
     sales_bot.add_argument("--json", action="store_true")
     sales_bot.set_defaults(func=_cmd_sales_bot_sim)
+
+    sales_replay = services_sub.add_parser(
+        "sales-bot-replay", help="Replay a synthetic normalized inbox fixture into local review drafts",
+    )
+    sales_replay.add_argument("--fixture", required=True, help="Path to a synthetic JSON fixture; no live input")
+    sales_replay.set_defaults(func=_cmd_sales_bot_replay)
 
     profit_stack = services_sub.add_parser("profit-stack-advisor", help="Cost-aware commerce/payment stack recommendation + margin/break-even report")
     profit_stack.add_argument("--business-name", required=True)
