@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 from decimal import Decimal
 from typing import Any, Mapping
 
@@ -17,6 +18,21 @@ from .schemas import ContributionProfitResult, ContributionScope, ScopedContribu
 _log = logging.getLogger(__name__)
 _FIELDS = ("campaign_revenue", "ground_truth_revenue", "actual_spend", "actual_orders",
            "refunds", "chargebacks", "supplier_costs", "payment_fees", "other_variable_costs")
+
+
+def _reviewable_source_type(value: Any) -> bool:
+    """Known fixture/demo/assumed labels cannot become reviewed by changing flags.
+
+    This is a conservative label check, not authentication of source documents.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return False
+    tokens = set(re.split(r"[^a-z0-9]+", re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", value).lower()))
+    return not tokens.intersection({
+        "unknown", "fixture", "fixtures", "simulated", "simulation", "synthetic", "mock", "fake",
+        "demo", "test", "assumed", "modeled", "modelled", "estimated",
+    })
+
 
 
 def _amount(value: Any) -> float | None:
@@ -85,7 +101,7 @@ def reconcile_contribution_profit(
         item = refs.get(key)
         if not (scope_matches and isinstance(item, ScopedContributionEvidence) and item.scope == scope
                 and isinstance(item.reference, EvidenceRef) and item.reference.evidence_state == "verified"
-                and item.reference.human_confirmed and item.reference.source_type != "unknown"
+                and item.reference.human_confirmed and _reviewable_source_type(item.reference.source_type)
                 and item.reference.document_ref.strip()):
             blockers.append(f"unverified_evidence:{key}")
         else:
@@ -146,7 +162,13 @@ def reconcile_contribution_profit(
         result.actual_orders = orders
         for name in ("refunds", "chargebacks", "supplier_costs", "payment_fees", "other_variable_costs"):
             setattr(result, name, amounts[name])
-        result.reconciliation = {**rec.to_dict(), "attribution_basis": "capped_aggregate_platform_claims_not_causal"}
+        maturity = bool(_event_aggregation and _event_aggregation.get("cohort_coverage_complete_through_cutoff") is True)
+        result.reconciliation = {
+            **rec.to_dict(), "attribution_basis": "capped_aggregate_platform_claims_not_causal",
+            "measurement_basis": ("reviewed_capture_cohort_through_cutoff" if maturity
+                                  else "reviewed_historical_period_flow"),
+            "cohort_cutoff_at": _event_aggregation.get("cohort_cutoff_at") if maturity else None,
+        }
         result.measurement_verified = True
         result.status = "reviewed_measurement"
     except Exception as exc:  # noqa: BLE001

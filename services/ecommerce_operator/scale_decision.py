@@ -11,6 +11,8 @@ scale_approved, blocked.
 from __future__ import annotations
 
 import logging
+from datetime import date, datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo
 import math
 import os
 
@@ -35,6 +37,33 @@ def _finite_number(value, *, minimum=None, maximum=None) -> bool:
                 and (minimum is None or value >= minimum)
                 and (maximum is None or value <= maximum))
     except (TypeError, ValueError, OverflowError):
+        return False
+
+
+
+def _cohort_mature_for_scale(contribution: ContributionProfitResult, criteria: dict) -> bool:
+    days = criteria.get("minimum_cohort_maturation_days")
+    if type(days) is not int or not 1 <= days <= 365:
+        return False
+    reconciliation = contribution.reconciliation
+    if not isinstance(reconciliation, dict):
+        return False
+    aggregation = reconciliation.get("reviewed_event_aggregation")
+    if (not isinstance(aggregation, dict)
+            or aggregation.get("cohort_coverage_complete_through_cutoff") is not True
+            or aggregation.get("cohort_measurement_basis") != "reviewed_capture_cohort_through_cutoff"
+            or reconciliation.get("measurement_basis") != "reviewed_capture_cohort_through_cutoff"
+            or reconciliation.get("cohort_cutoff_at") != aggregation.get("cohort_cutoff_at")):
+        return False
+    try:
+        cutoff = datetime.fromisoformat(aggregation["cohort_cutoff_at"].replace("Z", "+00:00"))
+        if cutoff.tzinfo is None or cutoff.utcoffset() is None:
+            return False
+        scope = contribution.measurement_scope
+        close = datetime.combine(date.fromisoformat(scope["period_end"]), time.min,
+                                 tzinfo=ZoneInfo(scope["timezone"])).astimezone(timezone.utc)
+        return cutoff.astimezone(timezone.utc) >= close + timedelta(days=days)
+    except (ValueError, TypeError, AttributeError, KeyError, OverflowError):
         return False
 
 
@@ -128,6 +157,9 @@ def make_kill_scale_decision(
     elif contribution.actual_orders < _MIN_EVIDENCE_ORDERS:
         decision, next_action = "continue_test", f"accumulate more orders (target {_MIN_EVIDENCE_ORDERS})"
         reason = f"only {contribution.actual_orders} orders observed — not enough evidence for a scale call"
+
+    elif not _cohort_mature_for_scale(contribution, criteria):
+        decision, reason, next_action = "blocked", "reviewed cohort maturity not demonstrated", "review linked costs and reversals through the explicit cohort cutoff"
 
     elif proposed_scale_amount > 0 and (
         not _finite_number(budget_ceiling, minimum=0)

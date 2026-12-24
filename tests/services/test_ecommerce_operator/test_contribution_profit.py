@@ -153,7 +153,8 @@ def test_reviewed_statement_adapter_and_fail_closed_parse(reviewed):
     result = reconcile_reviewed_statement(env, statement)
     assert result.contribution_profit == 190
     decision = make_kill_scale_decision(env, result, roas=0.01)
-    assert decision.decision == "scale_approved"
+    assert decision.decision == "blocked"
+    assert "cohort" in decision.decision_reason
     assert decision.to_dict()["live_execution_authorized"] is False
     invalid = reconcile_reviewed_statement(env, {"scope": {}})
     assert invalid.contribution_profit is None
@@ -167,3 +168,13 @@ def test_foreign_period_raw_spend_not_presented_as_scope_actual(reviewed):
     result = reconcile_contribution_profit(env, **inputs)
     assert result.actual_spend is None
     assert not result.measurement_verified
+
+def test_direct_statement_fixture_label_not_promoted_by_review_flags(reviewed):
+    env, inputs = reviewed
+    evidence = inputs["evidence"]["refunds"]
+    inputs["evidence"]["refunds"] = replace(
+        evidence, reference=replace(evidence.reference, source_type="synthetic_review")
+    )
+    result = reconcile_contribution_profit(env, **inputs)
+    assert not result.measurement_verified
+    assert "unverified_evidence:refunds" in result.evidence_blockers

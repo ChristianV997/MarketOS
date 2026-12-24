@@ -202,3 +202,52 @@ zero. A separate pure campaign-scoped preview requires an explicit
 and independently reviewed row, including merchant and costs. Product
 evidence alone cannot clear a campaign preview. All outputs are advisory,
 and no production authority is conferred.
+
+### Mature retained-payment cohort (separate from historical period flow)
+
+The legacy reviewed manifests remain valid for historical, period-only
+measurement. Their hashes are unchanged, and a reviewed period contribution
+is not a claim that later refunds or costs are zero. Positive product scale
+advice now requires an explicit reviewed cohort cutoff and an operator-set
+integer `minimum_cohort_maturation_days` (1–365) in the existing kill
+criteria. Historical-only profit can still be displayed and examined; it
+cannot clear positive scale. All advice remains non-executing.
+
+For post-period review, set `ReviewedEventSource.cohort_cutoff_at` to the
+**same timezone-aware, exclusive instant** after the original local
+period close on all five order-linked roles: refunds, chargebacks,
+payment_fees, supplier_costs, other_variable_costs. The independently
+reviewed source control must cover all linked facts through that cutoff,
+including an explicitly reviewed zero count/amount for an empty source.
+Every exact manifest hash includes the declared cutoff. The source
+observation's `EvidenceRef.captured_at` must be at or after cutoff and the
+separate control review's observation time at or after the source
+observation. Source and review references explicitly labeled as
+fixture/demo/simulated/assumed/modeled cannot become observed/verified
+merely by setting a flag. These controls are externally reviewed
+attestations, not automatic authentication of the underlying exports.
+
+Capture, spend, platform-claim and lead rows stay in the original
+end-exclusive accounting interval. Linked refunds, settled chargebacks,
+payment fees and order-cost rows may occur after period close, strictly
+before cutoff; post-period captures, orphan or foreign capture links,
+partial/mismatched cutoff coverage and cutoff-boundary rows fail closed.
+The separate observation/review timestamps are not transaction occurrence
+times. The reducer never shifts the capture or spend period to match a
+later export, and does not infer later refunds/costs as zero from an old
+period-only export.
+
+`reviewed_capture_cohort_through_cutoff` contribution totals (including
+retained positive-net paid receipt-linked orders) represent the original
+capture cohort net of reviewed linked debits up to the stated cutoff.
+The nested `historical_period_flow` diagnostic preserves original
+scoped-period totals and retained orders at close using the same
+validated rows: it is not a complete business-wide accounting ledger.
+Ordinary period-only reviews are labeled
+`reviewed_historical_period_flow` with null cutoff and false cutoff
+coverage. The pure statement preview includes a cutoff marker on mature
+cohorts so generic historical statement consumers cannot relabel them.
+An independent campaign reviewer must additionally enforce its own
+maturation, freshness, campaign coverage, budget and approval policies.
+No cutoff promises that future refunds will not arrive, confirms
+incremental ad lift, or authorizes provider actions.

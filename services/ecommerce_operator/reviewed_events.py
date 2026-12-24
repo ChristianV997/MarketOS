@@ -9,17 +9,17 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time, timezone
 from decimal import Decimal
 from typing import Any, Mapping, Sequence
 from zoneinfo import ZoneInfo
 
 from backend.contracts.events import Event
-from backend.economics.kernel import EvidenceRef, Money
+from backend.economics.kernel import EvidenceRef, Money, realized_contribution
 from backend.experiments.envelope import CommercialRunEnvelope
 from backend.metrics.attribution import reconcile_revenue
 
-from .contribution_profit import _save, reconcile_reviewed_statement
+from .contribution_profit import _reviewable_source_type, _save, reconcile_reviewed_statement
 from .schemas import ContributionProfitResult, ContributionScope
 
 EVENT_ROLES = {
@@ -36,6 +36,7 @@ EVENT_ROLES = {
 REQUIRED_ROLES = frozenset(EVENT_ROLES.values()) - {"leads"}
 _TRANSACTION_ROLES = {"payments", "refunds", "chargebacks", "payment_fees"}
 _COST_ROLES = {"supplier_costs", "other_variable_costs"}
+_COHORT_CUTOFF_ROLES = frozenset({"refunds", "chargebacks", "payment_fees", *_COST_ROLES})
 _MAX_EVENTS = 50_000
 
 
@@ -63,6 +64,9 @@ class ReviewedEventSource:
     expected_count: int
     expected_amount: Money | None
     campaign_key: tuple[str, str, str] | None = None
+    # Exclusive UTC-aware cutoff for independently reviewed order-linked
+    # costs and reversals, while the capture/spend cohort remains the period.
+    cohort_cutoff_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -80,13 +84,17 @@ def source_review_hash(role: str, review: ReviewedEventSource) -> str:
     """Bind controls, scope, source and exact row identities to the reviewer receipt."""
     reviewer = review.review_reference.to_dict()
     reviewer.pop("snapshot_hash", None)
-    return _digest({
+    manifest = {
         "role": role, "scope": review.scope.to_dict(), "source": review.source,
         "source_reference": review.source_reference.to_dict(), "review_reference": reviewer,
         "event_hashes": sorted(review.event_hashes), "expected_count": review.expected_count,
         "expected_amount": review.expected_amount.to_dict() if review.expected_amount is not None else None,
         "campaign_key": review.campaign_key,
-    })
+    }
+    # Preserve exact historical review fingerprints when no cutoff was attested.
+    if review.cohort_cutoff_at is not None:
+        manifest["cohort_cutoff_at"] = review.cohort_cutoff_at
+    return _digest(manifest)
 
 
 def _id(value: Any) -> str:
@@ -116,15 +124,52 @@ def _zero(scope: ContributionScope) -> Money:
     return Money(0, scope.currency, tax_inclusion_state="exclusive")
 
 
-def _scope_matches(event: Event, scope: ContributionScope, *, monetary: bool) -> bool:
+def _aware_instant(value: Any) -> datetime:
+    if not isinstance(value, str) or not value.strip():
+        raise ReviewedEventError("invalid_cohort_cutoff_timestamp")
     try:
-        event_day = datetime.fromtimestamp(event.occurred_at, timezone.utc).astimezone(ZoneInfo(scope.timezone)).date()
+        moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if moment.tzinfo is None or moment.utcoffset() is None:
+            raise ValueError("aware timestamp required")
+        return moment.astimezone(timezone.utc)
+    except (ValueError, TypeError, OverflowError):
+        raise ReviewedEventError("invalid_cohort_cutoff_timestamp") from None
+
+
+def _period_close(scope: ContributionScope) -> datetime:
+    return datetime.combine(date.fromisoformat(scope.period_end), time.min,
+                            tzinfo=ZoneInfo(scope.timezone)).astimezone(timezone.utc)
+
+
+def _source_cutoff(role: str, review: ReviewedEventSource) -> datetime | None:
+    if review.cohort_cutoff_at is None:
+        return None
+    if role not in _COHORT_CUTOFF_ROLES:
+        raise ReviewedEventError("unexpected_cohort_cutoff_role")
+    cutoff = _aware_instant(review.cohort_cutoff_at)
+    if cutoff <= _period_close(review.scope):
+        raise ReviewedEventError("cohort_cutoff_must_follow_period_close")
+    # Both export observation and the independent control review must be
+    # after the coverage cutoff; neither is the economic event occurrence.
+    observed = _aware_instant(review.source_reference.captured_at)
+    reviewed = _aware_instant(review.review_reference.captured_at)
+    if not cutoff <= observed <= reviewed:
+        raise ReviewedEventError("cohort_cutoff_source_or_review_predates_coverage")
+    return cutoff
+
+
+def _scope_matches(event: Event, scope: ContributionScope, *, monetary: bool,
+                   cutoff: datetime | None = None) -> bool:
+    try:
+        moment = datetime.fromtimestamp(event.occurred_at, timezone.utc)
+        event_day = moment.astimezone(ZoneInfo(scope.timezone)).date()
         payload = event.payload
         return (
             event.workspace_id == scope.workspace_id
             and payload.get("workspace_id", scope.workspace_id) == scope.workspace_id
             and payload.get("product_name") == scope.product_name
-            and date.fromisoformat(scope.period_start) <= event_day < date.fromisoformat(scope.period_end)
+            and date.fromisoformat(scope.period_start) <= event_day
+            and (moment < cutoff if cutoff is not None else event_day < date.fromisoformat(scope.period_end))
             and (not monetary or (payload.get("currency") == scope.currency and payload.get("tax_basis") == scope.tax_basis))
         )
     except (ValueError, OverflowError, OSError, TypeError):
@@ -147,7 +192,7 @@ def _row_reference(event: Event, source_ref: EvidenceRef) -> None:
     except (KeyError, ValueError, TypeError):
         raise ReviewedEventError("invalid_row_evidence") from None
     # Fixture/simulated observations cannot be upgraded by a caller's review flag.
-    if (ref.evidence_state not in {"observed", "verified"} or ref.source_type == "unknown"
+    if (ref.evidence_state not in {"observed", "verified"} or not _reviewable_source_type(ref.source_type)
             or not ref.document_ref or ref.document_ref != source_ref.document_ref
             or not _hex_digest(ref.snapshot_hash)
             or event.payload.get("evidence_class") not in {None, "manual", "observed"}
@@ -181,12 +226,13 @@ def validate_reviewed_event_source(
     source, reviewer = review.source_reference, review.review_reference
     if not isinstance(source, EvidenceRef) or not isinstance(reviewer, EvidenceRef):
         raise ReviewedEventError("invalid_review_reference")
-    if (source.evidence_state not in {"observed", "verified"} or source.source_type == "unknown"
+    if (source.evidence_state not in {"observed", "verified"} or not _reviewable_source_type(source.source_type)
             or reviewer.evidence_state != "verified" or not reviewer.human_confirmed
-            or reviewer.source_type == "unknown" or not source.document_ref or not reviewer.document_ref
+            or not _reviewable_source_type(reviewer.source_type) or not source.document_ref or not reviewer.document_ref
             or source.evidence_id == reviewer.evidence_id or source.document_ref == reviewer.document_ref
             or not _hex_digest(source.snapshot_hash) or not _review_time_complete(review)):
         raise ReviewedEventError("independent_review_missing")
+    cutoff = _source_cutoff(role, review)
     monetary = role != "leads"
     if monetary:
         if (not isinstance(review.expected_amount, Money) or review.expected_amount.currency != review.scope.currency
@@ -210,7 +256,7 @@ def validate_reviewed_event_source(
     for event in events:
         if not isinstance(event, Event) or EVENT_ROLES.get(event.event_type) != role or event.source != review.source:
             raise ReviewedEventError("unexpected_source_event")
-        if not _scope_matches(event, review.scope, monetary=monetary):
+        if not _scope_matches(event, review.scope, monetary=monetary, cutoff=cutoff):
             raise ReviewedEventError("event_scope_mismatch")
         if review.campaign_key is not None and _campaign_key(event) != review.campaign_key:
             raise ReviewedEventError("event_campaign_scope_mismatch")
@@ -282,6 +328,12 @@ def _aggregation(scope: ContributionScope, events: Sequence[Event], reviews: Map
             validated[role] = validate_reviewed_event_source(role, review, groups[role])
         except ReviewedEventError as exc:
             raise ReviewedEventError(f"{role}:{exc.code}") from None
+    cutoffs = {role: _source_cutoff(role, reviews[role]) for role in _COHORT_CUTOFF_ROLES}
+    present_cutoffs = {value for value in cutoffs.values() if value is not None}
+    if present_cutoffs and (len(present_cutoffs) != 1 or None in cutoffs.values()):
+        raise ReviewedEventError("cohort_cutoff_incomplete_or_mismatched")
+    cohort_cutoff = next(iter(present_cutoffs), None)
+    period_close = _period_close(scope)
     payment_review, claim_review = reviews["payments"], reviews["claims"]
     if (payment_review.source_reference.evidence_id == claim_review.source_reference.evidence_id
             or payment_review.source_reference.document_ref == claim_review.source_reference.document_ref
@@ -294,6 +346,7 @@ def _aggregation(scope: ContributionScope, events: Sequence[Event], reviews: Map
     order_totals: dict[str, Money] = {}
     order_capture_sources: dict[str, tuple[str, str]] = {}
     order_remaining: dict[str, Money] = {}
+    order_remaining_at_close: dict[str, Money] = {}
     capture_remaining: dict[tuple[str, str, str], Money] = {}
     lead_correlations: dict[str, set[str]] = {}
     first_capture_times: dict[str, float] = {}
@@ -323,6 +376,7 @@ def _aggregation(scope: ContributionScope, events: Sequence[Event], reviews: Map
                 captures[key] = event
                 order_totals[order] = order_totals.get(order, _zero(scope)) + amount
                 order_remaining[order] = order_remaining.get(order, _zero(scope)) + amount
+                order_remaining_at_close[order] = order_remaining_at_close.get(order, _zero(scope)) + amount
                 capture_remaining[key] = amount
                 first_capture_times[order] = min(event.occurred_at, first_capture_times.get(order, event.occurred_at))
                 if event.correlation_id:
@@ -335,6 +389,8 @@ def _aggregation(scope: ContributionScope, events: Sequence[Event], reviews: Map
                 if role in {"refunds", "chargebacks"}:
                     capture_remaining[linked] -= amount
                     order_remaining[order] -= amount
+                    if event.occurred_at < period_close.timestamp():
+                        order_remaining_at_close[order] -= amount
                     if capture_remaining[linked].amount < 0:
                         raise ReviewedEventError("reversals_exceed_linked_capture")
 
@@ -428,9 +484,37 @@ def _aggregation(scope: ContributionScope, events: Sequence[Event], reviews: Map
         "evidence": {field: {"scope": scope.to_dict(), "reference": reviews[role].review_reference.to_dict()}
                      for field, role in field_roles.items()},
     }
+    historical = {role: _zero(scope) for role in _COHORT_CUTOFF_ROLES}
+    for role in historical:
+        for event in validated[role]:
+            if event.occurred_at < period_close.timestamp():
+                historical[role] += _amount(event.payload.get("amount"), scope.currency)
+    historical_net, historical_profit = realized_contribution(
+        reviews["payments"].expected_amount, refunds=historical["refunds"], chargebacks=historical["chargebacks"],
+        payment_fees=historical["payment_fees"], supplier_costs=historical["supplier_costs"],
+        other_variable_costs=historical["other_variable_costs"], ad_spend=reviews["spend"].expected_amount,
+    )
+    cutoff_text = cohort_cutoff.isoformat() if cohort_cutoff else None
+    if cutoff_text is not None:
+        # A generic historical statement adapter must not silently consume
+        # cohort totals as if all debits occurred in the original period.
+        statement["cohort_cutoff_at"] = cutoff_text
     if campaign_key is not None:
         statement["campaign_scope"] = list(campaign_key)  # product reconciler rejects this separate projection
     diagnostics = {
+        "cohort_coverage_complete_through_cutoff": cutoff_text is not None,
+        "cohort_cutoff_at": cutoff_text,
+        "cohort_measurement_basis": ("reviewed_capture_cohort_through_cutoff" if cutoff_text
+                                     else "reviewed_historical_period_flow"),
+        "historical_period_flow": {
+            "basis": "original_scoped_capture_period_not_full_business_accounting_ledger",
+            "gross_captured_revenue": str(reviews["payments"].expected_amount.amount),
+            "ad_spend": str(reviews["spend"].expected_amount.amount),
+            **{role: str(historical[role].amount) for role in sorted(historical)},
+            "net_receipts": str(historical_net.amount),
+            "contribution_profit": str(historical_profit.amount),
+            "retained_paid_receipt_linked_orders": sum(m.amount > 0 for m in order_remaining_at_close.values()),
+        },
         "reviewed_sources": {role: reviews[role].review_reference.evidence_id for role in sorted(reviews)},
         "verified_source_counts": {role: len(rows) for role, rows in sorted(validated.items())},
         "gross_platform_claims_before_order_cap": str(reviews["claims"].expected_amount.amount),
@@ -445,7 +529,8 @@ def _aggregation(scope: ContributionScope, events: Sequence[Event], reviews: Map
         "retained_paid_orders_with_reviewed_lead_correlation": linked if "leads" in reviews else None,
         "orders_with_ambiguous_lead_correlations": ambiguous_lead_links,
         "attribution_basis": "per_order_capped_platform_claims_not_independent_campaign_receipts_or_causal",
-        "refund_coverage_basis": "reviewed_scoped_capture_cohort_only_no_future_refund_guarantee",
+        "refund_coverage_basis": ("reviewed_through_exclusive_cohort_cutoff_no_future_refund_guarantee" if cutoff_text
+                                  else "reviewed_historical_period_only_no_post_period_coverage"),
         "advisory_only": True,
     }
     return ReviewedEventAggregation(statement, (), diagnostics)
@@ -493,4 +578,6 @@ def reconcile_reviewed_events(
             reconciliation={"reason": "unverified_event_aggregation", "applied": False,
                             "reviewed_event_aggregation": dict(aggregation.diagnostics)},
         ))
-    return reconcile_reviewed_statement(envelope, aggregation.statement, _event_aggregation=aggregation.diagnostics)
+    statement = dict(aggregation.statement)
+    statement.pop("cohort_cutoff_at", None)  # typed event path carries the verified basis separately
+    return reconcile_reviewed_statement(envelope, statement, _event_aggregation=aggregation.diagnostics)

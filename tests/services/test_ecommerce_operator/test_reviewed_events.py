@@ -358,3 +358,198 @@ def test_overlapping_export_document_cannot_sneak_in_second_observation(case):
                                       source_reviews=reviews_for(scope, groups, controls))
     assert result.contribution_profit is None
     assert "payments:unreviewable_row_evidence" in result.evidence_blockers
+
+
+def test_historical_period_positive_profit_without_maturity_cannot_approve_scale(case, monkeypatch):
+    env, scope, groups = case
+    monkeypatch.setattr("services.ecommerce_operator.scale_decision._MIN_EVIDENCE_ORDERS", 1)
+    result = reconcile_reviewed_events(env, scope=scope, events=flatten(groups), source_reviews=reviews_for(scope, groups))
+    assert result.measurement_verified and result.contribution_profit == 80
+    decision = make_kill_scale_decision(env, result, roas=999)
+    assert decision.decision == "blocked"
+    assert "cohort" in decision.decision_reason
+
+
+@pytest.mark.parametrize("kind", ["fixture_export", "simulated_review"])
+def test_labeled_fixture_or_simulated_manifest_cannot_be_promoted_by_flags(case, kind):
+    _, scope, groups = case
+    reviews = reviews_for(scope, groups)
+    payment = reviews["payments"]
+    if kind == "fixture_export":
+        payment = replace(payment, source_reference=replace(payment.source_reference, source_type=kind))
+    else:
+        payment = replace(payment, review_reference=replace(payment.review_reference, source_type=kind, snapshot_hash=""))
+    reviews["payments"] = replace(payment, review_reference=replace(
+        payment.review_reference, snapshot_hash=source_review_hash("payments", payment)
+    ))
+    result = build_reviewed_event_statement(scope, flatten(groups), reviews)
+    assert result.statement is None
+    assert "payments:independent_review_missing" in result.blockers
+
+
+CUTOFF = "2026-02-08T00:00:00+00:00"
+LATE_ROLES = ("refunds", "chargebacks", "payment_fees", "supplier_costs", "other_variable_costs")
+
+
+def with_cohort_cutoff(review, role, *, cutoff=CUTOFF,
+                       observed="2026-02-08T01:00:00+00:00", reviewed="2026-02-08T02:00:00+00:00"):
+    updated = replace(review, cohort_cutoff_at=cutoff,
+                      source_reference=replace(review.source_reference, captured_at=observed),
+                      review_reference=replace(review.review_reference, captured_at=reviewed, snapshot_hash=""))
+    return replace(updated, review_reference=replace(
+        updated.review_reference, snapshot_hash=source_review_hash(role, updated)
+    ))
+
+
+def mature_reviews_for(scope, groups, controls=CONTROLS):
+    reviews = reviews_for(scope, groups, controls)
+    for role in LATE_ROLES:
+        reviews[role] = with_cohort_cutoff(reviews[role], role)
+    return reviews
+
+
+def add_late_facts(scope, groups):
+    after_close = (datetime(2026, 2, 3, tzinfo=timezone.utc).timestamp() - BASE_TIME)
+    merchant = {"provider": "stripe", "merchant_account_ref": "merchant-a", "status": "succeeded"}
+    for role, eid, order, amount in (("refunds", "late-full-refund", "o1", 90),
+                                     ("chargebacks", "late-partial-chargeback", "o2", 5),
+                                     ("payment_fees", "late-fee", "o2", 3)):
+        groups[role].append(make_event(
+            scope, role, eid, amount=amount, offset=after_close, order_id=order,
+            transaction_id=eid, capture_transaction_id="capture-"+order, **merchant,
+        ))
+    for role, eid, order, amount in (("supplier_costs", "late-supplier", "o1", 4),
+                                     ("other_variable_costs", "late-other", "o2", 2)):
+        groups[role].append(make_event(scope, role, eid, amount=amount, offset=after_close,
+                                      order_id=order, cost_id=eid))
+    return {**CONTROLS, "refunds": (3, 130), "chargebacks": (2, 10), "payment_fees": (4, 8),
+            "supplier_costs": (4, 39), "other_variable_costs": (4, 2)}
+
+
+def test_mature_cohort_late_full_and_partial_reversal_preserves_historical_period(case):
+    env, scope, groups = case
+    controls = add_late_facts(scope, groups)
+    reviews = mature_reviews_for(scope, groups, controls)
+    result = reconcile_reviewed_events(env, scope=scope, events=flatten(groups), source_reviews=reviews)
+    assert result.measurement_verified, result.evidence_blockers
+    assert result.actual_orders == 1
+    assert result.net_receipts == 60
+    assert result.contribution_profit == -24
+    assert result.reconciliation["measurement_basis"] == "reviewed_capture_cohort_through_cutoff"
+    assert result.reconciliation["cohort_cutoff_at"] == CUTOFF
+    diagnostics = result.reconciliation["reviewed_event_aggregation"]
+    assert diagnostics["cohort_coverage_complete_through_cutoff"] is True
+    assert diagnostics["historical_period_flow"]["contribution_profit"] == "80"
+    assert diagnostics["historical_period_flow"]["net_receipts"] == "155"
+    assert diagnostics["historical_period_flow"]["retained_paid_receipt_linked_orders"] == 2
+    assert diagnostics["historical_period_flow"]["payment_fees"] == "5"
+    assert result.payment_fees == 8 and result.supplier_costs == 39
+    assert result.other_variable_costs == 2
+
+
+def test_mature_cohort_zero_late_rows_requires_explicit_coverage_and_policy(case, monkeypatch):
+    env, scope, groups = case
+    monkeypatch.setattr("services.ecommerce_operator.scale_decision._MIN_EVIDENCE_ORDERS", 1)
+    reviews = mature_reviews_for(scope, groups)
+    result = reconcile_reviewed_events(env, scope=scope, events=flatten(groups), source_reviews=reviews)
+    assert result.measurement_verified and result.contribution_profit == 80
+    assert result.reconciliation["reviewed_event_aggregation"]["cohort_coverage_complete_through_cutoff"] is True
+    # Positive recommendation requires an explicitly chosen maturity horizon.
+    assert make_kill_scale_decision(env, result, roas=999).decision == "blocked"
+    env.inputs["kill_criteria"] = {"minimum_cohort_maturation_days": 3}
+    assert make_kill_scale_decision(env, result, roas=999).decision == "scale_approved"
+    env.inputs["kill_criteria"] = {"minimum_cohort_maturation_days": 10}
+    assert make_kill_scale_decision(env, result, roas=999).decision == "blocked"
+
+
+def test_cutoff_exact_boundary_is_excluded_but_immediately_prior_included(case):
+    _, scope, groups = case
+    merchant = {"provider": "stripe", "merchant_account_ref": "merchant-a", "status": "succeeded"}
+    cutoff_offset = datetime.fromisoformat(CUTOFF).timestamp() - BASE_TIME
+    groups["refunds"].append(make_event(
+        scope, "refunds", "boundary-refund", amount=5, offset=cutoff_offset,
+        order_id="o1", transaction_id="boundary-refund", capture_transaction_id="capture-o1", **merchant,
+    ))
+    controls = {**CONTROLS, "refunds": (3, 45)}
+    blocked = build_reviewed_event_statement(scope, flatten(groups), mature_reviews_for(scope, groups, controls))
+    assert "refunds:event_scope_mismatch" in blocked.blockers
+    groups["refunds"][-1] = replace(groups["refunds"][-1], occurred_at=datetime.fromisoformat(CUTOFF).timestamp()-1)
+    result = build_reviewed_event_statement(scope, flatten(groups), mature_reviews_for(scope, groups, controls))
+    assert result.statement is not None and result.statement["refunds"] == 45
+
+
+@pytest.mark.parametrize("role", LATE_ROLES)
+def test_missing_cutoff_for_any_reversal_or_cost_role_blocks_maturity(case, role):
+    _, scope, groups = case
+    reviews = mature_reviews_for(scope, groups)
+    reviews[role] = reviews_for(scope, groups)[role]
+    assert "cohort_cutoff_incomplete_or_mismatched" in build_reviewed_event_statement(scope, flatten(groups), reviews).blockers
+
+
+def test_differing_cutoff_or_source_observation_before_cutoff_fails(case):
+    _, scope, groups = case
+    reviews = mature_reviews_for(scope, groups)
+    reviews["refunds"] = with_cohort_cutoff(reviews_for(scope, groups)["refunds"], "refunds",
+                                            cutoff="2026-02-07T00:00:00+00:00")
+    assert "cohort_cutoff_incomplete_or_mismatched" in build_reviewed_event_statement(scope, flatten(groups), reviews).blockers
+    reviews = mature_reviews_for(scope, groups)
+    reviews["refunds"] = with_cohort_cutoff(reviews_for(scope, groups)["refunds"], "refunds",
+                                            observed="2026-02-07T23:59:59Z")
+    assert "refunds:cohort_cutoff_source_or_review_predates_coverage" in build_reviewed_event_statement(scope, flatten(groups), reviews).blockers
+    reviews = mature_reviews_for(scope, groups)
+    reviews["refunds"] = with_cohort_cutoff(reviews_for(scope, groups)["refunds"], "refunds",
+                                            reviewed="2026-02-08T00:01:00Z")
+    assert "refunds:cohort_cutoff_source_or_review_predates_coverage" in build_reviewed_event_statement(scope, flatten(groups), reviews).blockers
+
+
+def test_cutoff_scope_is_bound_in_hash_and_cannot_change_after_review(case):
+    _, scope, groups = case
+    reviews = mature_reviews_for(scope, groups)
+    # Change only the cutoff, keep source and review observations after both,
+    # and deliberately leave the original reviewed manifest fingerprint.
+    reviews["refunds"] = replace(reviews["refunds"], cohort_cutoff_at="2026-02-07T01:00:00Z")
+    assert "refunds:review_manifest_hash_mismatch" in build_reviewed_event_statement(scope, flatten(groups), reviews).blockers
+
+
+def test_missing_late_fee_coverage_and_orphan_reversal_remain_fail_closed(case):
+    _, scope, groups = case
+    groups["payment_fees"].pop()
+    controls = {**CONTROLS, "payment_fees": (2, 4)}
+    result = build_reviewed_event_statement(scope, flatten(groups), mature_reviews_for(scope, groups, controls))
+    assert "per_capture_fee_coverage_missing" in result.blockers
+    groups["payment_fees"] = fixture_rows(scope)["payment_fees"]
+    controls = add_late_facts(scope, groups)
+    last = groups["refunds"][-1]
+    groups["refunds"][-1] = replace(last, payload={**last.payload, "capture_transaction_id": "foreign-capture"})
+    result = build_reviewed_event_statement(scope, flatten(groups), mature_reviews_for(scope, groups, controls))
+    assert "orphan_or_mismatched_capture_link" in result.blockers
+
+
+def test_generic_statement_cannot_relabel_mature_cohort_as_historical(case):
+    env, scope, groups = case
+    from services.ecommerce_operator.contribution_profit import reconcile_reviewed_statement
+    result = build_reviewed_event_statement(scope, flatten(groups), mature_reviews_for(scope, groups))
+    assert result.statement["cohort_cutoff_at"] == CUTOFF
+    assert not reconcile_reviewed_statement(env, result.statement).measurement_verified
+
+
+def test_mature_explicit_zero_reversals_are_distinct_from_missing_role(case):
+    env, scope, groups = case
+    groups["refunds"] = []
+    groups["chargebacks"] = []
+    controls = {**CONTROLS, "refunds": (0, 0), "chargebacks": (0, 0)}
+    reviews = mature_reviews_for(scope, groups, controls)
+    complete = reconcile_reviewed_events(env, scope=scope, events=flatten(groups), source_reviews=reviews)
+    assert complete.measurement_verified and complete.refunds == 0 and complete.chargebacks == 0
+    assert complete.actual_orders == 3 and complete.contribution_profit == 125
+    assert complete.reconciliation["reviewed_event_aggregation"]["cohort_coverage_complete_through_cutoff"] is True
+    reviews.pop("refunds")
+    blocked = reconcile_reviewed_events(env, scope=scope, events=flatten(groups), source_reviews=reviews)
+    assert not blocked.measurement_verified and blocked.refunds is None and blocked.contribution_profit is None
+
+
+def test_cutoff_on_capture_manifest_is_not_allowed(case):
+    _, scope, groups = case
+    reviews = mature_reviews_for(scope, groups)
+    reviews["payments"] = with_cohort_cutoff(reviews_for(scope, groups)["payments"], "payments")
+    assert "payments:unexpected_cohort_cutoff_role" in build_reviewed_event_statement(scope, flatten(groups), reviews).blockers

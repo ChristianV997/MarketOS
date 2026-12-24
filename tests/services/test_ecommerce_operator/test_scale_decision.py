@@ -17,7 +17,8 @@ def _isolated(monkeypatch, tmp_path):
 
 
 def _envelope_with_kill_criteria(**kill_criteria):
-    return create_commerce_experiment("Widget", budget_ceiling=1000.0, kill_criteria=kill_criteria)
+    return create_commerce_experiment("Widget", budget_ceiling=1000.0,
+                                      kill_criteria={"minimum_cohort_maturation_days": 3, **kill_criteria})
 
 
 def _reviewed(env, *, roas=3.0, **metrics):
@@ -27,6 +28,19 @@ def _reviewed(env, *, roas=3.0, **metrics):
         decision_roas=roas, **dict({"actual_spend": 5.0, "contribution_profit": 10.0,
                                   "contribution_margin": 0.1, "actual_orders": 25}, **metrics),
     )
+
+
+def _mature_event_result(env, monkeypatch):
+    """Actual canonical reviewed-event cutoff fixture, no constructed scale flag."""
+    from services.ecommerce_operator.reviewed_events import reconcile_reviewed_events
+    from services.ecommerce_operator.schemas import ContributionScope
+    from tests.services.test_ecommerce_operator.test_reviewed_events import (
+        fixture_rows, flatten, mature_reviews_for,
+    )
+    monkeypatch.setattr("services.ecommerce_operator.scale_decision._MIN_EVIDENCE_ORDERS", 1)
+    scope = ContributionScope(env.workspace_id, "Widget", "USD", "2026-01-01", "2026-02-01", "UTC")
+    groups = fixture_rows(scope)
+    return reconcile_reviewed_events(env, scope=scope, events=flatten(groups), source_reviews=mature_reviews_for(scope, groups))
 
 
 class TestBlockedDecision:
@@ -86,11 +100,9 @@ class TestContinueTestDecision:
 
 
 class TestScaleApprovedDecision:
-    def test_strong_metrics_and_evidence_scale_approved(self):
+    def test_strong_metrics_and_evidence_scale_approved(self, monkeypatch):
         env = _envelope_with_kill_criteria(min_roas=0.5, min_contribution_margin=0.05)
-        contribution = _reviewed(env, actual_spend=5.0, contribution_profit=100.0,
-            contribution_margin=0.4, actual_orders=25,
-        )
+        contribution = _mature_event_result(env, monkeypatch)
         decision = make_kill_scale_decision(env, contribution, roas=3.0)
         assert decision.decision == "scale_approved"
 
@@ -102,9 +114,7 @@ class TestScaleCautiouslyDecision:
             lambda amount: {"allowed": True, "adjusted_amount": amount / 2, "reason": "daily_cap_reached", "triggered_cap": "daily"},
         )
         env = _envelope_with_kill_criteria(min_roas=0.5, min_contribution_margin=0.05)
-        contribution = _reviewed(env, actual_spend=5.0, contribution_profit=100.0,
-            contribution_margin=0.4, actual_orders=25,
-        )
+        contribution = _mature_event_result(env, monkeypatch)
         decision = make_kill_scale_decision(env, contribution, roas=3.0, proposed_scale_amount=100.0)
         assert decision.decision == "scale_cautiously"
 
@@ -125,7 +135,7 @@ class TestDecisionReasonAndOutputsAndNeverRaises:
     def test_never_raises_when_auto_kill_check_fails(self, monkeypatch):
         monkeypatch.setattr("agents.auto_kill.should_kill", lambda event: (_ for _ in ()).throw(RuntimeError("boom")))
         env = _envelope_with_kill_criteria(min_roas=0.5)
-        contribution = _reviewed(env, contribution_profit=10.0, actual_orders=25)
+        contribution = _mature_event_result(env, monkeypatch)
         decision = make_kill_scale_decision(env, contribution, roas=3.0)
         assert decision.decision in (
             "kill", "iterate_offer", "iterate_creative", "continue_test", "scale_cautiously", "scale_approved",
@@ -148,9 +158,10 @@ def test_high_roas_cannot_bypass_test_spend_threshold():
     assert make_kill_scale_decision(env, _reviewed(env, actual_spend=15), roas=3, proposed_scale_amount=10).decision == "blocked"
 
 
-def test_incremental_scale_cannot_exceed_remaining_experiment_budget():
+def test_incremental_scale_cannot_exceed_remaining_experiment_budget(monkeypatch):
     env = _envelope_with_kill_criteria()
-    result = _reviewed(env, actual_spend=950)
+    env.inputs["budget_ceiling"] = 100
+    result = _mature_event_result(env, monkeypatch)
     assert make_kill_scale_decision(env, result, roas=3, proposed_scale_amount=100).decision == "blocked"
 
 
@@ -160,5 +171,7 @@ def test_incremental_scale_cannot_exceed_remaining_experiment_budget():
 def test_invalid_risk_response_blocks(monkeypatch, response):
     monkeypatch.setattr("backend.risk.gate.check_spend", lambda amount: response)
     env = _envelope_with_kill_criteria()
-    result = _reviewed(env)
-    assert make_kill_scale_decision(env, result, roas=3, proposed_scale_amount=100).decision == "blocked"
+    result = _mature_event_result(env, monkeypatch)
+    decision = make_kill_scale_decision(env, result, roas=3, proposed_scale_amount=100)
+    assert decision.decision == "blocked"
+    assert "risk gate denied" in decision.decision_reason
