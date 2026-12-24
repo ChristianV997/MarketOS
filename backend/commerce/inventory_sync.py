@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import math
 import os
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping, Sequence
 
@@ -49,17 +50,32 @@ def _finite_number(value: Any) -> float | None:
 def _get_landed_cost(quote: Any) -> float | None:
     """Require an explicit positive landed total or both known cost components."""
     landed = _quote_value(quote, "landed_cost")
-    unit = _quote_value(quote, "unit_cost", "cost")
-    shipping = _quote_value(quote, "shipping_cost", "shipping")
-    for component in (unit, shipping):
-        if component is not _MISSING and component is not None:
-            number = _finite_number(component)
-            if number is None or number < 0:
-                return None
+    # Both legacy SupplierQuote and SupplierOffer names are accepted. An
+    # explicit second alias must not hide a larger or invalid observation.
+    components: list[float | None] = []
+    for names in (("unit_cost", "cost"), ("shipping_cost", "shipping")):
+        known: list[float] = []
+        for name in names:
+            component = _quote_value(quote, name)
+            if component is not _MISSING and component is not None:
+                number = _finite_number(component)
+                if number is None or number < 0:
+                    return None
+                known.append(number)
+        if known and any(round(value, 2) != round(known[0], 2) for value in known):
+            return None
+        components.append(max(known) if known else None)
+    unit, shipping = components
+    known_components = [value for value in components if value is not None]
     if landed is not _MISSING and landed is not None:
         total = _finite_number(landed)
+        # The total may include additional freight, duties or fees, but
+        # cannot understate the observed nonnegative cost components.
+        # Compare at catalog cent precision; never invent an adjustment.
+        known_sum = sum(known_components)
+        if total is None or not math.isfinite(known_sum) or round(total, 2) < round(known_sum, 2):
+            return None
     else:
-        unit, shipping = _finite_number(unit), _finite_number(shipping)
         if unit is None or shipping is None:
             return None
         total = _finite_number(round(unit + shipping, 2))
@@ -115,10 +131,26 @@ def _is_stale_observation(quote: Any, *, max_age_hours: float = 48.0) -> bool:
     return age > timedelta(hours=max_age_hours) or age < -timedelta(minutes=5)
 
 
-def _verified_live_observation(quote: Any) -> bool:
+def _stock_observation_conflicts(quote: Any) -> bool:
+    """Availability and quantity can disagree; a pause is then conservative only."""
+    flags = (_quote_value(quote, "stock_ok"), _quote_value(quote, "in_stock"))
+    quantity, units = _inventory_signature(quote)
+    positive = any(flag is True for flag in flags) or (quantity == "quantity" and units > 0)
+    negative = any(flag is False for flag in flags) or (quantity == "quantity" and units == 0)
+    return positive and negative
+
+
+def _verified_live_observation(entry: Any, quote: Any) -> bool:
     quality = _quote_value(quote, "quality")
     observed = _observation_time(quote)
     source = _quote_value(quality, "source_ref")
+    # This is an evidence-quality check only, not independent source or
+    # tenant verification. Legacy missing or ambiguous bindings cannot pass.
+    bound = (entry.supplier, entry.supplier_product_id)
+    if not all(isinstance(value, str) and bool(value.strip()) for value in bound):
+        return False
+    if not _has_exact_quote_identity(quote, bound) or _stock_observation_conflicts(quote):
+        return False
     return (
         _quote_value(quality, "provenance") == "live"
         and _quote_value(quality, "attribution") == "attributed"
@@ -159,6 +191,21 @@ def _quote_identity(quote: Any) -> tuple[str, str]:
     )
 
 
+
+def _has_exact_quote_identity(quote: Any, bound: tuple[str, str]) -> bool:
+    if not all(isinstance(value, str) and bool(value.strip()) for value in bound):
+        return False
+    if _quote_identity(quote) != bound:
+        return False
+    for names, expected in ((("supplier", "supplier_id"), bound[0]),
+                            (("product_id", "supplier_product_id"), bound[1])):
+        for name in names:
+            value = _quote_value(quote, name)
+            if value is not _MISSING and value is not None and value != "" and str(value) != expected:
+                return False
+    return True
+
+
 def _inventory_signature(quote: Any) -> tuple[str, Any]:
     """Return a stable quantity state, retaining unknown versus explicit zero."""
     units = _quote_value(quote, "inventory_units")
@@ -183,8 +230,10 @@ def _landed_cost_signature(quote: Any) -> tuple[Any, ...]:
     """Keep missing cost evidence distinct from an explicit numeric zero."""
     return (
         _numeric_field_signature(_quote_value(quote, "landed_cost")),
-        _numeric_field_signature(_quote_value(quote, "unit_cost", "cost")),
-        _numeric_field_signature(_quote_value(quote, "shipping_cost", "shipping")),
+        _numeric_field_signature(_quote_value(quote, "unit_cost")),
+        _numeric_field_signature(_quote_value(quote, "cost")),
+        _numeric_field_signature(_quote_value(quote, "shipping_cost")),
+        _numeric_field_signature(_quote_value(quote, "shipping")),
     )
 
 
@@ -225,6 +274,12 @@ def _stable_observation_key(quote: Any) -> tuple[str, ...]:
     )
 
 
+@dataclass(frozen=True)
+class _ConflictingObservation:
+    """Retain a conservative representative without certifying its evidence."""
+    quote: Any
+
+
 def _select_consistent_observation(quotes: Sequence[Any]) -> Any | None:
     """Select a deterministic quote or fail closed on fresh disagreement.
 
@@ -250,7 +305,7 @@ def _select_consistent_observation(quotes: Sequence[Any]) -> Any | None:
     # classification and its provenance while failing closed on other conflicts.
     conservative = [quote for quote in candidates if _is_out_of_stock(quote)[0]]
     if conservative:
-        return sorted(conservative, key=_stable_observation_key)[0]
+        return _ConflictingObservation(sorted(conservative, key=_stable_observation_key)[0])
     return None
 
 
@@ -364,7 +419,7 @@ def _requote(
     if entry.supplier and entry.supplier_product_id:
         exact_matches = [
             q for q in quotes
-            if _quote_identity(q) == (entry.supplier, entry.supplier_product_id)
+            if _has_exact_quote_identity(q, (entry.supplier, entry.supplier_product_id))
         ]
         if exact_matches:
             return _select_consistent_observation(exact_matches)
@@ -450,6 +505,9 @@ def reconcile_brand(
             _log.debug("inventory_requote_failed product=%s error=%s", entry.product_id, exc)
             quote = None
 
+        conflicting = isinstance(quote, _ConflictingObservation)
+        if conflicting:
+            quote = quote.quote
         if quote is _NO_OBSERVATION:
             actions.append({
                 "action": "skip_unavailable",
@@ -472,7 +530,8 @@ def reconcile_brand(
             continue
 
         state, stock_reason = _stock_state(quote)
-        if _verified_live_observation(quote):
+        conflicting = conflicting or _stock_observation_conflicts(quote)
+        if not conflicting and _verified_live_observation(entry, quote):
             verified_products.add(entry.product_id)
         if state == "stockout":
             action: dict[str, Any] = {
@@ -480,6 +539,8 @@ def reconcile_brand(
                 "product_id": entry.product_id,
                 "reason": stock_reason,
             }
+            if conflicting:
+                action["observation_conflict"] = True
             prov = _extract_provenance(entry, quote)
             if prov:
                 action["provenance"] = prov

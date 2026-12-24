@@ -156,6 +156,7 @@ class TestReconcileBrand:
         monkeypatch.setattr(inv_mod, "_requote", lambda entry: _fake_quote(landed_cost=8.0, verified=True))
 
         _, catalog, brand = commerce
+        catalog.update("jade-roller", supplier_product_id="cj_1")
         result = inv_mod.reconcile_brand(brand)
         assert result["live"] is False
         assert result["live_requested"] is True
@@ -170,6 +171,7 @@ class TestReconcileBrand:
         monkeypatch.setattr(inv_mod, "_requote", lambda entry: _fake_quote(verified=True, stock_ok=False))
 
         _, catalog, brand = commerce
+        catalog.update("jade-roller", supplier_product_id="cj_1")
         result = inv_mod.reconcile_brand(brand)
         assert result["actions"][0]["action"] == "pause_stockout"
         assert result["actions"][0]["applied"] is False
@@ -813,6 +815,7 @@ class TestReconcileBrand:
             "action": "pause_stockout",
             "product_id": "jade-roller",
             "reason": "zero_inventory_units",
+            "observation_conflict": True,
             "provenance": {
                 "supplier": "cjdropshipping",
                 "supplier_product_id": "jade-roller",
@@ -1134,6 +1137,7 @@ def test_explicit_free_shipping_is_valid_but_storefront_never_called(commerce, m
     monkeypatch.setenv("INVENTORY_SYNC_LIVE", "true")
     monkeypatch.setattr(sf_mod, "get_storefront", lambda brand: calls.append(brand))
     _, catalog, brand = commerce
+    catalog.update("jade-roller", supplier_product_id="jade-roller")
     result = inv_mod.reconcile_brand(
         brand, offers=[_verified_offer(unit_cost=8, shipping_cost=0)]
     )
@@ -1144,3 +1148,114 @@ def test_explicit_free_shipping_is_valid_but_storefront_never_called(commerce, m
     assert action["apply_blocked_reason"] == "approval_and_workspace_required"
     assert calls == []
     assert catalog.get("jade-roller").retail_price == 19.99
+
+
+def test_understated_landed_total_is_not_a_reprice_proposal(commerce, monkeypatch):
+    import backend.commerce.inventory_sync as inv_mod
+    import backend.commerce.storefront as sf_mod
+
+    monkeypatch.setenv("INVENTORY_SYNC_LIVE", "true")
+    monkeypatch.setattr(sf_mod, "get_storefront", lambda _: pytest.fail("storefront must not be called"))
+    _, catalog, brand = commerce
+    catalog.update("jade-roller", supplier_product_id="jade-roller")
+    result = inv_mod.reconcile_brand(brand, offers=[_verified_offer(
+        unit_cost=80, shipping_cost=20, landed_cost=8)])
+    assert result["actions"][0]["action"] == "skip_invalid"
+    assert result["actions"][0]["reason"] == "invalid_landed_cost"
+    assert result["actions"][0]["applied"] is False
+    assert catalog.get("jade-roller").landed_cost == 6
+
+
+def test_unbound_supplier_sku_does_not_get_stronger_evidence_label(commerce, monkeypatch):
+    import backend.commerce.inventory_sync as inv_mod
+
+    monkeypatch.setenv("INVENTORY_SYNC_LIVE", "true")
+    _, catalog, brand = commerce
+    assert catalog.get("jade-roller").supplier_product_id == ""
+    result = inv_mod.reconcile_brand(brand, offers=[_verified_offer()])
+    assert result["actions"][0]["action"] == "reprice"
+    assert result["actions"][0]["apply_blocked_reason"] == "unverified_supplier_observation"
+    assert result["actions"][0]["applied"] is False
+
+
+def test_conflicting_fresh_observations_pause_only_as_unverified_shadow(commerce, monkeypatch):
+    import backend.commerce.inventory_sync as inv_mod
+    import backend.commerce.storefront as sf_mod
+
+    monkeypatch.setenv("INVENTORY_SYNC_LIVE", "true")
+    monkeypatch.setattr(sf_mod, "get_storefront", lambda _: pytest.fail("storefront must not be called"))
+    _, catalog, brand = commerce
+    catalog.update("jade-roller", supplier_product_id="jade-roller")
+    offers = [_verified_offer(inventory_units=0), _verified_offer(inventory_units=10)]
+    for sequence in (offers, list(reversed(offers))):
+        result = inv_mod.reconcile_brand(brand, offers=sequence)
+        action = result["actions"][0]
+        assert action["action"] == "pause_stockout"
+        assert action["observation_conflict"] is True
+        assert action["apply_blocked_reason"] == "unverified_supplier_observation"
+        assert action["applied"] is False
+    assert catalog.get("jade-roller").status == STATUS_LIVE
+
+
+@pytest.mark.parametrize("stock", [{"inventory_units": 10, "stock_ok": False},
+                                   {"inventory_units": 0, "in_stock": True},
+                                   {"stock_ok": True, "in_stock": False}])
+def test_contradictory_single_stock_observation_is_unverified_shadow(commerce, monkeypatch, stock):
+    import backend.commerce.inventory_sync as inv_mod
+    monkeypatch.setenv("INVENTORY_SYNC_LIVE", "true")
+    _, catalog, brand = commerce
+    catalog.update("jade-roller", supplier_product_id="jade-roller")
+    result = inv_mod.reconcile_brand(brand, offers=[_verified_offer(**stock)])
+    assert result["actions"][0]["action"] == "pause_stockout"
+    assert result["actions"][0]["observation_conflict"] is True
+    assert result["actions"][0]["apply_blocked_reason"] == "unverified_supplier_observation"
+    assert result["actions"][0]["applied"] is False
+
+
+
+def test_explicit_landed_total_may_include_extra_fees(commerce, monkeypatch):
+    import backend.commerce.inventory_sync as inv_mod
+    monkeypatch.setenv("INVENTORY_SYNC_LIVE", "true")
+    _, catalog, brand = commerce
+    catalog.update("jade-roller", supplier_product_id="jade-roller")
+    result = inv_mod.reconcile_brand(brand, offers=[_verified_offer(
+        unit_cost=5, shipping_cost=3, landed_cost=10)])
+    assert result["actions"][0]["action"] == "reprice"
+    assert result["actions"][0]["new_landed_cost"] == 10
+    assert result["actions"][0]["apply_blocked_reason"] == "approval_and_workspace_required"
+    assert result["actions"][0]["applied"] is False
+
+
+def test_landed_total_cannot_understate_one_known_component(commerce, monkeypatch):
+    import backend.commerce.inventory_sync as inv_mod
+    _, catalog, brand = commerce
+    catalog.update("jade-roller", supplier_product_id="jade-roller")
+    response = inv_mod.reconcile_brand(brand, offers=[_verified_offer(
+        unit_cost=80, shipping_cost=None, landed_cost=8)])
+    assert response["actions"][0]["action"] == "skip_invalid"
+
+
+def test_conflicting_identity_alias_cannot_be_used_as_bound_supplier_sku(commerce, monkeypatch):
+    import backend.commerce.inventory_sync as inv_mod
+    monkeypatch.setenv("INVENTORY_SYNC_LIVE", "true")
+    _, catalog, brand = commerce
+    catalog.update("jade-roller", supplier_product_id="jade-roller")
+    response = inv_mod.reconcile_brand(brand, offers=[_verified_offer(
+        supplier_product_id="other-sku")])
+    assert response["actions"][0]["action"] == "skip_unavailable"
+    assert response["actions"][0]["reason"] == "no_supplier_quote"
+    assert response["actions"][0]["applied"] is False
+
+
+@pytest.mark.parametrize("quote_fields", [
+    {"unit_cost": 5, "cost": 80, "shipping_cost": 3, "landed_cost": 8},
+    {"unit_cost": None, "cost": 80, "shipping_cost": 3, "landed_cost": 8},
+    {"unit_cost": 5, "shipping_cost": 3, "shipping": 80, "landed_cost": 8},
+])
+def test_conflicting_or_hidden_cost_alias_cannot_understate_quote(commerce, quote_fields):
+    import backend.commerce.inventory_sync as inv_mod
+    _, catalog, brand = commerce
+    catalog.update("jade-roller", supplier_product_id="jade-roller")
+    result = inv_mod.reconcile_brand(brand, offers=[_verified_offer(**quote_fields)])
+    assert result["actions"][0]["action"] == "skip_invalid"
+    assert result["actions"][0]["reason"] == "invalid_landed_cost"
