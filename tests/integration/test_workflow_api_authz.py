@@ -258,3 +258,81 @@ def test_denied_workflow_reads_are_throttled_before_identity(calls, monkeypatch)
     assert throttled.status_code == 429
     assert verified == ["tok-viewer", "tok-viewer"]
     assert calls["registry"].reads == []
+
+
+def test_production_workflow_mount_has_one_operation_per_path_and_method(monkeypatch, calls):
+    """Import the actual app without lifespan/network; each workflow has one gate."""
+    from collections import Counter
+    import warnings
+
+    from backend.api import app
+
+    def operations(routes):
+        return Counter(
+            (route.path, method)
+            for route in routes
+            if getattr(route, "path", "").startswith("/api/workflows")
+            for method in getattr(route, "methods", ())
+        )
+
+    expected = operations(workflows.router.routes)
+    # Older FastAPI materializes routes; newer releases retain an included
+    # router. This is test-only introspection, not a production mount guard.
+    actual = operations(app.routes)
+    for mounted in app.routes:
+        nested = getattr(mounted, "original_router", None)
+        if nested is None:
+            nested = getattr(mounted, "router", None)
+        if nested is not None:
+            actual.update(operations(nested.routes))
+    assert expected and all(count == 1 for count in expected.values())
+    assert actual == expected
+
+    monkeypatch.setattr(app, "openapi_schema", None)
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        schema = app.openapi()
+    workflow_warnings = [
+        warning for warning in seen
+        if "Duplicate Operation ID" in str(warning.message) and "workflow" in str(warning.message)
+    ]
+    assert not workflow_warnings
+    assert all(method.lower() in schema["paths"][path] for path, method in expected)
+
+    monkeypatch.setitem(app.dependency_overrides, get_token_verifier, lambda: FakeVerifier())
+    monkeypatch.setitem(app.dependency_overrides, get_workspace_repository, lambda: FakeRepo())
+    client = TestClient(app)
+    assert client.post("/api/workflows/run", json={}).status_code == 401
+    assert client.post("/api/workflows/run", json={}, headers=VIEWER).status_code == 403
+    assert client.post("/api/workflows/run", json={"workspace_id": OTHER}, headers=OPERATOR).status_code == 403
+    assert calls["run"] == []
+    response = client.post("/api/workflows/run", json={"workflow_type": "synthetic_cycle"}, headers=OPERATOR)
+    assert response.status_code == 200
+    assert len(calls["run"]) == 1 and calls["run"][0][0] == BOUND
+
+
+def test_workflow_mount_survives_optional_governance_import_failure():
+    """A fresh isolated app import still registers recovery routes once."""
+    import subprocess
+    import sys
+
+    script = """
+import builtins
+import warnings
+original_import = builtins.__import__
+def fail_optional(name, *args, **kwargs):
+    if name == 'api.routes.governance':
+        raise ImportError('synthetic optional route unavailable')
+    return original_import(name, *args, **kwargs)
+builtins.__import__ = fail_optional
+from backend.api import app
+from fastapi.testclient import TestClient
+with warnings.catch_warnings(record=True) as seen:
+    warnings.simplefilter('always')
+    paths = app.openapi()['paths']
+assert '/api/workflows/run' in paths and '/api/workflows/{workflow_id}/resume' in paths
+assert not any('Duplicate Operation ID' in str(w.message) and 'workflow' in str(w.message) for w in seen)
+assert TestClient(app).post('/api/workflows/run', json={}).status_code == 503
+"""
+    result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=45)
+    assert result.returncode == 0, result.stderr[-2000:]

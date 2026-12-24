@@ -149,11 +149,6 @@ try:
     except ImportError:
         pass
     try:
-        from api.routes.workflows import router as _workflows_router
-        app.include_router(_workflows_router)
-    except ImportError:
-        pass
-    try:
         from api.routes.canonical_events import router as _canonical_events_router
         app.include_router(_canonical_events_router)
     except ImportError:
@@ -198,14 +193,14 @@ except Exception:
     # unavailable in a minimal deployment image.
     logging.getLogger(__name__).exception("governance routes unavailable")
 
-# Keep the synchronous workflow API independently mountable.  A legacy
-# optional route must not prevent inspection/recovery endpoints from loading.
-if not any(getattr(route, "path", "") == "/api/workflows/run" for route in app.routes):
-    try:
-        from api.routes.workflows import router as _workflow_router_fallback
-        app.include_router(_workflow_router_fallback)
-    except Exception:
-        logging.getLogger(__name__).exception("workflow routes unavailable")
+# Mount the synchronous workflow API once, independently of optional
+# governance imports. A legacy optional dependency must not prevent recovery
+# endpoints from loading; no route-list inspection is needed.
+try:
+    from api.routes.workflows import router as _workflows_router
+    app.include_router(_workflows_router)
+except Exception:
+    logging.getLogger(__name__).exception("workflow routes unavailable")
 
 try:
     from api.routes.optimization import router as _optimization_router
