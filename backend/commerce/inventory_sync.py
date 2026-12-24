@@ -7,15 +7,17 @@ module closes that gap: for each brand's live catalog entries, re-quote
 the bound supplier, recompute retail price on meaningful cost drift, and
 pause listings whose supplier can no longer fulfill them.
 
-Always journals shadow_inventory_sync (legacy price/status vs proposed);
-only mutates the storefront when INVENTORY_SYNC_LIVE=true — the same
-shadow-then-flip pattern as capital_policy.allocate_with_shadow.
+Always journals shadow_inventory_sync (legacy price/status vs proposed).
+INVENTORY_SYNC_LIVE is only a request: this path has no verified client
+workspace, approval or storefront mutation authority, so it never applies
+changes. A later authorized execution path must consume verified proposals.
 """
 from __future__ import annotations
 
 import logging
 import math
 import os
+from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping, Sequence
 
 _log = logging.getLogger(__name__)
@@ -35,6 +37,8 @@ _NO_OBSERVATION = object()
 
 
 def _finite_number(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
     try:
         number = float(value)
     except Exception:
@@ -43,94 +47,86 @@ def _finite_number(value: Any) -> float | None:
 
 
 def _get_landed_cost(quote: Any) -> float | None:
-    """Extract landed cost from SupplierQuote, SupplierOffer, or mapping."""
-    landed_cost = _quote_value(quote, "landed_cost")
-    if landed_cost is not _MISSING and landed_cost is not None:
-        return _finite_number(landed_cost)
+    """Require an explicit positive landed total or both known cost components."""
+    landed = _quote_value(quote, "landed_cost")
+    unit = _quote_value(quote, "unit_cost", "cost")
+    shipping = _quote_value(quote, "shipping_cost", "shipping")
+    for component in (unit, shipping):
+        if component is not _MISSING and component is not None:
+            number = _finite_number(component)
+            if number is None or number < 0:
+                return None
+    if landed is not _MISSING and landed is not None:
+        total = _finite_number(landed)
+    else:
+        unit, shipping = _finite_number(unit), _finite_number(shipping)
+        if unit is None or shipping is None:
+            return None
+        total = _finite_number(round(unit + shipping, 2))
+    return total if total is not None and total > 0 else None
 
-    unit_cost = _quote_value(quote, "unit_cost", "cost")
-    shipping_cost = _quote_value(quote, "shipping_cost", "shipping")
-    if unit_cost is _MISSING and shipping_cost is _MISSING:
-        return 0.0
-    unit = 0.0 if unit_cost is _MISSING or unit_cost is None else _finite_number(unit_cost)
-    shipping = 0.0 if shipping_cost is _MISSING or shipping_cost is None else _finite_number(shipping_cost)
-    if unit is None or shipping is None:
-        return None
-    return _finite_number(round(unit + shipping, 2))
+
+def _stock_state(quote: Any) -> tuple[str, str]:
+    """Distinguish observed availability, observed stockout, missing and invalid."""
+    if quote is None:
+        return "unknown", "no_supplier_quote"
+    flags = (_quote_value(quote, "stock_ok"), _quote_value(quote, "in_stock"))
+    if any(flag is not _MISSING and flag is not None and not isinstance(flag, bool)
+           for flag in flags):
+        return "invalid", "invalid_stock_flag"
+    quantity, units = _inventory_signature(quote)
+    if quantity == "invalid":
+        return "invalid", "invalid_inventory_units"
+    if any(flag is False for flag in flags):
+        return "stockout", "supplier_out_of_stock"
+    if quantity == "quantity" and units == 0:
+        return "stockout", "zero_inventory_units"
+    if any(flag is True for flag in flags) or quantity == "quantity":
+        return "available", ""
+    return "unknown", "unknown_inventory_availability"
 
 
 def _is_out_of_stock(quote: Any) -> tuple[bool, str]:
-    """Check whether *quote* indicates a stockout.
+    state, reason = _stock_state(quote)
+    return state == "stockout", reason
 
-    Returns (is_out_of_stock, reason).
-    Preserves unknown-versus-zero: inventory_units=None is unknown (in stock),
-    inventory_units <= 0 is an explicit zero / stockout.
-    """
-    if quote is None:
-        return True, "no_supplier_quote"
 
-    # Explicit stock_ok flag
-    stock_ok = _quote_value(quote, "stock_ok")
-    if stock_ok is False:
-        return True, "supplier_out_of_stock"
-
-    # Explicit in_stock flag
-    in_stock = _quote_value(quote, "in_stock")
-    if in_stock is False:
-        return True, "supplier_out_of_stock"
-
-    # Preserving unknown-versus-zero: None is unknown (in stock), <= 0 is zero (out of stock)
-    units = _quote_value(quote, "inventory_units")
-    if units is _MISSING:
-        units = None
-    if units is not None:
+def _observation_time(quote: Any) -> datetime | None:
+    observed = _quote_value(_quote_value(quote, "quality"), "observed_at")
+    if isinstance(observed, str):
         try:
-            int_units = int(units)
-            if int_units <= 0:
-                return True, "zero_inventory_units"
-        except (OverflowError, ValueError, TypeError):
-            pass
-
-    return False, ""
+            observed = datetime.fromisoformat(observed)
+        except ValueError:
+            return None
+    return observed if isinstance(observed, datetime) else None
 
 
 def _is_stale_observation(quote: Any, *, max_age_hours: float = 48.0) -> bool:
-    """Check if *quote* carries data quality metadata indicating stale data."""
-    quality = _quote_value(quote, "quality")
-    if quality is _MISSING or quality is None:
-        return False
+    """Do not manufacture observation times; malformed/future times are unsafe."""
+    raw = _quote_value(_quote_value(quote, "quality"), "observed_at")
+    if raw is _MISSING or raw is None:
+        return False  # absence is advisory only
+    observed = _observation_time(quote)
+    if observed is None:
+        return True
+    if observed.tzinfo is None:
+        observed = observed.replace(tzinfo=timezone.utc)
+    age = datetime.now(timezone.utc) - observed
+    return age > timedelta(hours=max_age_hours) or age < -timedelta(minutes=5)
 
-    from evaluation.quality import quality_reasons
-    from datetime import datetime, timezone
-    if isinstance(quality, Mapping):
-        from backend.commerce.contracts import _quality_from_dict
-        quality_data = dict(quality)
-        observed_at = quality_data.get("observed_at")
-        if isinstance(observed_at, str):
-            try:
-                parsed_at = datetime.fromisoformat(observed_at)
-            except ValueError:
-                parsed_at = None
-        else:
-            parsed_at = observed_at if isinstance(observed_at, datetime) else None
-        if observed_at is not None and parsed_at is None:
-            return True
-        if parsed_at is not None and parsed_at.tzinfo is None:
-            quality_data["observed_at"] = parsed_at.replace(tzinfo=timezone.utc).isoformat()
-        quality = _quality_from_dict(quality_data)
-    else:
-        from dataclasses import replace
-        from evaluation.contracts import DataQuality
-        if isinstance(quality, DataQuality):
-            if not isinstance(quality.observed_at, datetime):
-                return True
-            if quality.observed_at.tzinfo is None:
-                quality = replace(
-                    quality,
-                    observed_at=quality.observed_at.replace(tzinfo=timezone.utc),
-                )
-    reasons = quality_reasons(quality, max_age_hours=max_age_hours)
-    return "stale_data" in reasons
+
+def _verified_live_observation(quote: Any) -> bool:
+    quality = _quote_value(quote, "quality")
+    observed = _observation_time(quote)
+    source = _quote_value(quality, "source_ref")
+    return (
+        _quote_value(quality, "provenance") == "live"
+        and _quote_value(quality, "attribution") == "attributed"
+        and _quote_value(quality, "completeness") == "complete"
+        and isinstance(source, str) and bool(source.strip())
+        and observed is not None and observed.tzinfo is not None
+        and not _is_stale_observation(quote)
+    )
 
 
 _MISSING = object()
@@ -168,49 +164,34 @@ def _inventory_signature(quote: Any) -> tuple[str, Any]:
     units = _quote_value(quote, "inventory_units")
     if units is _MISSING or units is None:
         return ("unknown", None)
-    try:
-        return ("quantity", int(units))
-    except (OverflowError, TypeError, ValueError):
+    number = _finite_number(units)
+    if number is None or number < 0 or not number.is_integer():
         return ("invalid", str(units))
-
-
-def _has_invalid_inventory(quote: Any) -> bool:
-    return _inventory_signature(quote)[0] == "invalid"
+    return ("quantity", int(number))
 
 
 def _numeric_field_signature(value: Any) -> tuple[str, Any]:
     if value is _MISSING or value is None:
         return ("missing", None)
     number = _finite_number(value)
-    if number is not None:
+    if number is not None and number >= 0:
         return ("number", round(number, 8))
     return ("invalid", str(value))
 
 
 def _landed_cost_signature(quote: Any) -> tuple[Any, ...]:
     """Keep missing cost evidence distinct from an explicit numeric zero."""
-    landed = _quote_value(quote, "landed_cost")
-    if landed is not _MISSING and landed is not None:
-        return ("landed", _numeric_field_signature(landed))
-
-    unit_cost = _quote_value(quote, "unit_cost", "cost")
-    shipping = _quote_value(quote, "shipping_cost", "shipping")
-    if unit_cost is _MISSING and shipping is _MISSING:
-        return ("missing", None)
     return (
-        "components",
-        _numeric_field_signature(unit_cost),
-        _numeric_field_signature(shipping),
+        _numeric_field_signature(_quote_value(quote, "landed_cost")),
+        _numeric_field_signature(_quote_value(quote, "unit_cost", "cost")),
+        _numeric_field_signature(_quote_value(quote, "shipping_cost", "shipping")),
     )
 
 
-def _has_invalid_landed_cost(quote: Any) -> bool:
-    signature = _landed_cost_signature(quote)
-    if signature[0] == "landed":
-        return signature[1][0] == "invalid"
-    return signature[0] == "components" and any(
-        component[0] == "invalid" for component in signature[1:]
-    )
+def _currency_matches_catalog(quote: Any) -> bool:
+    # The legacy CatalogEntry and margin calculator are USD-only; no FX inference.
+    currency = _quote_value(quote, "currency")
+    return isinstance(currency, str) and currency.strip().upper() == "USD"
 
 
 def _reconciliation_signature(quote: Any) -> tuple[Any, ...]:
@@ -221,10 +202,10 @@ def _reconciliation_signature(quote: Any) -> tuple[Any, ...]:
     return (
         _quote_identity(quote),
         _inventory_signature(quote),
-        ("missing" if stock_ok is _MISSING else stock_ok),
-        ("missing" if in_stock is _MISSING else in_stock),
+        ("missing" if stock_ok is _MISSING else repr(stock_ok)),
+        ("missing" if in_stock is _MISSING else repr(in_stock)),
         _landed_cost_signature(quote),
-        ("missing" if currency is _MISSING else currency),
+        ("missing" if currency is _MISSING else repr(currency)),
     )
 
 
@@ -387,6 +368,7 @@ def _requote(
         ]
         if exact_matches:
             return _select_consistent_observation(exact_matches)
+        return None  # never substitute a differently identified SKU
 
     # Match on supplier name
     if entry.supplier:
@@ -406,12 +388,13 @@ def _reprice_action(entry: Any, quote: Any) -> dict[str, Any] | None:
     threshold, else None (no action needed)."""
     from backend.validation.margin_calculator import suggest_retail_price
 
-    if entry.landed_cost <= 0:
+    current_cost = _finite_number(entry.landed_cost)
+    if current_cost is None or current_cost <= 0:
         return None
     quote_landed_cost = _get_landed_cost(quote)
-    if quote_landed_cost is None or quote_landed_cost <= 0:
+    if quote_landed_cost is None:
         return None
-    drift_pct = abs(quote_landed_cost - entry.landed_cost) / entry.landed_cost * 100
+    drift_pct = abs(quote_landed_cost - current_cost) / current_cost * 100
     if drift_pct < _REPRICE_THRESHOLD_PCT:
         return None
 
@@ -421,7 +404,7 @@ def _reprice_action(entry: Any, quote: Any) -> dict[str, Any] | None:
         "product_id": entry.product_id,
         "old_price": entry.retail_price,
         "new_price": round(new_price, 2),
-        "old_landed_cost": entry.landed_cost,
+        "old_landed_cost": current_cost,
         "new_landed_cost": quote_landed_cost,
         "drift_pct": round(drift_pct, 2),
     }
@@ -441,17 +424,17 @@ def reconcile_brand(
     Preserves unknown-versus-zero stock quantities, tracks supplier provenance,
     and handles duplicate/stale observations idempotently.
 
-    Returns {status, checked, actions: [...], live}. All actions are always
-    journaled as shadow_inventory_sync regardless of the live flag; only
-    applied to the storefront when INVENTORY_SYNC_LIVE=true.
+    All actions are advisory and journaled as shadow_inventory_sync.
+    Unknown evidence yields a skip, not a stockout or reprice. The legacy
+    live flag remains a request only: evidence never grants authority.
     """
-    from backend.commerce.catalog import STATUS_LIVE, STATUS_PAUSED, product_catalog
-    from backend.commerce.storefront import get_storefront
+    from backend.commerce.catalog import STATUS_LIVE, product_catalog
 
-    live = _live()
+    live_requested = _live()
     entries = product_catalog.for_brand(brand.brand_id, status=STATUS_LIVE)
     actions: list[dict] = []
     seen_products: set[str] = set()
+    verified_products: set[str] = set()
 
     for entry in entries:
         if entry.product_id in seen_products:
@@ -488,12 +471,14 @@ def reconcile_brand(
             })
             continue
 
-        is_stockout, stockout_reason = _is_out_of_stock(quote)
-        if is_stockout:
+        state, stock_reason = _stock_state(quote)
+        if _verified_live_observation(quote):
+            verified_products.add(entry.product_id)
+        if state == "stockout":
             action: dict[str, Any] = {
                 "action": "pause_stockout",
                 "product_id": entry.product_id,
-                "reason": stockout_reason,
+                "reason": stock_reason,
             }
             prov = _extract_provenance(entry, quote)
             if prov:
@@ -501,55 +486,49 @@ def reconcile_brand(
             actions.append(action)
             continue
 
-        if _has_invalid_inventory(quote):
-            actions.append({
-                "action": "skip_invalid",
-                "product_id": entry.product_id,
-                "reason": "invalid_inventory_units",
-                "provenance": _extract_provenance(entry, quote),
-            })
-            continue
-
-        if _has_invalid_landed_cost(quote):
-            actions.append({
-                "action": "skip_invalid",
-                "product_id": entry.product_id,
-                "reason": "invalid_landed_cost",
-                "provenance": _extract_provenance(entry, quote),
-            })
+        reason = ""
+        action_type = "skip_invalid"
+        if state == "invalid":
+            reason = stock_reason
+        elif quote is None:
+            action_type, reason = "skip_unavailable", stock_reason
+        elif _get_landed_cost(quote) is None:
+            reason = "invalid_landed_cost"
+        elif state == "unknown":
+            action_type, reason = "skip_unavailable", stock_reason
+        elif not _currency_matches_catalog(quote):
+            action_type, reason = "skip_unavailable", "unverified_or_mismatched_currency"
+        elif (_finite_number(entry.landed_cost) or 0) <= 0:
+            action_type, reason = "skip_unavailable", "unknown_catalog_landed_cost"
+        if reason:
+            action = {"action": action_type, "product_id": entry.product_id, "reason": reason}
+            prov = _extract_provenance(entry, quote)
+            if prov:
+                action["provenance"] = prov
+            actions.append(action)
             continue
 
         reprice = _reprice_action(entry, quote)
         if reprice:
             actions.append(reprice)
 
-    if live:
-        storefront = get_storefront(brand)
+    # The legacy env flag was not a client-scoped approval. Do not call any
+    # storefront adapter (including the public landing catalog) until an
+    # authorized execution boundary exists.
+    if live_requested:
         for action in actions:
-            if action.get("action") in {"skip_stale", "skip_invalid", "skip_unavailable"}:
-                action["applied"] = False
-                continue
-            # Each action applies independently so one storefront failure
-            # doesn't abort the rest of the batch and lose track of which
-            # actions actually landed — action["applied"] is the audit trail.
-            try:
-                if action["action"] == "pause_stockout":
-                    storefront.update_product(brand, action["product_id"],
-                                              status=STATUS_PAUSED, stock_ok=False)
-                elif action["action"] == "reprice":
-                    storefront.update_product(brand, action["product_id"],
-                                              price=action["new_price"])
-                action["applied"] = True
-            except Exception as exc:
-                action["applied"] = False
-                action["apply_error"] = str(exc)
-                _log.warning("inventory_sync_apply_failed brand=%s product=%s action=%s error=%s",
-                            brand.brand_id, action["product_id"], action["action"], exc,
-                            exc_info=True)
-
-    _journal(brand.brand_id, actions, live)
-
-    return {"status": "ok", "checked": len(entries), "actions": actions, "live": live}
+            action["applied"] = False
+            if action["action"] in {"pause_stockout", "reprice"}:
+                action["apply_blocked_reason"] = (
+                    "approval_and_workspace_required"
+                    if action["product_id"] in verified_products
+                    else "unverified_supplier_observation"
+                )
+    _journal(brand.brand_id, actions, False)
+    return {
+        "status": "ok", "checked": len(entries), "actions": actions,
+        "live": False, "live_requested": live_requested,
+    }
 
 
 def _journal(brand_id: str, actions: list[dict], live: bool) -> None:
@@ -594,5 +573,6 @@ def reconcile_all_brands(
     return {"status": "ok" if total_checked else "skipped",
             "brands_checked": len([b for b in brand_registry.all() if b.active]),
             "products_checked": total_checked,
-            "actions_taken": total_actions,
+            "actions_taken": total_actions,  # compatibility: proposed/skipped actions
+            "applied_actions": 0,
             "per_brand": per_brand}
