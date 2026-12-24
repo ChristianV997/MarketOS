@@ -142,6 +142,7 @@ class CampaignBudgetPolicy:
     maturation_days: int = 2
     max_period_age_days: int = 30
     max_budget_age_hours: int = 24
+    max_cohort_age_hours: int = 24
 
 
 @dataclass(frozen=True)
@@ -230,6 +231,7 @@ def _policy_valid(policy: CampaignBudgetPolicy, scope: CampaignContributionScope
         and type(policy.max_period_age_days) is int
         and policy.maturation_days <= policy.max_period_age_days <= 90
         and type(policy.max_budget_age_hours) is int and 1 <= policy.max_budget_age_hours <= 168
+        and type(policy.max_cohort_age_hours) is int and 1 <= policy.max_cohort_age_hours <= 168
     )
 
 
@@ -255,6 +257,9 @@ def review_campaign_budget(request: CampaignBudgetReviewRequest) -> dict[str, An
         "campaign_id": scope.campaign_id, "platform": scope.platform, "product": scope.product_name,
         "measurement_scope": asdict(scope), "decision_mode": "reviewed_campaign_advisory",
         "economics_scope_basis": "unavailable", "campaign_product_coverage": "unverified",
+        "cohort_coverage_complete_through_cutoff": False, "cohort_cutoff_at": None,
+        "cohort_measurement_basis": "unavailable", "cohort_cutoff_freshness": "unavailable",
+        "max_cohort_age_hours": None,
         "execution_authorized": False, "advisory_only": True,
         "action": "maintain", "reason": "review_required", "economics_evidence": "unavailable",
         "blockers": [], "current_budget": None, "new_budget": None, "profit": None,
@@ -275,6 +280,7 @@ def review_campaign_budget(request: CampaignBudgetReviewRequest) -> dict[str, An
     as_of = request.as_of.astimezone(timezone.utc)
     output["review_as_of"] = as_of.isoformat()
     policy = request.policy
+    output["max_cohort_age_hours"] = policy.max_cohort_age_hours
     if not (scope.period_close + timedelta(days=policy.maturation_days) <= as_of
             <= scope.period_close + timedelta(days=policy.max_period_age_days)):
         return hold("campaign_period_unsettled_or_stale")
@@ -359,6 +365,32 @@ def review_campaign_budget(request: CampaignBudgetReviewRequest) -> dict[str, An
             roas=_output_amount(roas), contribution_margin=_output_amount(margin),
             retained_paid_orders=orders,
         )
+        # Calendar age alone cannot prove that refunds, chargebacks and late
+        # fees/costs linked to the original capture cohort were reviewed.
+        # Only A's canonical reviewed-event completeness certificate may
+        # extend period-only historical totals to a reviewed cohort cutoff.
+        certified = aggregation.diagnostics.get("cohort_coverage_complete_through_cutoff") is True
+        basis = aggregation.diagnostics.get("cohort_measurement_basis")
+        if not certified or basis != "reviewed_capture_cohort_through_cutoff":
+            if not certified and basis in (None, "reviewed_historical_period_flow"):
+                output["cohort_measurement_basis"] = "reviewed_historical_period_flow"
+            return hold("campaign_cohort_completeness_unverified")
+        cutoff_text = aggregation.diagnostics.get("cohort_cutoff_at")
+        if not isinstance(cutoff_text, str) or aggregation.statement.get("cohort_cutoff_at") != cutoff_text:
+            return hold("campaign_cohort_completeness_unverified")
+        cutoff = datetime.fromisoformat(cutoff_text.replace("Z", "+00:00"))
+        if not _aware(cutoff):
+            return hold("campaign_cohort_completeness_unverified")
+        cutoff = cutoff.astimezone(timezone.utc)
+        if cutoff_text != cutoff.isoformat():
+            return hold("campaign_cohort_completeness_unverified")
+        output.update(cohort_coverage_complete_through_cutoff=True, cohort_cutoff_at=cutoff_text,
+                      cohort_measurement_basis=basis)
+        if not (scope.period_close + timedelta(days=policy.maturation_days) <= cutoff <= as_of
+                < cutoff + timedelta(hours=policy.max_cohort_age_hours)):
+            output["cohort_cutoff_freshness"] = "policy_rejected"
+            return hold("campaign_cohort_cutoff_outside_policy")
+        output["cohort_cutoff_freshness"] = "reviewed_within_policy"
         if orders < policy.minimum_retained_orders or spend < policy.minimum_observed_spend.amount:
             return hold("insufficient_retained_order_or_spend_sample")
         if not _has_complete_product_coverage(budget, reviews, as_of):
@@ -390,6 +422,8 @@ def review_campaign_budget(request: CampaignBudgetReviewRequest) -> dict[str, An
         output.update(
             economics_evidence="unavailable", economics_scope_basis="unavailable",
             campaign_product_coverage="unverified", profit=None, spend=None, revenue=None, roas=None,
+            cohort_coverage_complete_through_cutoff=False, cohort_cutoff_at=None,
+            cohort_measurement_basis="unavailable", cohort_cutoff_freshness="unavailable",
             contribution_margin=None, retained_paid_orders=None,
         )
         return hold("invalid_or_incompatible_reviewed_campaign_economics")

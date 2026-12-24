@@ -49,7 +49,20 @@ Once the canonical reviewed-event and realized-contribution dependencies
 platform claims. It evaluates actual receipts after reversals and variable
 costs, retains a count of receipt-linked orders with positive net captures,
 requires a matured observation period and explicit minimum order/spend
-samples, and produces at most a bounded increase/reduction or hold. A
+samples. Elapsed calendar time is not proof of capture-cohort completeness.
+Actionable recommendations require the canonical reviewed-event cutoff proof
+from all five post-capture roles (refunds, chargebacks, payment fees, supplier
+costs and other variable costs). The common exclusive cutoff covers linked
+observations for the original capture cohort—including after the period end—
+and must be independently reviewed after the cutoff. The cutoff must be at
+least the operator's `maturation_days` past period close, not after review
+time, and strictly newer than `max_cohort_age_hours` (default 24). Legacy
+period-only evidence remains diagnostic; incomplete, too-early, stale, or
+future cutoffs cannot request an adjustment. An observed cutoff does not
+prove no future reversals. Result fields distinguish historical flow from
+reviewed capture-cohort completeness and expose the cutoff/freshness so
+private receipts cannot outlive the data. The adapter produces at most a bounded
+increase/reduction or hold. A
 positive proposal is a candidate for a controlled test, not proof of causal
 lift or authorization. Review-only proposals are not written into the shared
 unscoped scaling log, and direct/batch actuation remains blocked.

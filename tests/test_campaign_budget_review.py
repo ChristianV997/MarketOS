@@ -18,6 +18,8 @@ from backend.optimization.campaign_budget_review import (
 
 
 AS_OF = datetime(2026, 10, 15, 12, tzinfo=timezone.utc)
+COHORT_CUTOFF = "2026-10-15T06:00:00+00:00"
+LINKED_COHORT_ROLES = {"refunds", "chargebacks", "payment_fees", "supplier_costs", "other_variable_costs"}
 SCOPE = CampaignContributionScope(
     workspace_id="workspace-fixture", product_name="fixture-offer", currency="MXN",
     period_start="2026-10-01", period_end="2026-10-12", timezone="America/Mexico_City",
@@ -168,7 +170,8 @@ def campaign_review_fixture():
             pytest.fail("required reviewed event/economics dependency #529 is not present")
         pytest.skip("requires composed reviewed-event/economics PR #529; mandatory on composed verification")
 
-    def build(*, supplier_cost=20, min_orders=5, cap=120, payout=100):
+    def build(*, supplier_cost=20, min_orders=5, cap=120, payout=100,
+              cohort_cutoff=COHORT_CUTOFF, late_refund=0):
         scope = SCOPE
         product_scope = scope.product_scope()
         events = []
@@ -182,7 +185,7 @@ def campaign_review_fixture():
             for role in role_rows
         }
 
-        def add(role, event_type, event_key, amount, **extra):
+        def add(role, event_type, event_key, amount, *, timestamp=None, **extra):
             source_ref = source_refs[role]
             row_ref = replace(source_ref, evidence_id=f"row-{event_key}")
             payload = {
@@ -193,7 +196,7 @@ def campaign_review_fixture():
             }
             event = Event(
                 event_key, scope.workspace_id, "campaign", scope.campaign_id, event_type, 1,
-                datetime(2026, 10, 10, 18, tzinfo=timezone.utc).timestamp(),
+                (timestamp or datetime(2026, 10, 10, 18, tzinfo=timezone.utc)).timestamp(),
                 source=f"review-fixture-{role}", payload=payload,
             )
             events.append(event)
@@ -214,6 +217,11 @@ def campaign_review_fixture():
         add("refunds", "RefundIssued", "refund-row", 20,
             order_id="order-fixture-0", transaction_id="refund-fixture-0",
             capture_transaction_id="capture-fixture-0", **merchant)
+        if late_refund:
+            add("refunds", "RefundIssued", "late-refund-row", late_refund,
+                timestamp=datetime(2026, 10, 14, 12, tzinfo=timezone.utc),
+                order_id="order-fixture-1", transaction_id="late-refund-fixture",
+                capture_transaction_id="capture-fixture-1", **merchant)
         add("spend", "AdSpendObserved", "spend-row", 100, spend_id="spend-fixture")
         # This platform claim is inflated; it must not drive the contribution
         # or net-receipt ROAS proposal. Captures, not claims, determine receipts.
@@ -231,6 +239,8 @@ def campaign_review_fixture():
                 expected_amount=Money(sum(row.payload["amount"] for row in rows),
                                       scope.currency, tax_inclusion_state="exclusive"),
                 campaign_key=scope.campaign_key,
+                **({"cohort_cutoff_at": cohort_cutoff}
+                   if cohort_cutoff is not None and role in LINKED_COHORT_ROLES else {}),
             )
             reviews[role] = replace(review, review_reference=replace(
                 reviewer, snapshot_hash=source_review_hash(role, review)))
@@ -259,6 +269,11 @@ def test_composed_positive_reviewed_contribution_proposes_bounded_increase(campa
         "operator_reviewed_single_product_through_period_and_budget_capture")
     assert result["economics_scope_basis"] == "reviewed_single_product_campaign"
     assert result["new_budget"] == 110
+    assert result["cohort_coverage_complete_through_cutoff"] is True
+    assert result["cohort_cutoff_at"] == COHORT_CUTOFF
+    assert result["cohort_measurement_basis"] == "reviewed_capture_cohort_through_cutoff"
+    assert result["cohort_cutoff_freshness"] == "reviewed_within_policy"
+    assert result["max_cohort_age_hours"] == 24
     assert result["execution_authorized"] is False
     assert result["incremental_lift"] is None
 
@@ -425,3 +440,80 @@ def test_whole_campaign_coverage_requires_exact_independent_review(campaign_revi
     assert decision["new_budget"] == decision["current_budget"]
     assert decision["campaign_product_coverage"] == "unverified"
     assert decision["execution_authorized"] is False
+
+
+def test_elapsed_maturation_without_reviewed_post_period_costs_cannot_move_budget(campaign_review_fixture):
+    # Legacy independently reviewed manifests explicitly cover fixed-period
+    # flow only, even if their source/review capture was days after close.
+    request = campaign_review_fixture(cohort_cutoff=None)
+    result = _decision(request)
+    assert result["profit"] == 300
+    assert result["action"] == "maintain"
+    assert result["new_budget"] == result["current_budget"] == 100
+    assert result["blockers"] == ["campaign_cohort_completeness_unverified"]
+    assert result["cohort_coverage_complete_through_cutoff"] is False
+    assert result["cohort_cutoff_at"] is None
+    assert result["cohort_measurement_basis"] == "reviewed_historical_period_flow"
+    assert result["execution_authorized"] is False
+
+
+
+@pytest.mark.parametrize("cutoff,max_age", [
+    ("2026-10-13T06:00:00+00:00", 72),  # complete but too soon after period close
+    ("2026-10-14T06:00:00+00:00", 24),  # mature but stale
+    ("2026-10-14T12:00:00+00:00", 24),  # exact freshness boundary has no receipt lifetime
+])
+def test_reviewed_cohort_must_satisfy_maturity_and_freshness(campaign_review_fixture, cutoff, max_age):
+    request = campaign_review_fixture(cohort_cutoff=cutoff)
+    request = replace(request, policy=replace(request.policy, max_cohort_age_hours=max_age))
+    result = _decision(request)
+    assert result["profit"] == 300
+    assert result["cohort_coverage_complete_through_cutoff"] is True
+    assert result["cohort_cutoff_at"] == cutoff
+    assert result["cohort_cutoff_freshness"] == "policy_rejected"
+    assert result["blockers"] == ["campaign_cohort_cutoff_outside_policy"]
+    assert result["action"] == "maintain"
+    assert result["new_budget"] == result["current_budget"] == 100
+    assert result["execution_authorized"] is False
+
+
+def test_reviewed_post_period_refund_reverses_budget_recommendation(campaign_review_fixture):
+    first = _decision(campaign_review_fixture(supplier_cost=60))
+    assert first["profit"] == 60 and first["action"] == "scale_up"
+    result = _decision(campaign_review_fixture(supplier_cost=60, late_refund=90))
+    assert result["profit"] == -30, result
+    assert result["action"] == "scale_down" and result["new_budget"] == 80
+    assert result["cohort_cutoff_at"] == COHORT_CUTOFF
+    assert result["cohort_coverage_complete_through_cutoff"] is True
+    assert result["execution_authorized"] is False
+
+
+@pytest.mark.parametrize("mode", ["missing", "different", "future"])
+def test_incomplete_or_future_cohort_review_fails_closed(campaign_review_fixture, mode):
+    from services.ecommerce_operator.reviewed_events import source_review_hash
+
+    request = campaign_review_fixture()
+    reviews = dict(request.source_reviews)
+    if mode == "future":
+        for role in LINKED_COHORT_ROLES:
+            review = replace(reviews[role], cohort_cutoff_at="2026-10-15T18:00:00+00:00")
+            reviews[role] = replace(review, review_reference=replace(
+                review.review_reference, snapshot_hash=source_review_hash(role, review)))
+    else:
+        role = "refunds"
+        review = replace(reviews[role], cohort_cutoff_at=None if mode == "missing"
+                         else "2026-10-15T05:00:00+00:00")
+        reviews[role] = replace(review, review_reference=replace(
+            review.review_reference, snapshot_hash=source_review_hash(role, review)))
+    result = _decision(replace(request, source_reviews=reviews))
+    assert result["profit"] is None
+    assert result["action"] == "maintain"
+    assert result["cohort_coverage_complete_through_cutoff"] is False
+    assert result["execution_authorized"] is False
+
+
+def test_campaign_cohort_freshness_policy_type_and_range_fail_closed():
+    request = _request()
+    for age in (True, 0, 169):
+        decision = _decision(replace(request, policy=replace(request.policy, max_cohort_age_hours=age)))
+        assert decision["blockers"] == ["invalid_policy_or_as_of"]
