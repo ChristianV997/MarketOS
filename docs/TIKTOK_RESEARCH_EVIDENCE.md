@@ -82,11 +82,14 @@ Includes only the legacy-client retirement shims from stale-closed PR #459.
 The legacy client returns no videos; the legacy connector returns its checked-in
 fixture only. Neither reads credentials or calls a provider. The daily research
 compatibility caller receives an empty result, not invented evidence.
-PR #468 (TikTok ads route approval gate) remains path-disjoint. This change
-does not modify or certify the separate existing registered
-`backend/adapters/tiktok_organic.py` discovery adapter or its network paths.
-Its outputs are not eligible commercial research proof merely because it is
-registered. Composition regressions: `tests/test_tiktok_vertical_composition.py`.
+PR #468 (TikTok ads route approval gate) remains separate. The existing
+registered `backend/adapters/tiktok_organic.py` discovery adapter is now
+explicitly unavailable: no credential resolution, Creative Center call, RSS
+proxy, cached record or mock fallback. Research preflight blocks this source
+even if credentials are configured; historical rows do not confer reliability.
+The readiness credential loader does not invoke AWS for these unavailable
+research credentials (the explicit injected fake-client test seam remains).
+Offline demos remain explicit and isolated in the evidence contract. Composition regressions: `tests/test_tiktok_vertical_composition.py`.
 
 ## Future activation (only if eligibility and geography change)
 

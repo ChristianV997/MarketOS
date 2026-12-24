@@ -19,8 +19,8 @@ Academic Research API eligibility therefore does not authorize MarketOS
 commercial product research, and absence of an authorized Mexico source is a
 precise blocked/unavailable capability—not a generic “MarketOS offline” claim.
 
-This module does not replace ``backend.adapters.tiktok_organic`` (signal mock /
-Creative Center attempt path) and does not duplicate the generic consumer-
+This offline module does not activate the unavailable registered organic
+signal adapter and does not duplicate the generic consumer-
 attention importer. Fixture rows are normalized through
 ``backend.adapters.research.consumer_attention.normalize_record`` into
 ``ConsumerAttentionEvidence`` and scored only via

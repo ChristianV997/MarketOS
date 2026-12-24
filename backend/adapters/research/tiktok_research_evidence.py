@@ -13,7 +13,8 @@ evidence rows. Fixture/fake offline demos require explicit
 ``allow_offline_demo=True`` and never count as operational capability.
 
 Does not register in ``ResearchAdapterRegistry`` (trend-source adapters only).
-Does not edit ``backend.adapters.tiktok_organic`` or TikTok API routes.
+The registered organic signal adapter remains unavailable; this offline
+contract never activates it or TikTok API routes.
 """
 from __future__ import annotations
 
