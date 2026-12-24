@@ -13,7 +13,7 @@ from backend.optimization.campaign_budget_review import (
     CampaignBudgetPolicy,
     CampaignBudgetReviewRequest,
     CampaignContributionScope,
-    ReviewedCampaignBudget, budget_snapshot_hash,
+    ReviewedCampaignBudget, budget_snapshot_hash, campaign_coverage_hash,
 )
 
 
@@ -54,6 +54,13 @@ def _request(scope=SCOPE):
         budget=budget,
         policy=_policy(scope), as_of=AS_OF,
     )
+
+
+def _seal_budget(budget, *, seal_coverage=True):
+    if seal_coverage and budget.coverage_reference is not None:
+        budget = replace(budget, coverage_reference=replace(
+            budget.coverage_reference, snapshot_hash=campaign_coverage_hash(budget)))
+    return replace(budget, reference=replace(budget.reference, snapshot_hash=budget_snapshot_hash(budget)))
 
 
 def _decision(request):
@@ -229,6 +236,9 @@ def campaign_review_fixture():
                 reviewer, snapshot_hash=source_review_hash(role, review)))
         request = _request(scope)
         return replace(request, events=tuple(events), source_reviews=reviews,
+                       budget=_seal_budget(replace(
+                           request.budget, campaign_products=(scope.product_name,),
+                           coverage_reference=_ref("whole-campaign-roster"))),
                        policy=_policy(scope, minimum_retained_orders=min_orders,
                                       daily_budget_cap=Money(cap, scope.currency)))
 
@@ -245,6 +255,9 @@ def test_composed_positive_reviewed_contribution_proposes_bounded_increase(campa
     assert result["roas"] == 5.8
     assert result["retained_paid_orders"] == 6
     assert result["action"] == "scale_up"
+    assert result["campaign_product_coverage"] == (
+        "operator_reviewed_single_product_through_period_and_budget_capture")
+    assert result["economics_scope_basis"] == "reviewed_single_product_campaign"
     assert result["new_budget"] == 110
     assert result["execution_authorized"] is False
     assert result["incremental_lift"] is None
@@ -349,3 +362,66 @@ def test_composed_spend_margin_and_unchanged_cap_control_proposals(campaign_revi
     capped = _decision(campaign_review_fixture(cap=100))
     assert capped["action"] == "maintain"
     assert capped["new_budget"] == capped["current_budget"] == 100
+
+
+@pytest.mark.parametrize("supplier_cost,profit", [(20, 300), (75, -30)])
+def test_product_only_campaign_economics_cannot_move_entire_campaign_budget(
+    campaign_review_fixture, supplier_cost, profit,
+):
+    request = campaign_review_fixture(supplier_cost=supplier_cost)
+    # A complete reviewed product-period slice is not a proof that the
+    # provider campaign's daily budget covers only this one product.
+    budget = ReviewedCampaignBudget(request.scope, request.budget.daily_budget, _ref("product-slice-budget"))
+    budget = replace(budget, reference=replace(budget.reference, snapshot_hash=budget_snapshot_hash(budget)))
+    decision = _decision(replace(request, budget=budget))
+    assert decision["profit"] == profit
+    assert decision["action"] == "maintain"
+    assert decision["new_budget"] == decision["current_budget"] == 100
+    assert decision["execution_authorized"] is False
+    assert decision["blockers"] == ["campaign_product_coverage_unverified"]
+    assert decision["economics_scope_basis"] == "reviewed_product_period_campaign_linked_slice"
+
+
+@pytest.mark.parametrize("mode", [
+    "multiple_products", "wrong_product", "stale", "expired", "observed", "reused_budget_artifact",
+    "reused_payment_artifact", "transferred_budget", "changed_roster_without_reseal",
+])
+def test_whole_campaign_coverage_requires_exact_independent_review(campaign_review_fixture, mode):
+    request = campaign_review_fixture()
+    budget = request.budget
+    coverage = budget.coverage_reference
+    if mode == "multiple_products":
+        budget = replace(budget, campaign_products=(request.scope.product_name, "unmeasured-other-product"))
+    elif mode == "wrong_product":
+        budget = replace(budget, campaign_products=("unmeasured-other-product",))
+    elif mode == "stale":
+        budget = replace(budget, coverage_reference=replace(
+            coverage, captured_at="2026-10-14T06:00:00Z"))
+    elif mode == "expired":
+        budget = replace(budget, coverage_reference=replace(
+            coverage, valid_until="2026-10-15T11:59:00Z"))
+    elif mode == "observed":
+        budget = replace(budget, coverage_reference=replace(
+            coverage, human_confirmed=False, evidence_state="observed"))
+    elif mode == "reused_budget_artifact":
+        budget = replace(budget, coverage_reference=replace(
+            coverage, document_ref=budget.reference.document_ref))
+    elif mode == "reused_payment_artifact":
+        budget = replace(budget, coverage_reference=replace(
+            coverage, evidence_id=request.source_reviews["payments"].review_reference.evidence_id))
+    elif mode == "transferred_budget":
+        budget = replace(budget, daily_budget=Money(105, request.scope.currency))
+    elif mode == "changed_roster_without_reseal":
+        budget = replace(budget, campaign_products=(request.scope.product_name, "hidden-product"))
+    # Even an exactly rebound outer budget receipt cannot make stale,
+    # incomplete, reused, or transferred coverage a valid independent review.
+    budget = _seal_budget(budget, seal_coverage=mode not in {
+        "transferred_budget", "changed_roster_without_reseal"})
+    decision = _decision(replace(request, budget=budget))
+    assert decision["profit"] == 300
+    assert decision["action"] == "maintain"
+    assert decision["blockers"] == ["campaign_product_coverage_unverified"]
+    assert decision["economics_scope_basis"] == "reviewed_product_period_campaign_linked_slice"
+    assert decision["new_budget"] == decision["current_budget"]
+    assert decision["campaign_product_coverage"] == "unverified"
+    assert decision["execution_authorized"] is False

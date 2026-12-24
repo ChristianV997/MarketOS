@@ -28,6 +28,22 @@ period. Source and review artifacts must remain fresh. A verified current
 daily budget receipt binds its hash to the scope, actual amount and timestamps;
 operator caps are explicit same-currency planning constraints.
 
+A provider campaign's daily budget can cover several products. Reviewed
+product-period campaign-linked economics alone cannot establish whole-campaign
+profitability. Before **any** adjustment, the budget snapshot must include
+`campaign_products` and a distinct, fresh, human-confirmed
+`coverage_reference` attesting the entire campaign product roster throughout
+the measurement period and at the budget capture, not just products with
+captured orders or selected rows. Its `campaign_coverage_hash` binds exact
+scope, roster, budget amount and capture reference; the existing
+`budget_snapshot_hash` then includes the coverage proof. Only a roster
+containing exactly the measured product is supported by this one-product
+calculation. Unknown, expired, mismatched, or multi-product coverage retains
+reviewed product economics as diagnostics but holds the entire campaign
+budget; even an otherwise profitable slice cannot request scale-up, nor can
+an unprofitable slice request scale-down. A reviewed hash binds an operator
+attestation; it does not independently fetch provider truth or authorization.
+
 Once the canonical reviewed-event and realized-contribution dependencies
 (PR #529) are present, the adapter consumes reconciled canonical facts, not
 platform claims. It evaluates actual receipts after reversals and variable

@@ -81,6 +81,31 @@ class ReviewedCampaignBudget:
     scope: CampaignContributionScope
     daily_budget: Money
     reference: EvidenceRef
+    # A budget covers the provider's entire campaign, not necessarily this
+    # product slice. A separately reviewed export must attest the complete
+    # product roster throughout the measurement period AND at budget capture.
+    campaign_products: tuple[str, ...] = ()
+    coverage_reference: EvidenceRef | None = None
+
+
+def campaign_coverage_hash(snapshot: ReviewedCampaignBudget) -> str:
+    """Bind a whole-campaign roster review to this scope and budget capture."""
+    if not isinstance(snapshot.coverage_reference, EvidenceRef):
+        raise ValueError("campaign coverage reference required")
+    budget_ref = snapshot.reference.to_dict()
+    budget_ref.pop("snapshot_hash", None)
+    coverage_ref = snapshot.coverage_reference.to_dict()
+    coverage_ref.pop("snapshot_hash", None)
+    payload = {
+        "coverage_basis": "entire_campaign_product_roster_through_period_and_budget_capture",
+        "scope": asdict(snapshot.scope),
+        "daily_budget": snapshot.daily_budget.to_dict(),
+        "budget_reference": budget_ref,
+        "campaign_products": snapshot.campaign_products,
+        "coverage_reference": coverage_ref,
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":"),
+                                     ensure_ascii=True).encode()).hexdigest()
 
 
 def budget_snapshot_hash(snapshot: ReviewedCampaignBudget) -> str:
@@ -92,6 +117,14 @@ def budget_snapshot_hash(snapshot: ReviewedCampaignBudget) -> str:
         "daily_budget": snapshot.daily_budget.to_dict(),
         "reference": ref,
     }
+    # Preserve legacy budget-snapshot identity when coverage was absent, but
+    # all new coverage evidence must be included in the budget receipt hash.
+    if snapshot.campaign_products or snapshot.coverage_reference is not None:
+        payload["campaign_products"] = snapshot.campaign_products
+        payload["coverage_reference"] = (
+            snapshot.coverage_reference.to_dict()
+            if snapshot.coverage_reference is not None else None
+        )
     return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":"),
                                      ensure_ascii=True).encode()).hexdigest()
 
@@ -144,6 +177,38 @@ def _valid_reference(ref: EvidenceRef, as_of: datetime, *, earliest: datetime,
         return False
 
 
+def _budget_hash_matches(budget: ReviewedCampaignBudget) -> bool:
+    try:
+        return budget.reference.snapshot_hash == budget_snapshot_hash(budget)
+    except (AttributeError, TypeError, ValueError, ArithmeticError):
+        return False
+
+
+def _has_complete_product_coverage(
+    budget: ReviewedCampaignBudget, reviews: Mapping[str, Any], as_of: datetime,
+) -> bool:
+    # Only a reviewed single-product campaign is supported. A complete roster
+    # with several products is legitimate evidence, but its economics cannot
+    # be represented by this one-product contribution calculation.
+    coverage = budget.coverage_reference
+    if (type(budget.campaign_products) is not tuple
+            or budget.campaign_products != (budget.scope.product_name,)
+            or not isinstance(coverage, EvidenceRef)):
+        return False
+    captured = datetime.fromisoformat(budget.reference.captured_at.replace("Z", "+00:00"))
+    if not _valid_reference(coverage, as_of, earliest=max(budget.scope.period_close, captured)):
+        return False
+    # A budget value or a product-period source review is not in itself a
+    # whole campaign roster attestation. Require a distinct reviewed artifact.
+    other_refs = [budget.reference]
+    for review in reviews.values():
+        other_refs.extend((review.source_reference, review.review_reference))
+    if any(coverage.evidence_id == ref.evidence_id or coverage.document_ref == ref.document_ref
+           for ref in other_refs):
+        return False
+    return coverage.snapshot_hash == campaign_coverage_hash(budget)
+
+
 def _money_for(value: Any, scope: CampaignContributionScope, *, positive: bool = False) -> bool:
     return (isinstance(value, Money) and value.currency == scope.currency
             and value.tax_inclusion_state != "inclusive"
@@ -189,6 +254,7 @@ def review_campaign_budget(request: CampaignBudgetReviewRequest) -> dict[str, An
     output: dict[str, Any] = {
         "campaign_id": scope.campaign_id, "platform": scope.platform, "product": scope.product_name,
         "measurement_scope": asdict(scope), "decision_mode": "reviewed_campaign_advisory",
+        "economics_scope_basis": "unavailable", "campaign_product_coverage": "unverified",
         "execution_authorized": False, "advisory_only": True,
         "action": "maintain", "reason": "review_required", "economics_evidence": "unavailable",
         "blockers": [], "current_budget": None, "new_budget": None, "profit": None,
@@ -217,7 +283,7 @@ def review_campaign_budget(request: CampaignBudgetReviewRequest) -> dict[str, An
             or not _money_for(budget.daily_budget, scope)
             or not _valid_reference(budget.reference, as_of,
                                     earliest=as_of - timedelta(hours=policy.max_budget_age_hours))
-            or budget.reference.snapshot_hash != budget_snapshot_hash(budget)):
+            or not _budget_hash_matches(budget)):
         return hold("current_budget_unverified_stale_or_scope_mismatch")
     try:
         current = budget.daily_budget.amount
@@ -286,13 +352,19 @@ def review_campaign_budget(request: CampaignBudgetReviewRequest) -> dict[str, An
         margin = profit.divide(net_receipts.amount).amount if net_receipts.amount > 0 else None
         roas = net_receipts.divide(spend).amount if spend > 0 else None
         output.update(
-            economics_evidence="operator_reviewed_campaign_events", profit=_output_amount(profit.amount),
+            economics_evidence="operator_reviewed_campaign_events",
+            economics_scope_basis="reviewed_product_period_campaign_linked_slice",
+            profit=_output_amount(profit.amount),
             spend=_output_amount(spend), revenue=_output_amount(net_receipts.amount),
             roas=_output_amount(roas), contribution_margin=_output_amount(margin),
             retained_paid_orders=orders,
         )
         if orders < policy.minimum_retained_orders or spend < policy.minimum_observed_spend.amount:
             return hold("insufficient_retained_order_or_spend_sample")
+        if not _has_complete_product_coverage(budget, reviews, as_of):
+            return hold("campaign_product_coverage_unverified")
+        output["campaign_product_coverage"] = "operator_reviewed_single_product_through_period_and_budget_capture"
+        output["economics_scope_basis"] = "reviewed_single_product_campaign"
         step = policy.max_change_fraction
         if profit.amount < 0:
             action = "scale_down"
@@ -316,7 +388,8 @@ def review_campaign_budget(request: CampaignBudgetReviewRequest) -> dict[str, An
     except (AttributeError, KeyError, TypeError, ValueError, ArithmeticError):
         # Old/malformed dependency or input is never a claim of measurement.
         output.update(
-            economics_evidence="unavailable", profit=None, spend=None, revenue=None, roas=None,
+            economics_evidence="unavailable", economics_scope_basis="unavailable",
+            campaign_product_coverage="unverified", profit=None, spend=None, revenue=None, roas=None,
             contribution_margin=None, retained_paid_orders=None,
         )
         return hold("invalid_or_incompatible_reviewed_campaign_economics")
