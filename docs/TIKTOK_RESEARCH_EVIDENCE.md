@@ -78,9 +78,15 @@ assert evidence.operational_capability is False
 
 ## Vertical composition
 
-Path-disjoint from PR #459 (legacy client retirement) and PR #468 (TikTok route
-approval gate). Does not modify `backend/adapters/tiktok_organic.py`. Composition
-regressions: `tests/test_tiktok_vertical_composition.py`.
+Includes only the legacy-client retirement shims from stale-closed PR #459.
+The legacy client returns no videos; the legacy connector returns its checked-in
+fixture only. Neither reads credentials or calls a provider. The daily research
+compatibility caller receives an empty result, not invented evidence.
+PR #468 (TikTok ads route approval gate) remains path-disjoint. This change
+does not modify or certify the separate existing registered
+`backend/adapters/tiktok_organic.py` discovery adapter or its network paths.
+Its outputs are not eligible commercial research proof merely because it is
+registered. Composition regressions: `tests/test_tiktok_vertical_composition.py`.
 
 ## Future activation (only if eligibility and geography change)
 

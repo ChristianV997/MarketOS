@@ -1,9 +1,8 @@
 """Composition regressions for the TikTok retirement + route-gate + evidence vertical.
 
-Owned by PR #494 only. These tests must pass on #494 alone (composition-dependent
-cases skip) and enforce the joint vertical when #459/#468 are also present.
-
-Never edits #459/#468 paths. No network, credentials, or TikTok provider calls.
+PR #494 includes the mandatory retired legacy-client boundary. Only the
+separate #468 route-gate composition requires that PR. No network, credentials,
+or TikTok provider calls.
 """
 from __future__ import annotations
 
@@ -36,19 +35,6 @@ EVIDENCE_MODS = (
 SANITIZED = ROOT / "tests" / "fixtures" / "tiktok_research_evidence" / "sanitized_creative_snapshot.json"
 
 
-def _retirement_present() -> bool:
-    if not LEGACY_CLIENT.is_file() or not LEGACY_CONNECTOR.is_file():
-        return False
-    client = LEGACY_CLIENT.read_text(encoding="utf-8")
-    connector = LEGACY_CONNECTOR.read_text(encoding="utf-8")
-    return (
-        "offline compatibility shim" in client
-        and "RAPIDAPI_KEY" not in client
-        and "_fetch_live" not in connector
-        and "TIKTOK_RESEARCH_TOKEN" not in connector
-    )
-
-
 def _route_gate_present() -> bool:
     if not ROUTE.is_file():
         return False
@@ -56,10 +42,6 @@ def _route_gate_present() -> bool:
     return "_live_action_denial" in text and "live_action_not_approved" in text
 
 
-requires_retirement = pytest.mark.skipif(
-    not _retirement_present(),
-    reason="composition requires #459 legacy retirement",
-)
 requires_route_gate = pytest.mark.skipif(
     not _route_gate_present(),
     reason="composition requires #468 TikTok route approval gate",
@@ -171,7 +153,6 @@ def test_malformed_raw_secret_fail_closed():
     assert bad_mode.capability_status == "malformed_input"
 
 
-@requires_retirement
 def test_composed_legacy_ingress_stays_retired_and_unread(monkeypatch):
     monkeypatch.setenv("RAPIDAPI_KEY", "must-not-be-read")
     monkeypatch.setenv("TIKTOK_RESEARCH_TOKEN", "must-not-be-read")
@@ -185,7 +166,6 @@ def test_composed_legacy_ingress_stays_retired_and_unread(monkeypatch):
             assert snippet not in text, f"{path.name} still contains {snippet}"
 
 
-@requires_retirement
 def test_composed_evidence_does_not_reenable_retired_live_clients():
     # Evidence path remains independent of retired modules even after composition.
     report = build_tiktok_research_evidence(mode="fixture_demo", fixture_path=SANITIZED, allow_offline_demo=True)
