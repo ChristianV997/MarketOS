@@ -88,6 +88,18 @@ def test_cross_workspace_or_non_operator_rejected():
         intake._scope(replace(ACCESS, role="client_viewer"), ACCESS.workspace_id)
 
 
+def test_client_service_operator_cannot_stage_internal_review_receipt():
+    from backend.identity.repository import CLIENT_TYPE
+    access = replace(ACCESS, workspace_type=CLIENT_TYPE)
+    repo = InMemoryEventRepository()
+    with pytest.raises(PermissionError, match="review_workspace_denied"):
+        intake._project(access, request_type="ad_budget_change", action_name="scale_up",
+                        target_hash="a" * 64, source_hash="b" * 64,
+                        details={"proposed": "110.00"}, as_of=NOW,
+                        expires_at=NOW + timedelta(hours=1), repository=repo)
+    assert not list(repo.replay())
+
+
 def test_missing_dependencies_fail_closed(monkeypatch):
     import builtins
     original = builtins.__import__
@@ -117,6 +129,20 @@ def test_actual_campaign_review_intake_composed(request):
     assert detail["campaign_id"] == campaign.scope.campaign_id
     assert outcome.governor.outcome == "hard_block" and outcome.receipt.appended
     assert intake.prepare_campaign_budget_review(campaign, access=access, repository=repo).receipt.idempotent
+    # A short-lived independently reviewed coverage proof must also bound
+    # the receipt's lifetime, not merely the budget snapshot commitment.
+    from backend.optimization.campaign_budget_review import campaign_coverage_hash, budget_snapshot_hash
+    cutoff = campaign.as_of + timedelta(minutes=30)
+    coverage = replace(campaign.budget.coverage_reference, valid_until=cutoff.isoformat())
+    budget = replace(campaign.budget, coverage_reference=coverage)
+    budget = replace(budget, coverage_reference=replace(coverage, snapshot_hash=campaign_coverage_hash(budget)))
+    budget = replace(budget, reference=replace(budget.reference, snapshot_hash=budget_snapshot_hash(budget)))
+    shortened = intake.prepare_campaign_budget_review(replace(campaign, budget=budget), access=access)
+    assert shortened.event.payload["expires_at"] == cutoff.isoformat()
+    assert shortened.event.event_id != outcome.event.event_id
+    with pytest.raises(intake.ReviewUnavailable, match="campaign_review_not_actionable"):
+        intake.prepare_campaign_budget_review(replace(campaign, budget=replace(campaign.budget,
+                                                    campaign_products=(), coverage_reference=None)), access=access)
     reduction = intake.prepare_campaign_budget_review(build(supplier_cost=75), access=access)
     assert reduction.event.payload["action"] == "scale_down"
     assert reduction.event.payload["details"]["proposed"] == "80.0"

@@ -18,6 +18,7 @@ from typing import Any, Mapping, Sequence, TYPE_CHECKING
 from backend.contracts.events import Event
 from backend.economics.kernel import Money
 from backend.events.repository import AppendResult, EventRepository, InMemoryEventRepository, JsonlEventRepository
+from backend.identity.repository import OWNER_TYPE
 from backend.identity.roles import INTERNAL_OPERATOR
 from backend.identity.workspaces import WorkspaceAccess
 from evaluation.companyos.approval_ledger import ApprovalBudgetCap, ApprovalEvidence, ApprovalRequest, default_approval_policies, make_request
@@ -53,7 +54,8 @@ def _digest(value: Any) -> str:
 
 def _scope(access: WorkspaceAccess, workspace_id: str) -> None:
     if (not isinstance(access, WorkspaceAccess) or access.role != INTERNAL_OPERATOR
-            or access.workspace_id != workspace_id or not access.issuer or not access.subject):
+            or access.workspace_type != OWNER_TYPE or access.workspace_id != workspace_id
+            or not access.issuer or not access.subject):
         raise PermissionError("review_workspace_denied")
 
 
@@ -166,7 +168,10 @@ def prepare_campaign_budget_review(
             or result.get("economics_evidence") != "operator_reviewed_campaign_events"):
         raise ReviewUnavailable("campaign_review_not_actionable")
     as_of = _moment(request.as_of)
-    refs = [request.budget.reference]
+    coverage = getattr(request.budget, "coverage_reference", None)
+    if coverage is None:
+        raise ReviewUnavailable("campaign_review_requires_coverage")
+    refs = [request.budget.reference, coverage]
     for item in request.source_reviews.values():
         refs.extend((item.source_reference, item.review_reference))
     budget_captured_at = _moment(datetime.fromisoformat(request.budget.reference.captured_at.replace("Z", "+00:00")))
@@ -177,6 +182,7 @@ def prepare_campaign_budget_review(
     source_hash = _digest({
         "events": _manifest(request.events),
         "budget_reference": request.budget.reference.to_dict(),
+        "campaign_coverage_reference": coverage.to_dict(),
         "reviews": {role: {
             "source": item.source_reference.to_dict(),
             "review": item.review_reference.to_dict(),

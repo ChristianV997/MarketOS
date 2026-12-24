@@ -6,9 +6,13 @@ recomputes PR #528's recommendation from reviewed canonical facts (#529); the
 sales entrypoint replays all server-supplied bounded inbox history using #530.
 An optional expected review ID prevents a stale selected review from silently
 becoming a different draft after new incoming events. Campaign receipt expiry
-is capped by budget freshness, reviewed period age, and every evidence expiry.
+is capped by budget freshness, reviewed period age, and every evidence expiry,
+including the independently reviewed campaign coverage proof.
 The explicit lazy dependencies fail closed on main before the reviewed lanes
 land. Callers must bind verified identity/workspace and trusted source inputs.
+Only an internal-operator membership in the internal workspace type may stage
+these receipts; an identically named role in a client-service workspace is
+not internal runtime authority.
 
 It projects existing CompanyOS ApprovalRequest and ExecutionDecisionResult
 contracts plus a non-dispatchable CockpitAction. The new ad-budget-change policy
