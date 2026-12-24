@@ -169,7 +169,12 @@ def test_read_only_readiness_rejects_mutation_methods(smoke_client):
     _assert_no_secret(response.text)
 
 
-def test_unconfigured_cockpit_read_fails_closed(smoke_client):
+def test_unconfigured_cockpit_read_fails_closed(smoke_client, monkeypatch):
+    from backend.identity.http import get_token_verifier, get_workspace_repository
+
+    # The composed identity train may wire synthetic providers in the fixture.
+    monkeypatch.delitem(smoke_client.app.dependency_overrides, get_token_verifier, raising=False)
+    monkeypatch.delitem(smoke_client.app.dependency_overrides, get_workspace_repository, raising=False)
     response = smoke_client.get("/api/cockpit/actions/missing-smoke-action")
     assert response.status_code == 503
     assert response.json() == {"detail": {"code": "identity_provider_unavailable"}}
