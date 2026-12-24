@@ -175,7 +175,13 @@ platform claim rows require platform, ad-account reference, campaign ID,
 and distinct spend/claim IDs. Claims also carry an explicit merchant
 order ID. Identical event retries deduplicate; conflicting row identities,
 duplicate source transactions, foreign scope, orphan capture links,
-unsettled payments, and missing fee/cost coverage block profit. The
+unsettled payments, and missing fee/cost coverage block profit. Captures
+for the same namespaced business order from different provider/account
+identities also block reviewed contribution: two processor-local transaction
+IDs may mirror one economic payment. Select and independently reconcile one
+primary source before measurement; a real multi-processor split tender
+requires a future explicit proof contract. Distinct independently reviewed
+captures from one processor/account continue to count one retained order. The
 retained-paid-order count is unique captured order IDs with positive
 net cash after joined reversals; it does not assert fully paid invoices,
 fulfillment or future refund immunity.

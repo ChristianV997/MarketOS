@@ -292,6 +292,7 @@ def _aggregation(scope: ContributionScope, events: Sequence[Event], reviews: Map
     captures: dict[tuple[str, str, str], Event] = {}
     transaction_ids: set[tuple[str, str, str]] = set()
     order_totals: dict[str, Money] = {}
+    order_capture_sources: dict[str, tuple[str, str]] = {}
     order_remaining: dict[str, Money] = {}
     capture_remaining: dict[tuple[str, str, str], Money] = {}
     lead_correlations: dict[str, set[str]] = {}
@@ -309,6 +310,16 @@ def _aggregation(scope: ContributionScope, events: Sequence[Event], reviews: Map
             if role == "payments":
                 if amount.amount <= 0:
                     raise ReviewedEventError("nonpositive_capture")
+                # A namespaced business order can appear in two processor
+                # exports for the same underlying receipt (e.g. storefront
+                # and payment processor). Distinct local transaction IDs do
+                # not establish independent payments. Without an explicit
+                # primary-source selection or independent split-tender
+                # proof, do not guess which capture to count.
+                source = key[:2]
+                previous_source = order_capture_sources.setdefault(order, source)
+                if previous_source != source:
+                    raise ReviewedEventError("ambiguous_order_capture_source")
                 captures[key] = event
                 order_totals[order] = order_totals.get(order, _zero(scope)) + amount
                 order_remaining[order] = order_remaining.get(order, _zero(scope)) + amount

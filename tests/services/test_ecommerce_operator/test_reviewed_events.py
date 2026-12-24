@@ -263,3 +263,98 @@ def test_malformed_review_hash_and_duplicate_spend_cannot_certify(case):
     failed=build_reviewed_event_statement(scope,flatten(groups),reviews_for(scope,groups,controls))
     assert "spend:duplicate_business_identity" in failed.blockers
     assert "reviewed_spend_observation" not in failed.diagnostics
+
+
+def test_mirrored_capture_from_second_processor_cannot_double_count_same_order(case):
+    env, scope, groups = case
+    # Simulate an independently reviewed consolidated export containing a
+    # Shopify mirror of the very same Stripe receipt. Distinct provider-local
+    # transaction IDs are not proof of two independent merchant payments.
+    merchant = {"provider": "shopify", "merchant_account_ref": "shopify-b", "status": "succeeded"}
+    groups["payments"].append(make_event(
+        scope, "payments", "mirror-p", order_id="o1", transaction_id="shopify-capture",
+        amount=100, **merchant,
+    ))
+    groups["payment_fees"].append(make_event(
+        scope, "payment_fees", "mirror-fee", order_id="o1", transaction_id="shopify-fee",
+        capture_transaction_id="shopify-capture", amount=0, offset=1, **merchant,
+    ))
+    controls = {**CONTROLS, "payments": (4, 300), "payment_fees": (4, 5)}
+    result = reconcile_reviewed_events(env, scope=scope, events=flatten(groups),
+                                       source_reviews=reviews_for(scope, groups, controls))
+    assert not result.measurement_verified, result.contribution_profit
+    assert result.contribution_profit is None
+    assert result.evidence_blockers == ["ambiguous_order_capture_source"]
+    assert make_kill_scale_decision(env, result, roas=999).decision == "blocked"
+
+
+def test_different_orders_can_have_different_processor_sources(case):
+    _, scope, groups = case
+    # A second processor for a distinct order is not an ambiguous mirror.
+    for role in ("payments", "payment_fees", "chargebacks"):
+        groups[role] = [
+            replace(event, payload={**event.payload, "provider": "shopify", "merchant_account_ref": "shopify-b"})
+            if event.payload.get("order_id") == "o2" else event
+            for event in groups[role]
+        ]
+    result = build_reviewed_event_statement(scope, flatten(groups), reviews_for(scope, groups))
+    assert result.statement is not None and result.statement["actual_orders"] == 2
+
+
+def test_separate_captures_same_processor_retained_after_partial_reversals(case):
+    env, scope, groups = case
+    # o3's original capture is fully refunded. A separately identified real
+    # second capture at the same processor creates one retained order, not two.
+    merchant = {"provider": "stripe", "merchant_account_ref": "merchant-a", "status": "succeeded"}
+    groups["payments"].append(make_event(
+        scope, "payments", "p-o3-second", order_id="o3", transaction_id="capture-o3-second",
+        amount=20, offset=5, **merchant,
+    ))
+    groups["payment_fees"].append(make_event(
+        scope, "payment_fees", "f-o3-second", order_id="o3", transaction_id="fee-o3-second",
+        capture_transaction_id="capture-o3-second", amount=0, offset=6, **merchant,
+    ))
+    controls = {**CONTROLS, "payments": (4, 220), "payment_fees": (4, 5)}
+    result = reconcile_reviewed_events(env, scope=scope, events=flatten(groups),
+                                      source_reviews=reviews_for(scope, groups, controls))
+    assert result.measurement_verified and result.actual_orders == 3
+    assert result.contribution_profit == 100
+
+
+def test_late_refund_cannot_be_folded_into_earlier_period_as_if_retained(case):
+    env, scope, groups = case
+    # Existing contract is one closed period, not a post-period retention
+    # cohort. Supplying a later refund with the earlier scope must fail closed;
+    # never treat it as absent or silently shift it into the prior period.
+    reversal = groups["refunds"][0]
+    groups["refunds"][0] = replace(
+        reversal, occurred_at=datetime(2026, 2, 2, tzinfo=timezone.utc).timestamp()
+    )
+    reviews = reviews_for(scope, groups)
+    old = reviews["refunds"]
+    changed = replace(old, review_reference=replace(
+        old.review_reference, captured_at="2026-02-03T00:00:00Z", snapshot_hash=""
+    ))
+    reviews["refunds"] = replace(changed, review_reference=replace(
+        changed.review_reference, snapshot_hash=source_review_hash("refunds", changed)
+    ))
+    result = reconcile_reviewed_events(env, scope=scope, events=flatten(groups), source_reviews=reviews)
+    assert result.contribution_profit is None and result.actual_orders is None
+    assert "refunds:event_scope_mismatch" in result.evidence_blockers
+
+
+def test_overlapping_export_document_cannot_sneak_in_second_observation(case):
+    env, scope, groups = case
+    first = groups["payments"][0]
+    # D emits a second document observation under a distinct event ID but
+    # leaves the transaction identity unchanged. It must not be recounted.
+    overlap = replace(first, event_id="overlap-p", payload={
+        **first.payload,
+        "evidence_ref": {**first.payload["evidence_ref"], "document_ref": "overlap-doc", "evidence_id": "overlap-row"},
+    })
+    groups["payments"].append(overlap)
+    controls = {**CONTROLS, "payments": (4, 300)}
+    result = reconcile_reviewed_events(env, scope=scope, events=flatten(groups),
+                                      source_reviews=reviews_for(scope, groups, controls))
+    assert result.contribution_profit is None
+    assert "payments:unreviewable_row_evidence" in result.evidence_blockers
