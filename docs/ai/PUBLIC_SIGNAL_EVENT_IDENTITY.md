@@ -130,3 +130,23 @@ Not covered here: the run-level `write_targets` claim. Its assertion depends on 
 
 - No change to `signal_identifier`, `public_signal_event`, the schema, the adapters or any reporting code.
 - No migration and no change to persisted rows.
+
+## Implementation review: bounded option (a)
+
+New observations use `event:public-signal-v2:<sha256>` of the canonical
+JSON pair (workspace ID, signal ID). Aggregate and signal identity remain
+unchanged. The standalone ingestion append helper reports newly appended IDs
+only. Exact existing rows are unchanged; a matching legacy ID in the same
+workspace with exactly equal canonical body is treated as already stored.
+A legacy row in another workspace never suppresses a new observation.
+Changed observation payload or cache provenance under an existing identity
+fails closed rather than replacing evidence or pretending to be idempotent.
+This intentionally defers observation-revision semantics. The helper performs
+a single-writer preflight, not atomic compare-and-swap.
+
+Existing files and replay hashes are not rewritten. The fixture golden
+represents only newly generated events. Other raw event writers and read-side
+history projections still require separate scoped transition coverage where
+legacy history exists; the change does not certify Supabase general upsert,
+multi-process writing, or live storage. Pair with the local repository
+content-conflict protection before integrating the managed-growth loop.

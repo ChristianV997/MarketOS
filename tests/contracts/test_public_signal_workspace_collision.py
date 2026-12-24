@@ -92,3 +92,43 @@ def test_reported_event_ids_equal_rows_persisted_for_each_workspace(tmp_path):
     stored = load_canonical_jsonl(path)
     for workspace, event_ids in reported.items():
         assert event_ids == {event.event_id for event in stored if event.workspace_id == workspace}
+
+
+def test_workspace_identity_keeps_signal_aggregate_and_exact_retry(tmp_path):
+    path = tmp_path / "shared-signals.jsonl"
+    signal = _signals()[0]
+    alpha = public_signal_event(signal, WORKSPACE_ALPHA, cache_status="fixture")
+    beta = public_signal_event(signal, WORKSPACE_BETA, cache_status="fixture")
+    assert alpha.aggregate_id == beta.aggregate_id == signal.signal_id
+    assert alpha.event_id != beta.event_id
+    assert append_public_signal_events([signal], JsonlEventRepository(path), workspace_id=WORKSPACE_ALPHA, cache_status="fixture") == [alpha.event_id]
+    assert append_public_signal_events([signal], JsonlEventRepository(path), workspace_id=WORKSPACE_ALPHA, cache_status="fixture") == []
+    assert append_public_signal_events([signal], JsonlEventRepository(path), workspace_id=WORKSPACE_BETA, cache_status="fixture") == [beta.event_id]
+    assert {event.workspace_id for event in load_canonical_jsonl(path)} == {WORKSPACE_ALPHA, WORKSPACE_BETA}
+
+
+def test_legacy_exact_same_workspace_retry_does_not_rewrite_or_hide_other_workspace(tmp_path):
+    from dataclasses import replace
+    path = tmp_path / "legacy-signals.jsonl"
+    signal = _signals()[0]
+    legacy = replace(public_signal_event(signal, WORKSPACE_ALPHA, cache_status="fixture"), event_id=f"event:{signal.signal_id}")
+    JsonlEventRepository(path).append(legacy)
+    original_bytes = path.read_bytes()
+    assert append_public_signal_events([signal], JsonlEventRepository(path), workspace_id=WORKSPACE_ALPHA, cache_status="fixture") == []
+    assert path.read_bytes() == original_bytes
+    new_ids = append_public_signal_events([signal], JsonlEventRepository(path), workspace_id=WORKSPACE_BETA, cache_status="fixture")
+    assert len(new_ids) == 1
+    assert load_canonical_jsonl(path)[0].replay_hash() == legacy.replay_hash()
+
+
+def test_changed_cache_or_body_is_visible_conflict_not_silent_success(tmp_path):
+    from dataclasses import replace
+    import pytest
+    path = tmp_path / "signals.jsonl"
+    signal = _signals()[0]
+    append_public_signal_events([signal], JsonlEventRepository(path), workspace_id=WORKSPACE_ALPHA, cache_status="fixture")
+    before = path.read_bytes()
+    for observation, cache in [(signal, "stale"), (replace(signal, description="Modified synthetic observation"), "fixture")]:
+        with pytest.raises(ValueError, match="conflicting scoped public observation"):
+            append_public_signal_events([observation], JsonlEventRepository(path), workspace_id=WORKSPACE_ALPHA, cache_status=cache)
+    assert path.read_bytes() == before
