@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from backend.core.persistence import load_json, state_path
+from backend.optimization.campaign_budget_review import CampaignBudgetReviewRequest, review_campaign_budget
 
 _log = logging.getLogger(__name__)
 
@@ -72,6 +73,7 @@ def compute_scaling_decisions(
     *,
     shadow_simulation: bool = False,
     simulated_supplier_reliability: Mapping[str, float] | None = None,
+    reviewed_campaign: CampaignBudgetReviewRequest | None = None,
 ) -> list[dict[str, Any]]:
     """Return review packets or explicitly requested historical simulations.
 
@@ -79,6 +81,11 @@ def compute_scaling_decisions(
     permission to alter a campaign from these unscoped metrics. Simulation
     supplier observations are keyed by campaign ID and never fetched.
     """
+    if reviewed_campaign is not None:
+        if shadow_simulation:
+            raise ValueError("campaign review cannot be mixed with legacy shadow simulation")
+        return [review_campaign_budget(reviewed_campaign)]
+
     from backend.metrics.campaign_metrics import campaign_performance
 
     budgets = _current_budgets()
@@ -172,6 +179,17 @@ def apply_scaling_decisions(decisions: list[dict]) -> dict[str, Any]:
         return {"status": "ok", "applied": 0, "total_old_budget": 0.0,
                 "total_new_budget": 0.0, "budget_change": 0.0}
 
+    scoped_count = sum(
+        1 for d in decisions if "measurement_scope" in d
+        or d.get("decision_mode") == "reviewed_campaign_advisory"
+    )
+    decisions = [d for d in decisions if "measurement_scope" not in d
+                 and d.get("decision_mode") != "reviewed_campaign_advisory"]
+    if not decisions:
+        return {"status": "ok", "applied": 0, "recorded": 0,
+                "scoped_advisory_not_recorded": scoped_count,
+                "live": False, "actuated": 0, "budget_change_basis": "proposal_only"}
+
     applied = 0
     old_total = new_total = 0.0
     try:
@@ -200,6 +218,7 @@ def apply_scaling_decisions(decisions: list[dict]) -> dict[str, Any]:
         "status": "ok",
         "applied": applied,  # legacy key: recorded proposals, not provider actions
         "recorded": applied,
+        "scoped_advisory_not_recorded": scoped_count,
         "total_old_budget": round(old_total, 2),
         "total_new_budget": round(new_total, 2),
         "budget_change": round(new_total - old_total, 2),

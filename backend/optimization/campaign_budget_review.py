@@ -1,0 +1,322 @@
+"""Scoped, offline campaign review inputs for the existing budget scaler.
+
+Campaign-level allocation cannot be inferred from product contribution or an
+ad platform's claims. This adapter consumes independently reviewed canonical
+event batches only; it uses the same product-period economics and event-review
+kernel, while requiring an explicit campaign extension on the entire batch.
+No provider calls, state mutations, or approval decisions occur here.
+"""
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+from datetime import date, datetime, time, timedelta, timezone
+from decimal import Decimal, ROUND_DOWN, ROUND_UP
+import hashlib
+import json
+import math
+import re
+from typing import Any, Mapping, Sequence
+from zoneinfo import ZoneInfo
+
+from backend.contracts.events import Event
+from backend.economics.kernel import EvidenceRef, Money
+
+
+@dataclass(frozen=True)
+class CampaignContributionScope:
+    """Product contribution scope with exact account/platform/campaign binding."""
+
+    workspace_id: str
+    product_name: str
+    currency: str
+    period_start: str
+    period_end: str
+    timezone: str
+    platform: str
+    ad_account_ref: str
+    campaign_id: str
+    tax_basis: str = "exclusive"
+
+    @property
+    def campaign_key(self) -> tuple[str, str, str]:
+        return self.platform, self.ad_account_ref, self.campaign_id
+
+    def __post_init__(self) -> None:
+        for value in (self.workspace_id, self.product_name, self.ad_account_ref, self.campaign_id):
+            if (not isinstance(value, str) or not value.strip() or len(value) > 256
+                    or value != value.strip() or any(ord(char) < 32 for char in value)):
+                raise ValueError("invalid campaign scope")
+        if self.platform not in ("meta", "tiktok", "google") or self.tax_basis != "exclusive":
+            raise ValueError("invalid campaign platform or tax basis")
+        if (not re.fullmatch(r"ad-account:[0-9a-f]{32,64}", self.ad_account_ref)
+                or not re.fullmatch(r"campaign:[0-9a-f]{32,64}", self.campaign_id)):
+            raise ValueError("campaign scope requires opaque reviewed aliases")
+        for value in (self.period_start, self.period_end):
+            if date.fromisoformat(value).isoformat() != value:
+                raise ValueError("invalid campaign period")
+        if date.fromisoformat(self.period_start) >= date.fromisoformat(self.period_end):
+            raise ValueError("invalid campaign period")
+        ZoneInfo(self.timezone)
+        object.__setattr__(self, "currency", Money(0, self.currency).currency)
+
+    @property
+    def period_close(self) -> datetime:
+        return datetime.combine(date.fromisoformat(self.period_end), time.min,
+                                ZoneInfo(self.timezone)).astimezone(timezone.utc)
+
+    def product_scope(self) -> Any:
+        # Explicit dependency on the reviewed-contribution lane. Until that
+        # module lands, the legacy scaler remains available and safely held.
+        from services.ecommerce_operator.schemas import ContributionScope
+        return ContributionScope(
+            workspace_id=self.workspace_id, product_name=self.product_name,
+            currency=self.currency, period_start=self.period_start,
+            period_end=self.period_end, timezone=self.timezone,
+            tax_basis=self.tax_basis,
+        )
+
+
+@dataclass(frozen=True)
+class ReviewedCampaignBudget:
+    scope: CampaignContributionScope
+    daily_budget: Money
+    reference: EvidenceRef
+
+
+def budget_snapshot_hash(snapshot: ReviewedCampaignBudget) -> str:
+    """Bind the reviewed budget to an exact amount, account, period and time."""
+    ref = snapshot.reference.to_dict()
+    ref.pop("snapshot_hash", None)
+    payload = {
+        "scope": asdict(snapshot.scope),
+        "daily_budget": snapshot.daily_budget.to_dict(),
+        "reference": ref,
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":"),
+                                     ensure_ascii=True).encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class CampaignBudgetPolicy:
+    """Operator-supplied planning bounds, not provider authorization."""
+
+    scope: CampaignContributionScope
+    daily_budget_cap: Money
+    minimum_observed_spend: Money
+    minimum_retained_orders: int
+    minimum_contribution_margin: Decimal
+    max_change_fraction: Decimal
+    maturation_days: int = 2
+    max_period_age_days: int = 30
+    max_budget_age_hours: int = 24
+
+
+@dataclass(frozen=True)
+class CampaignBudgetReviewRequest:
+    """Expected scope is supplied independently of incoming source review rows."""
+
+    scope: CampaignContributionScope
+    events: Sequence[Event]
+    source_reviews: Mapping[str, Any]  # reviewed_events.ReviewedEventSource
+    budget: ReviewedCampaignBudget
+    policy: CampaignBudgetPolicy
+    as_of: datetime
+
+
+def _aware(value: datetime) -> bool:
+    return isinstance(value, datetime) and value.tzinfo is not None and value.utcoffset() is not None
+
+
+def _valid_reference(ref: EvidenceRef, as_of: datetime, *, earliest: datetime,
+                     reviewed: bool = True) -> bool:
+    acceptable = {"verified"} if reviewed else {"observed", "verified"}
+    if (not isinstance(ref, EvidenceRef) or ref.evidence_state not in acceptable
+            or (reviewed and not ref.human_confirmed)
+            or ref.source_type.lower() in {"unknown", "fixture", "synthetic", "simulated"}
+            or not ref.document_ref.strip() or len(ref.snapshot_hash) != 64
+            or any(c not in "0123456789abcdef" for c in ref.snapshot_hash)):
+        return False
+    try:
+        captured = datetime.fromisoformat(ref.captured_at.replace("Z", "+00:00"))
+        expires = datetime.fromisoformat(ref.valid_until.replace("Z", "+00:00"))
+        return _aware(captured) and _aware(expires) and earliest <= captured <= as_of < expires
+    except (AttributeError, ValueError, TypeError, OverflowError):
+        return False
+
+
+def _money_for(value: Any, scope: CampaignContributionScope, *, positive: bool = False) -> bool:
+    return (isinstance(value, Money) and value.currency == scope.currency
+            and value.tax_inclusion_state != "inclusive"
+            and (value.amount > 0 if positive else value.amount >= 0))
+
+
+def _policy_valid(policy: CampaignBudgetPolicy, scope: CampaignContributionScope) -> bool:
+    return (
+        isinstance(policy, CampaignBudgetPolicy) and policy.scope == scope
+        and _money_for(policy.daily_budget_cap, scope, positive=True)
+        and _money_for(policy.minimum_observed_spend, scope, positive=True)
+        and isinstance(policy.minimum_contribution_margin, Decimal)
+        and policy.minimum_contribution_margin.is_finite()
+        and Decimal("0") <= policy.minimum_contribution_margin < Decimal("1")
+        and isinstance(policy.max_change_fraction, Decimal) and policy.max_change_fraction.is_finite()
+        and Decimal("0") < policy.max_change_fraction <= Decimal("0.20")
+        and type(policy.minimum_retained_orders) is int and policy.minimum_retained_orders >= 1
+        and type(policy.maturation_days) is int and policy.maturation_days >= 0
+        and type(policy.max_period_age_days) is int
+        and policy.maturation_days <= policy.max_period_age_days <= 90
+        and type(policy.max_budget_age_hours) is int and 1 <= policy.max_budget_age_hours <= 168
+    )
+
+
+def _output_amount(amount: Decimal | None) -> float | None:
+    if amount is None:
+        return None
+    result = float(amount)
+    if not math.isfinite(result):
+        raise ValueError("nonfinite advisory result")
+    return result
+
+
+def review_campaign_budget(request: CampaignBudgetReviewRequest) -> dict[str, Any]:
+    """Generate only a private campaign-scoped advisory proposal.
+
+    Operator-reviewed evidence is not independently fetched by this function,
+    and an observed contribution margin does not establish incremental lift.
+    """
+    if not isinstance(request, CampaignBudgetReviewRequest):
+        raise ValueError("campaign review requires a scoped request")
+    scope = request.scope
+    output: dict[str, Any] = {
+        "campaign_id": scope.campaign_id, "platform": scope.platform, "product": scope.product_name,
+        "measurement_scope": asdict(scope), "decision_mode": "reviewed_campaign_advisory",
+        "execution_authorized": False, "advisory_only": True,
+        "action": "maintain", "reason": "review_required", "economics_evidence": "unavailable",
+        "blockers": [], "current_budget": None, "new_budget": None, "profit": None,
+        "spend": None, "revenue": None, "roas": None, "retained_paid_orders": None,
+        "contribution_margin": None, "incremental_lift": None,
+        "attribution_basis": "reviewed_campaign_allocation_not_incremental_lift",
+        "roas_basis": "reviewed_net_receipts_over_ad_spend_not_causal",
+        "order_sample_basis": "positive_net_receipt_linked_orders_not_fully_paid_or_fulfilled",
+    }
+
+    def hold(reason: str) -> dict[str, Any]:
+        output["blockers"].append(reason)
+        output["reason"] = "review required: " + reason
+        return output
+
+    if not _aware(request.as_of) or not _policy_valid(request.policy, scope):
+        return hold("invalid_policy_or_as_of")
+    as_of = request.as_of.astimezone(timezone.utc)
+    output["review_as_of"] = as_of.isoformat()
+    policy = request.policy
+    if not (scope.period_close + timedelta(days=policy.maturation_days) <= as_of
+            <= scope.period_close + timedelta(days=policy.max_period_age_days)):
+        return hold("campaign_period_unsettled_or_stale")
+    budget = request.budget
+    if (not isinstance(budget, ReviewedCampaignBudget) or budget.scope != scope
+            or not _money_for(budget.daily_budget, scope)
+            or not _valid_reference(budget.reference, as_of,
+                                    earliest=as_of - timedelta(hours=policy.max_budget_age_hours))
+            or budget.reference.snapshot_hash != budget_snapshot_hash(budget)):
+        return hold("current_budget_unverified_stale_or_scope_mismatch")
+    try:
+        current = budget.daily_budget.amount
+        output["current_budget"] = output["new_budget"] = _output_amount(current)
+    except (ValueError, OverflowError):
+        return hold("invalid_budget_amount")
+    if current > policy.daily_budget_cap.amount:
+        return hold("current_budget_exceeds_operator_cap")
+    if not isinstance(request.events, Sequence) or not request.events or not request.source_reviews:
+        return hold("missing_reviewed_campaign_events")
+
+    # Do not invent a second contribution formula or event-review engine.
+    # Explicitly fail closed before the underlying dependency is available.
+    try:
+        from backend.economics.kernel import realized_contribution
+        from services.ecommerce_operator.reviewed_events import build_reviewed_event_statement
+        product_scope = scope.product_scope()
+    except ImportError:
+        return hold("reviewed_event_economics_dependency_unavailable")
+    try:
+        reviews = dict(request.source_reviews)
+        events = tuple(request.events)
+        for review in reviews.values():
+            if review.scope != product_scope or review.campaign_key != scope.campaign_key:
+                return hold("source_review_campaign_scope_mismatch")
+            if not (_valid_reference(review.source_reference, as_of, earliest=scope.period_close, reviewed=False)
+                    and _valid_reference(review.review_reference, as_of, earliest=scope.period_close)):
+                return hold("stale_or_unverified_campaign_source")
+        # Every event must carry explicit campaign identity, not merely share
+        # a product or be selected via a provider's reported ROAS.
+        for event in events:
+            if (not isinstance(event, Event) or event.workspace_id != scope.workspace_id
+                    or tuple(event.payload.get(key) for key in ("platform", "ad_account_ref", "campaign_id"))
+                    != scope.campaign_key):
+                return hold("campaign_event_scope_mismatch")
+        aggregation = build_reviewed_event_statement(
+            product_scope, events, reviews, campaign_key=scope.campaign_key,
+        )
+        if aggregation.blockers or aggregation.statement is None:
+            return hold("reviewed_campaign_event_reconciliation_failed")
+        if (aggregation.diagnostics.get("scope_basis") != "explicit_campaign_linked_reviewed_evidence"
+                or tuple(aggregation.statement.get("campaign_scope", ())) != scope.campaign_key):
+            return hold("campaign_reconciliation_scope_not_certified")
+        orders = aggregation.diagnostics.get("retained_paid_receipt_linked_orders")
+        if type(orders) is not int or orders < 0:
+            return hold("retained_paid_sample_unverified")
+        # These fields already passed canonical reviewed-event completeness,
+        # identity/deduplication and source-control reconciliation.
+        # Reuse the exact Decimal control totals validated by A rather than
+        # round-tripping the compatibility statement's float projections.
+        field_roles = {
+            "ground_truth_revenue": "payments", "refunds": "refunds", "chargebacks": "chargebacks",
+            "supplier_costs": "supplier_costs", "payment_fees": "payment_fees",
+            "other_variable_costs": "other_variable_costs", "actual_spend": "spend",
+        }
+        amounts = {field: reviews[role].expected_amount for field, role in field_roles.items()}
+        if not all(_money_for(value, scope) for value in amounts.values()):
+            return hold("invalid_reviewed_money_controls")
+        net_receipts, profit = realized_contribution(
+            amounts["ground_truth_revenue"], refunds=amounts["refunds"],
+            chargebacks=amounts["chargebacks"], supplier_costs=amounts["supplier_costs"],
+            payment_fees=amounts["payment_fees"], other_variable_costs=amounts["other_variable_costs"],
+            ad_spend=amounts["actual_spend"],
+        )
+        spend = amounts["actual_spend"].amount
+        margin = profit.divide(net_receipts.amount).amount if net_receipts.amount > 0 else None
+        roas = net_receipts.divide(spend).amount if spend > 0 else None
+        output.update(
+            economics_evidence="operator_reviewed_campaign_events", profit=_output_amount(profit.amount),
+            spend=_output_amount(spend), revenue=_output_amount(net_receipts.amount),
+            roas=_output_amount(roas), contribution_margin=_output_amount(margin),
+            retained_paid_orders=orders,
+        )
+        if orders < policy.minimum_retained_orders or spend < policy.minimum_observed_spend.amount:
+            return hold("insufficient_retained_order_or_spend_sample")
+        step = policy.max_change_fraction
+        if profit.amount < 0:
+            action = "scale_down"
+            proposed = budget.daily_budget.multiply(Decimal("1") - step).amount.quantize(
+                Decimal("0.01"), rounding=ROUND_UP)
+            reason = "negative reviewed contribution; bounded reduction proposal"
+        elif profit.amount > 0 and margin is not None and margin >= policy.minimum_contribution_margin:
+            action = "scale_up"
+            proposed = min(policy.daily_budget_cap.amount,
+                           budget.daily_budget.multiply(Decimal("1") + step).amount).quantize(
+                               Decimal("0.01"), rounding=ROUND_DOWN)
+            reason = "positive reviewed contribution meets the operator margin floor; bounded test proposal"
+        else:
+            action, proposed, reason = "maintain", current, "positive margin floor not demonstrated"
+        # Do not allow rounding to change direction or turn a hold into an action.
+        if (action == "scale_up" and proposed <= current
+                or action == "scale_down" and proposed >= current):
+            action, proposed, reason = "maintain", current, "budget cap or rounding leaves no change"
+        output.update(action=action, new_budget=_output_amount(proposed), reason=reason)
+        return output
+    except (AttributeError, KeyError, TypeError, ValueError, ArithmeticError):
+        # Old/malformed dependency or input is never a claim of measurement.
+        output.update(
+            economics_evidence="unavailable", profit=None, spend=None, revenue=None, roas=None,
+            contribution_margin=None, retained_paid_orders=None,
+        )
+        return hold("invalid_or_incompatible_reviewed_campaign_economics")
