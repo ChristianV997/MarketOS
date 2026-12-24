@@ -112,7 +112,7 @@ def test_tiktok_register_reports_unavailable_and_preserves_other_signals(monkeyp
     engine = SignalEngine()
     register(engine)
     assert any(s["name"] == "tiktok_organic" for s in engine._sources)
-    sample = {"product": "controlled sample", "source": "fixture", "score": 0.4}
+    sample = {"product": "controlled sample", "source": "manual_import", "score": 0.4}
     engine.register_source("controlled", lambda: [sample])
     with patch("requests.sessions.Session.request", side_effect=AssertionError("network forbidden")) as http:
         assert engine.get() == [sample]
