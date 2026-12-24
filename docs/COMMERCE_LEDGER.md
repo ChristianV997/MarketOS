@@ -139,3 +139,60 @@ there is no live write or new source-ingestion authority.
 - No changes to the two-audit-logs-on-purpose fork
   (`backend/events/log.py` vs `backend/orchestration/event_store.py`) —
   still out of scope, per `docs/COMMERCIAL_RUN_ENVELOPE.md`.
+
+### Reviewed canonical event reconciliation (offline)
+
+Use `services.ecommerce_operator.reviewed_events.reconcile_reviewed_events`
+with an existing `CommercialRunEnvelope`, `ContributionScope`, canonical
+`Event` rows, and separate `ReviewedEventSource` receipts per role. This is
+an additive read-only adapter into the reviewed statement service, not an
+event store or payment connector. To preview without writing the experiment
+artifact, use `build_reviewed_event_statement(scope, events, source_reviews)`.
+
+Mandatory roles: payments, refunds, chargebacks, payment_fees,
+supplier_costs, other_variable_costs, spend and claims. Every role requires
+a source-document `EvidenceRef`, an independent human-reviewed control
+`EvidenceRef`, an expected unique row count, expected tax-exclusive
+`Money` total in the exact scope currency, and the sorted tuple of
+`(event.event_id, event.replay_hash())` values. Zero-row sources require
+explicit reviewed count and amount of zero. Bind the independent review's
+`snapshot_hash` with `source_review_hash(role, review)`; review date must
+not predate the end of the scoped period. Source and review documents
+must be independently traceable; the hash binds the supplied records, not
+the truth of the external source document. A reviewer must independently
+resolve source completeness and ensure refunds and settled chargebacks
+are disjoint. Neither manual import alone nor fixture/simulated events
+can self-certify reviewed coverage.
+
+Canonical monetary row payloads contain `product_name`, `amount`,
+`currency`, `tax_basis` and row `evidence_ref` for the same source
+document. Merchant captures, refunds, settled chargebacks, and fee events
+carry provider, merchant account reference, order ID, transaction ID,
+and succeeded status; fees and reversals carry the linked capture
+transaction ID. Cost rows require order ID and cost ID with explicit
+coverage per captured order, including zero if reviewed. Ad-spend and
+platform claim rows require platform, ad-account reference, campaign ID,
+and distinct spend/claim IDs. Claims also carry an explicit merchant
+order ID. Identical event retries deduplicate; conflicting row identities,
+duplicate source transactions, foreign scope, orphan capture links,
+unsettled payments, and missing fee/cost coverage block profit. The
+retained-paid-order count is unique captured order IDs with positive
+net cash after joined reversals; it does not assert fully paid invoices,
+fulfillment or future refund immunity.
+
+Platform claims are first capped independently per linked gross captured
+order, then passed to the existing aggregate attribution helper. Raw
+claims before and after the per-order cap remain labeled in reconciliation
+diagnostics; a second, unrelated order cannot conceal overclaiming on
+the first. Claims from more than one campaign on the same order are
+reported as ambiguous—not independent campaign paid receipts, incremental
+lift, or causal attribution. Optional reviewed `LeadQualified` facts
+with a lead and conversation identifier can join an explicit payment
+conversation correlation prior to capture; the system counts only
+unambiguous reviewed links, never infers leads from PII, messages or a
+booking. A missing lead source yields unknown linked-lead count, not
+zero. A separate pure campaign-scoped preview requires an explicit
+`campaign_key=(platform, ad_account_ref, campaign_id)` on every review
+and independently reviewed row, including merchant and costs. Product
+evidence alone cannot clear a campaign preview. All outputs are advisory,
+and no production authority is conferred.

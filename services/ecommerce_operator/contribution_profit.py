@@ -50,6 +50,7 @@ def reconcile_contribution_profit(
     has_data: bool = True, chargebacks: float | None = None,
     other_variable_costs: float | None = None, scope: ContributionScope | None = None,
     evidence: Mapping[str, ScopedContributionEvidence] | None = None,
+    _event_aggregation: Mapping[str, Any] | None = None,
 ) -> ContributionProfitResult:
     """Ground truth is gross captures; refunds/chargebacks are separate disjoint amounts.
 
@@ -112,6 +113,8 @@ def reconcile_contribution_profit(
         evidence_blockers=blockers, reconciliation={"reason": "unverified_measurement", "applied": False},
     )
     if blockers:
+        if _event_aggregation is not None:
+            result.reconciliation["reviewed_event_aggregation"] = dict(_event_aggregation)
         return _save(envelope, result)
     try:
         from backend.metrics.attribution import reconcile_revenue
@@ -153,10 +156,13 @@ def reconcile_contribution_profit(
             has_data=has_data, measurement_scope=scope.to_dict(), evidence_ids=ids,
             evidence_blockers=["reconciliation_failed"], reconciliation={"reason": "reconciliation_failed", "applied": False},
         )
+    if _event_aggregation is not None:
+        result.reconciliation["reviewed_event_aggregation"] = dict(_event_aggregation)
     return _save(envelope, result)
 
 
-def reconcile_reviewed_statement(envelope: CommercialRunEnvelope, statement: Mapping[str, Any]) -> ContributionProfitResult:
+def reconcile_reviewed_statement(envelope: CommercialRunEnvelope, statement: Mapping[str, Any], *,
+                                 _event_aggregation: Mapping[str, Any] | None = None) -> ContributionProfitResult:
     """Offline operator-reviewed statement adapter for the existing Python service."""
     try:
         if not isinstance(statement, Mapping) or set(statement) - (set(_FIELDS) | {"scope", "evidence"}):
@@ -173,7 +179,8 @@ def reconcile_reviewed_statement(envelope: CommercialRunEnvelope, statement: Map
             product_name=(envelope.inputs or {}).get("product_name", ""),
             evidence_blockers=["invalid_reviewed_statement"],
         ))
-    return reconcile_contribution_profit(envelope, **values, scope=scope, evidence=evidence)
+    return reconcile_contribution_profit(envelope, **values, scope=scope, evidence=evidence,
+                                         _event_aggregation=_event_aggregation)
 
 
 def from_ledger(envelope: CommercialRunEnvelope) -> ContributionProfitResult:
