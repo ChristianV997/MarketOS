@@ -5,7 +5,6 @@ uses contribution profit, not ROAS alone.
 """
 import backend.core.persistence as pers
 import pytest
-from services.ecommerce_operator.contribution_profit import reconcile_contribution_profit
 from services.ecommerce_operator.experiment import create_commerce_experiment
 from services.ecommerce_operator.launch_guard import evaluate_launch_readiness
 from services.ecommerce_operator.scale_decision import make_kill_scale_decision
@@ -19,6 +18,15 @@ def _isolated(monkeypatch, tmp_path):
 
 def _envelope_with_kill_criteria(**kill_criteria):
     return create_commerce_experiment("Widget", kill_criteria=kill_criteria)
+
+
+def _reviewed(env, *, roas=3.0, **metrics):
+    return ContributionProfitResult(
+        product_name="Widget", measurement_verified=True,
+        measurement_scope={"workspace_id": env.workspace_id, "product_name": "Widget", "currency": "USD"},
+        decision_roas=roas, **dict({"actual_spend": 5.0, "contribution_profit": 10.0,
+                                  "contribution_margin": 0.1, "actual_orders": 25}, **metrics),
+    )
 
 
 class TestBlockedDecision:
@@ -35,8 +43,7 @@ class TestBlockedDecision:
 class TestKillDecision:
     def test_negative_contribution_profit_kills_regardless_of_roas(self):
         env = _envelope_with_kill_criteria(min_roas=1.0)
-        contribution = ContributionProfitResult(
-            product_name="Widget", actual_spend=100.0, contribution_profit=-50.0, contribution_margin=-0.1,
+        contribution = _reviewed(env, roas=5.0, actual_spend=100.0, contribution_profit=-50.0, contribution_margin=-0.1,
         )
         # High ROAS alone must not save it — this is the "not just ROAS" requirement.
         decision = make_kill_scale_decision(env, contribution, roas=5.0)
@@ -44,8 +51,7 @@ class TestKillDecision:
 
     def test_auto_kill_raw_signal_kills(self):
         env = _envelope_with_kill_criteria(min_roas=0.5)
-        contribution = ContributionProfitResult(
-            product_name="Widget", actual_spend=50.0, contribution_profit=10.0, contribution_margin=0.05,
+        contribution = _reviewed(env, roas=0.5, actual_spend=50.0, contribution_profit=10.0, contribution_margin=0.05,
         )
         # spend > 10 and roas < 0.8 triggers agents.auto_kill.should_kill
         decision = make_kill_scale_decision(env, contribution, roas=0.5)
@@ -55,8 +61,7 @@ class TestKillDecision:
 class TestIterateOfferDecision:
     def test_low_contribution_margin_iterates_offer_not_creative(self):
         env = _envelope_with_kill_criteria(min_roas=0.5, min_contribution_margin=0.2)
-        contribution = ContributionProfitResult(
-            product_name="Widget", actual_spend=5.0, contribution_profit=5.0, contribution_margin=0.05,
+        contribution = _reviewed(env, roas=2.0, actual_spend=5.0, contribution_profit=5.0, contribution_margin=0.05,
         )
         decision = make_kill_scale_decision(env, contribution, roas=2.0)
         assert decision.decision == "iterate_offer"
@@ -65,9 +70,7 @@ class TestIterateOfferDecision:
 class TestIterateCreativeDecision:
     def test_low_roas_with_good_margin_iterates_creative(self):
         env = _envelope_with_kill_criteria(min_roas=2.0, min_contribution_margin=0.05)
-        contribution = ContributionProfitResult(
-            product_name="Widget", actual_spend=5.0, contribution_profit=20.0, contribution_margin=0.4,
-        )
+        contribution = _reviewed(env, roas=1.0, actual_spend=5.0, contribution_profit=20.0, contribution_margin=0.4)
         decision = make_kill_scale_decision(env, contribution, roas=1.0)
         assert decision.decision == "iterate_creative"
 
@@ -75,8 +78,7 @@ class TestIterateCreativeDecision:
 class TestContinueTestDecision:
     def test_insufficient_orders_continues_test(self):
         env = _envelope_with_kill_criteria(min_roas=0.5, min_contribution_margin=0.05)
-        contribution = ContributionProfitResult(
-            product_name="Widget", actual_spend=5.0, contribution_profit=20.0,
+        contribution = _reviewed(env, actual_spend=5.0, contribution_profit=20.0,
             contribution_margin=0.4, actual_orders=3,
         )
         decision = make_kill_scale_decision(env, contribution, roas=3.0)
@@ -86,8 +88,7 @@ class TestContinueTestDecision:
 class TestScaleApprovedDecision:
     def test_strong_metrics_and_evidence_scale_approved(self):
         env = _envelope_with_kill_criteria(min_roas=0.5, min_contribution_margin=0.05)
-        contribution = ContributionProfitResult(
-            product_name="Widget", actual_spend=5.0, contribution_profit=100.0,
+        contribution = _reviewed(env, actual_spend=5.0, contribution_profit=100.0,
             contribution_margin=0.4, actual_orders=25,
         )
         decision = make_kill_scale_decision(env, contribution, roas=3.0)
@@ -101,8 +102,7 @@ class TestScaleCautiouslyDecision:
             lambda amount: {"allowed": True, "adjusted_amount": amount / 2, "reason": "daily_cap_reached", "triggered_cap": "daily"},
         )
         env = _envelope_with_kill_criteria(min_roas=0.5, min_contribution_margin=0.05)
-        contribution = ContributionProfitResult(
-            product_name="Widget", actual_spend=5.0, contribution_profit=100.0,
+        contribution = _reviewed(env, actual_spend=5.0, contribution_profit=100.0,
             contribution_margin=0.4, actual_orders=25,
         )
         decision = make_kill_scale_decision(env, contribution, roas=3.0, proposed_scale_amount=100.0)
@@ -112,20 +112,20 @@ class TestScaleCautiouslyDecision:
 class TestDecisionReasonAndOutputsAndNeverRaises:
     def test_decision_reason_is_nonempty_string(self):
         env = _envelope_with_kill_criteria(min_roas=0.5)
-        contribution = ContributionProfitResult(product_name="Widget", contribution_profit=10.0)
+        contribution = _reviewed(env, roas=1.0, contribution_profit=10.0)
         decision = make_kill_scale_decision(env, contribution, roas=1.0)
         assert isinstance(decision.decision_reason, str) and decision.decision_reason
 
     def test_decision_recorded_on_envelope_outputs(self):
         env = _envelope_with_kill_criteria(min_roas=0.5)
-        contribution = ContributionProfitResult(product_name="Widget", contribution_profit=10.0, actual_orders=25)
+        contribution = _reviewed(env, contribution_profit=10.0, actual_orders=25)
         decision = make_kill_scale_decision(env, contribution, roas=3.0)
         assert env.outputs["scale_decision"] == decision.to_dict()
 
     def test_never_raises_when_auto_kill_check_fails(self, monkeypatch):
         monkeypatch.setattr("agents.auto_kill.should_kill", lambda event: (_ for _ in ()).throw(RuntimeError("boom")))
         env = _envelope_with_kill_criteria(min_roas=0.5)
-        contribution = ContributionProfitResult(product_name="Widget", contribution_profit=10.0, actual_orders=25)
+        contribution = _reviewed(env, contribution_profit=10.0, actual_orders=25)
         decision = make_kill_scale_decision(env, contribution, roas=3.0)
         assert decision.decision in (
             "kill", "iterate_offer", "iterate_creative", "continue_test", "scale_cautiously", "scale_approved",

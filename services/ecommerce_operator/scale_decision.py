@@ -11,6 +11,7 @@ scale_approved, blocked.
 from __future__ import annotations
 
 import logging
+import math
 import os
 
 from backend.experiments.audit_log import log_transition
@@ -39,17 +40,42 @@ def make_kill_scale_decision(
     min_contribution_margin = kill_criteria.get("min_contribution_margin", 0.0)
     max_spend_before_kill = kill_criteria.get("max_spend_before_kill", 0.0)
 
+    # Ignore unscoped platform ROAS from callers. Only measured product scope is advisory-ready.
+    roas = contribution.decision_roas if contribution.measurement_verified else None
+    scope = contribution.measurement_scope or {}
+    evidence_ready = (
+        contribution.measurement_verified and not contribution.evidence_blockers
+        and scope.get("workspace_id") == envelope.workspace_id
+        and scope.get("product_name") == (envelope.inputs or {}).get("product_name")
+        and all(isinstance(v, (float, int)) and not isinstance(v, bool) and math.isfinite(v)
+                for v in (contribution.actual_spend, contribution.contribution_profit,
+                          contribution.contribution_margin, roas))
+        and type(contribution.actual_orders) is int and contribution.actual_orders >= 0
+        and contribution.actual_spend > 0 and roas >= 0
+    )
     raw_kill_signal = False
-    try:
-        from agents.auto_kill import should_kill
-        raw_kill_signal = should_kill({"spend": contribution.actual_spend, "roas": roas})
-    except Exception as exc:  # noqa: BLE001
-        _log.debug("scale_decision_auto_kill_check_failed error=%s", exc)
+    if evidence_ready:
+        try:
+            from agents.auto_kill import should_kill
+            raw_kill_signal = should_kill({"spend": contribution.actual_spend, "roas": roas})
+        except Exception as exc:  # noqa: BLE001
+            _log.debug("scale_decision_auto_kill_check_failed error=%s", exc)
 
     if envelope.status == "blocked":
         decision, reason, next_action = "blocked", (
             "; ".join(envelope.blocked_reasons) or "launch readiness not met"
         ), "resolve blocked_reasons and re-evaluate launch readiness"
+
+    elif not evidence_ready:
+        decision, reason, next_action = "blocked", (
+            "; ".join(contribution.evidence_blockers) or "reviewed contribution and scoped ROAS required"
+        ), "reconcile complete product-period evidence before deciding"
+
+    elif not isinstance(proposed_scale_amount, (int, float)) or isinstance(proposed_scale_amount, bool) or not math.isfinite(proposed_scale_amount) or proposed_scale_amount < 0:
+        decision, reason, next_action = "blocked", "invalid proposed scale amount", "supply a nonnegative finite amount"
+
+    elif proposed_scale_amount > 0 and scope.get("currency") != "USD":
+        decision, reason, next_action = "blocked", "risk gate requires USD amounts", "review explicit currency conversion before scale-up"
 
     elif (
         raw_kill_signal
@@ -85,8 +111,11 @@ def make_kill_scale_decision(
                 risk_check = check_spend(proposed_scale_amount)
             except Exception as exc:  # noqa: BLE001
                 _log.debug("scale_decision_risk_gate_check_failed error=%s", exc)
+                risk_check = {"allowed": False, "adjusted_amount": 0.0, "reason": "risk_gate_unavailable"}
 
-        if not risk_check["allowed"] or risk_check["adjusted_amount"] < proposed_scale_amount:
+        if not risk_check["allowed"]:
+            decision, reason, next_action = "blocked", f"risk gate denied scale-up: {risk_check['reason']}", "do not scale"
+        elif risk_check["adjusted_amount"] < proposed_scale_amount:
             decision, next_action = "scale_cautiously", (
                 f"scale to {risk_check['adjusted_amount']:.2f} instead of {proposed_scale_amount:.2f}"
             )
