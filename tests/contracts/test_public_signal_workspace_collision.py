@@ -22,18 +22,42 @@ WORKSPACE_BETA = "synthetic-workspace-beta"
 
 
 class _FakeQuery:
-    """Models the current canonical_events primary key: upsert replaces the row with the same event_id."""
+    """Models both legacy overwrite and explicit no-overwrite canonical upsert."""
 
     def __init__(self, rows):
         self.rows = rows
+        self.filters = {}
+        self.pending = None
+        self.ignore_duplicates = False
 
-    def upsert(self, row, on_conflict=None):
-        self.rows[:] = [existing for existing in self.rows if existing["event_id"] != row["event_id"]]
-        self.rows.append(dict(row))
+    def upsert(self, row, on_conflict=None, ignore_duplicates=False, returning="representation"):
+        assert on_conflict == "event_id" and returning == "representation"
+        self.pending = dict(row)
+        self.ignore_duplicates = ignore_duplicates
+        return self
+
+    def select(self, _columns):
+        return self
+
+    def eq(self, key, value):
+        self.filters[key] = value
+        return self
+
+    def limit(self, _value):
         return self
 
     def execute(self):
-        return None
+        if self.pending is not None:
+            if self.ignore_duplicates and any(
+                row["event_id"] == self.pending["event_id"] for row in self.rows
+            ):
+                return {"data": []}
+            self.rows[:] = [row for row in self.rows if row["event_id"] != self.pending["event_id"]]
+            self.rows.append(self.pending)
+            return {"data": [self.pending]}
+        return {"data": [row for row in self.rows if all(
+            row.get(key) == value for key, value in self.filters.items()
+        )]}
 
 
 class _FakeClient:
@@ -66,7 +90,7 @@ def test_supabase_second_workspace_does_not_reassign_first_workspace_row():
 
 
 def test_supabase_same_adapter_never_reports_other_workspace_write_as_idempotent():
-    """One adapter instance: the in-memory _known_ids shortcut must not treat another workspace's write as a replay."""
+    """One adapter instance: another workspace's write must not be treated as a replay."""
     repository = SupabaseEventRepository(client=_FakeClient())
     signal = _signals()[0]
     repository.append(public_signal_event(signal, WORKSPACE_ALPHA, cache_status="fixture"))
