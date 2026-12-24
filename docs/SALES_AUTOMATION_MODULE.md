@@ -146,3 +146,85 @@ does not persist or export customer transcripts, create a second event
 store, or contact a provider. A production CRM, authenticated inbox,
 cross-channel identity, and permission-enforced sending remain separate
 integration work. Do not supply raw customer transcripts to the CLI.
+
+### Signed Chatwoot normalization (sprint 2)
+
+`services.sales_automation.chatwoot_ingress.normalize_signed_chatwoot_inbound`
+is the local adapter from signed provider request bytes to the same canonical
+`sales.inbound_message` Event already consumed by the replay projection.
+
+The adapter follows Chatwoot's [official webhook verification guide](https://app.chatwoot.com/hc/user-guide/articles/1677693021-how-to-use-webhooks)
+and [webhook API reference](https://developers.chatwoot.com/api-reference/webhooks/add-a-webhook):
+HMAC-SHA256 over the timestamp header, a period, and the exact raw body,
+compared in constant time against the prefixed signature header. Signed
+timestamps older than five minutes or more than sixty seconds in the future
+are rejected. The provider delivery ID is optional and is not part of the
+signature; it is never trusted for replay identity. Installation support
+for signatures must be confirmed against the actual deployed version before
+use; older or unsigned installations have **no fallback**. The source dossier
+pin is not evidence that the real client installation has this feature.
+
+The [message event source](https://github.com/chatwoot/chatwoot/blob/develop/app/models/message.rb)
+and [conversation presenter](https://github.com/chatwoot/chatwoot/blob/develop/app/presenters/conversations/event_data_presenter.rb)
+confirm the message-root and nested conversation fields. A trusted caller
+preselects `ChatwootInboxBinding` containing the existing PilotInbox,
+installation reference and provider account/inbox IDs. It provides
+verification material and a separate, stable identity HMAC key from
+authorized private configuration. Neither can come from request contents.
+The message root account/inbox, conversation inbox/channel and contact
+inbox/sender must be consistent with that mapping. This is a text-only
+allowlist for WhatsApp, Instagram, Facebook Messenger, email and web widget;
+private/outgoing messages, message updates, non-text content, attachments,
+unknown channels and incomplete/conflicting mappings fail closed. Rich email,
+attachment and other channel handling need their own reviewed contracts.
+
+Provider contact, conversation and message IDs are transformed into
+workspace/installation/account/inbox/channel-scoped keyed aliases. The
+canonical Event actor is the existing stable lead identity, and both
+aggregate ID and correlation ID are the existing replay's conversation
+identity. The latter can be explicitly linked to an independently observed
+merchant/payment Event by an authorized operator; it is not proof of booking,
+sale or payment. Changing the scoped binding or identity key changes aliases;
+do not rotate the identity key with webhook verification material without a
+reviewed identity migration preserving consent/suppression.
+
+The adapter uses the authenticated message root, not the mutable nested
+conversation messages/history. Equivalent retries with different signatures,
+receipts or nested snapshots normalize identically. The keyed commitment to
+the original bounded message text detects a conflicting retry even when the
+changed text is removed by contact-detail redaction. Existing replay checks
+conflicts and deduplicates, but provides no durable ingestion/replay store.
+Authentication receipt time is distinct from provider message occurrence time;
+the latter controls the review window, so fresh delivery of an old message
+does not reopen it. Scope identifiers, raw body, received signatures,
+nested contact data and provider metadata are not copied into review output.
+Basic email/phone/link redaction minimizes obvious contact details in the
+text used for qualification; **it is not anonymization**, and free text may
+still contain sensitive data. Treat the normalized Event as confidential and
+transient; never persist its text to client-external artifacts or logs.
+
+The existing `sales-bot-replay --fixture` CLI also accepts the signed
+synthetic fixture format: `inbox`, `chatwoot_binding` (installation_ref,
+account_id, provider_inbox_id), `approved_faq_context`, `as_of` and
+`signed_deliveries` (each `raw_body` UTF-8 string, `headers` and
+`received_at` UTC epoch seconds). Optional `consent_events` are
+synthetic operator consent records only; unsigned inbound events are rejected.
+The harness uses publicly known toy signing bytes `bytes(range(32))` and
+identity bytes `bytes(reversed(range(32)))`, never reads real credentials,
+and labels this result `synthetic_signed_fixture_only`. Run the checked-in fixture:
+
+```
+python -m marketos.cli services sales-bot-replay --fixture tests/services/test_sales_automation/fixtures/signed_chatwoot_replay.json
+```
+
+The test
+`tests/services/test_sales_automation/test_chatwoot_ingress.py` builds
+and signs a synthetic raw body, exercises this CLI through the existing
+review projection and covers tampering, freshness and cross-scope rejection.
+
+There is no mounted webhook route, network access, live-provider validation,
+durable authenticity/consent store or send action in this adapter. Real
+ingestion must establish a trusted server-side binding, reject ambiguous
+duplicate HTTP signature headers, enforce retention/access rules and
+transactional deduplication in the canonical event repository before any
+production deployment.

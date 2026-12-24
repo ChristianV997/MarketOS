@@ -114,6 +114,7 @@ def _validate_events(events: Sequence[Event], inbox: PilotInbox, as_of: float) -
     """Validate the full replay before projecting drafts; reject conflicts and collapse equivalent retries."""
     seen: dict[str, str] = {}
     messages: dict[str, tuple[object, ...]] = {}
+    conversation_contacts: dict[str, str] = {}
     ordered: list[Event] = []
     duplicates = 0
     for event in sorted(events, key=lambda e: (e.occurred_at, e.event_id)):
@@ -131,6 +132,13 @@ def _validate_events(events: Sequence[Event], inbox: PilotInbox, as_of: float) -
         conversation_id = _token(payload.get("conversation_id"))
         if event.aggregate_id != inbox.conversation_id(contact_id, conversation_id):
             raise ValueError("sales event aggregate mismatch")
+        if event.correlation_id is not None and event.correlation_id != event.aggregate_id:
+            raise ValueError("sales event correlation mismatch")
+        if event.actor is not None and event.actor != inbox.lead_id(contact_id):
+            raise ValueError("sales event actor mismatch")
+        prior_contact = conversation_contacts.setdefault(conversation_id, contact_id)
+        if prior_contact != contact_id:
+            raise ValueError("conflicting sales conversation contact")
         event_hash = event.replay_hash()
         if event.event_id in seen:
             if seen[event.event_id] != event_hash:
@@ -146,7 +154,7 @@ def _validate_events(events: Sequence[Event], inbox: PilotInbox, as_of: float) -
             message = payload.get("message")
             if not isinstance(message, str) or not message.strip() or len(message) > 4000:
                 raise ValueError("invalid bounded inbound text")
-            fingerprint = (contact_id, conversation_id, message, event.occurred_at)
+            fingerprint = (contact_id, conversation_id, message, event.occurred_at, event.metadata.get("source_text_commitment"))
             if message_id in messages:
                 if messages[message_id] != fingerprint:
                     raise ValueError("conflicting provider message identity")

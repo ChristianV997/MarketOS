@@ -89,7 +89,7 @@ def test_opt_out_suppresses_prior_drafts_and_new_conversations_for_same_contact(
     stopped = event("2", conversation="conv-b", message="Please unsubscribe me", ts=200)
     later = event("3", conversation="conv-c", message="Hi", ts=300)
     regrant = event("new-consent", consent=True, ts=400)
-    result = replay([initial, later, regrant, stopped, consent, event("other", contact="other")])
+    result = replay([initial, later, regrant, stopped, consent, event("other", contact="other", conversation="conv-other")])
     same_lead = [review for review in result["reviews"] if review["lead_id"] == INBOX.lead_id("lead-a")]
     assert len(same_lead) == 3
     for review in same_lead:

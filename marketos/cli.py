@@ -201,12 +201,43 @@ def _cmd_sales_bot_replay(args: argparse.Namespace) -> int:
         issuer="fixture", subject="fixture-operator", workspace_id=inbox.workspace_id,
         workspace_type="internal", display_name="Synthetic operator", role=INTERNAL_OPERATOR,
     )
+    if "signed_deliveries" in fixture:
+        from services.sales_automation.chatwoot_ingress import (
+            ChatwootInboxBinding,
+            normalize_signed_chatwoot_inbound,
+        )
+
+        # Public synthetic materials only. Real credential input is neither
+        # accepted by this harness nor read from the environment.
+        if "events" in fixture or not isinstance(fixture["signed_deliveries"], list):
+            raise ValueError("signed fixture requires signed deliveries and optional consent events")
+        deliveries = fixture["signed_deliveries"]
+        if not 0 < len(deliveries) <= 100:
+            raise ValueError("signed fixture delivery count outside bounds")
+        binding = ChatwootInboxBinding(inbox=inbox, **fixture["chatwoot_binding"])
+        normalized = []
+        for delivery in deliveries:
+            if delivery["received_at"] > fixture["as_of"]:
+                raise ValueError("signed fixture receipt after replay time")
+            normalized.append(normalize_signed_chatwoot_inbound(
+                delivery["raw_body"].encode("utf-8"), delivery["headers"], binding=binding,
+                signing_material=bytes(range(32)), identity_material=bytes(reversed(range(32))),
+                now=delivery["received_at"],
+            ))
+        consent_events = [Event.from_dict(row) for row in fixture.get("consent_events", [])]
+        if any(event.event_type != "sales.outreach_consent" for event in consent_events):
+            raise ValueError("signed fixture cannot contain unsigned inbound events")
+        events = normalized + consent_events
+        evidence = "synthetic_signed_fixture_only"
+    else:
+        events = [Event.from_dict(row) for row in fixture["events"]]
+        evidence = "synthetic_fixture_only"
     result = replay_supervised_inbox(
-        [Event.from_dict(row) for row in fixture["events"]],
+        events,
         access=access, inbox=inbox, approved_faq_context=fixture["approved_faq_context"],
         as_of=fixture["as_of"],
     )
-    result["evidence"] = "synthetic_fixture_only"
+    result["evidence"] = evidence
     print(json.dumps(result, indent=2, ensure_ascii=False))
     return 0
 
