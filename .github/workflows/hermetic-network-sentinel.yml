@@ -1,0 +1,62 @@
+name: Hermetic Network Sentinel
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/hermetic-network-sentinel.yml'
+      - 'scripts/ci/hermetic_network_sentinel.py'
+
+permissions:
+  contents: read
+
+jobs:
+  sentinel:
+    # This is an isolated feasibility probe, not a replacement for CI tests.
+    if: github.head_ref == 'codex/restore-managed-growth-ci-baseline' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      # Resolved from the prior successful MarketOS container-smoke run.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/ci/hermetic_network_sentinel.py
+          sparse-checkout-cone-mode: false
+
+      - name: Verify isolated runtime feasibility (synthetic only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Same reviewed Python 3.12-slim digest used by the earlier successful
+          # MarketOS container-smoke job; pull occurs before the isolated run.
+          image='docker.io/library/python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76'
+          docker pull "$image"
+          source_path="$GITHUB_WORKSPACE/scripts/ci/hermetic_network_sentinel.py"
+          test -f "$source_path"
+          test ! -L "$source_path"
+          test "$(realpath "$source_path")" = "$source_path"
+          # This synthetic host variable must never be inherited by the probe.
+          export MARKETOS_SENTINEL_HOST_CANARY=synthetic-only
+          container=$(docker create --network none --read-only \
+            --cap-drop ALL --security-opt no-new-privileges:true \
+            --user 65534:65534 --pids-limit 64 --memory 128m --cpus 1 \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777 \
+            --mount "type=bind,source=$source_path,target=/sentinel.py,readonly" \
+            --entrypoint /usr/bin/env "$image" \
+            -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp LANG=C.UTF-8 \
+            /usr/local/bin/python -IB /sentinel.py)
+          trap 'docker rm -f "$container" >/dev/null' EXIT
+          test "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$container")" = none
+          test "$(docker inspect --format '{{.HostConfig.ReadonlyRootfs}}' "$container")" = true
+          test "$(docker inspect --format '{{.Config.User}}' "$container")" = 65534:65534
+          test "$(docker inspect --format '{{json .HostConfig.CapDrop}}' "$container")" = '["ALL"]'
+          test "$(docker inspect --format '{{json .HostConfig.SecurityOpt}}' "$container")" = '["no-new-privileges:true"]'
+          docker inspect --format '{{json .Mounts}}' "$container" | jq -e '
+            ([.[] | select(.Type == "bind")] | length == 1)
+            and ([.[] | select(.Type == "bind")] | .[0].Destination == "/sentinel.py" and .[0].RW == false)
+            and (all(.[]; .Type == "bind" or .Type == "tmpfs"))
+          ' >/dev/null
+          docker start --attach "$container"
+          test "$(docker inspect --format '{{.State.ExitCode}}' "$container")" = 0
