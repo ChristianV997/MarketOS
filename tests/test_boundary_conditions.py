@@ -39,7 +39,7 @@ class TestBudgetScalingExactBoundaries:
         cid = f"c_{uuid.uuid4().hex[:8]}"
         _seed(cid, spend=50.0, revenue=100.0)  # ROAS exactly 2.0
         monkeypatch.setattr(bs, "_test_budgets", {cid: 40.0}, raising=False)
-        d = _decision_for(bs.compute_scaling_decisions(), cid)
+        d = _decision_for(bs.compute_scaling_decisions(shadow_simulation=True), cid)
         assert d["action"] == "maintain"  # rule is roas > 2.0, not >=
         assert d["new_budget"] == 40.0
 
@@ -47,21 +47,21 @@ class TestBudgetScalingExactBoundaries:
         cid = f"c_{uuid.uuid4().hex[:8]}"
         _seed(cid, spend=50.0, revenue=100.5)  # ROAS 2.01
         monkeypatch.setattr(bs, "_test_budgets", {cid: 40.0}, raising=False)
-        d = _decision_for(bs.compute_scaling_decisions(), cid)
+        d = _decision_for(bs.compute_scaling_decisions(shadow_simulation=True), cid)
         assert d["action"] == "scale_up"
 
     def test_roas_exactly_1_0_is_maintain(self, isolated, monkeypatch):
         cid = f"c_{uuid.uuid4().hex[:8]}"
         _seed(cid, spend=50.0, revenue=50.0)  # ROAS exactly 1.0 (breakeven)
         monkeypatch.setattr(bs, "_test_budgets", {cid: 40.0}, raising=False)
-        d = _decision_for(bs.compute_scaling_decisions(), cid)
+        d = _decision_for(bs.compute_scaling_decisions(shadow_simulation=True), cid)
         assert d["action"] == "maintain"
 
     def test_roas_exactly_0_5_is_scale_down_not_kill(self, isolated, monkeypatch):
         cid = f"c_{uuid.uuid4().hex[:8]}"
         _seed(cid, spend=100.0, revenue=50.0)  # ROAS exactly 0.5
         monkeypatch.setattr(bs, "_test_budgets", {cid: 40.0}, raising=False)
-        d = _decision_for(bs.compute_scaling_decisions(), cid)
+        d = _decision_for(bs.compute_scaling_decisions(shadow_simulation=True), cid)
         assert d["action"] == "scale_down"  # rule is roas >= 0.5, not just > 0.5
         assert d["new_budget"] == 20.0
 
@@ -69,7 +69,7 @@ class TestBudgetScalingExactBoundaries:
         cid = f"c_{uuid.uuid4().hex[:8]}"
         _seed(cid, spend=100.0, revenue=49.0)  # ROAS 0.49
         monkeypatch.setattr(bs, "_test_budgets", {cid: 40.0}, raising=False)
-        d = _decision_for(bs.compute_scaling_decisions(), cid)
+        d = _decision_for(bs.compute_scaling_decisions(shadow_simulation=True), cid)
         assert d["action"] == "kill"
 
     def test_spend_exactly_at_min_threshold_makes_a_decision(self, isolated, monkeypatch):
@@ -77,7 +77,7 @@ class TestBudgetScalingExactBoundaries:
         cid = f"c_{uuid.uuid4().hex[:8]}"
         _seed(cid, spend=20.0, revenue=10.0)  # exactly at threshold
         monkeypatch.setattr(bs, "_test_budgets", {cid: 40.0}, raising=False)
-        decisions = bs.compute_scaling_decisions()
+        decisions = bs.compute_scaling_decisions(shadow_simulation=True)
         assert any(d["campaign_id"] == cid for d in decisions)
 
 
@@ -93,7 +93,7 @@ class TestZeroAndNegativeInputs:
         cid = f"c_{uuid.uuid4().hex[:8]}"
         _seed(cid, spend=0.0, revenue=0.0)
         monkeypatch.setattr(bs, "_test_budgets", {cid: 40.0}, raising=False)
-        decisions = bs.compute_scaling_decisions()
+        decisions = bs.compute_scaling_decisions(shadow_simulation=True)
         assert not any(d["campaign_id"] == cid for d in decisions)
 
     def test_negative_revenue_chargeback_does_not_crash(self, isolated):
@@ -109,7 +109,7 @@ class TestZeroAndNegativeInputs:
         cid = f"c_{uuid.uuid4().hex[:8]}"
         _seed(cid, spend=50.0, revenue=-20.0)
         monkeypatch.setattr(bs, "_test_budgets", {cid: 40.0}, raising=False)
-        d = _decision_for(bs.compute_scaling_decisions(), cid)
+        d = _decision_for(bs.compute_scaling_decisions(shadow_simulation=True), cid)
         assert d["action"] == "kill"
         assert d["new_budget"] == 0.0
 
