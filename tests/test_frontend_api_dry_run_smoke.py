@@ -169,13 +169,11 @@ def test_read_only_readiness_rejects_mutation_methods(smoke_client):
     _assert_no_secret(response.text)
 
 
-def test_missing_cockpit_action_is_safe_not_found(smoke_client):
+def test_unconfigured_cockpit_read_fails_closed(smoke_client):
     response = smoke_client.get("/api/cockpit/actions/missing-smoke-action")
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["status"] == "not_found"
-    assert payload["action_id"] == "missing-smoke-action"
-    _assert_no_secret(payload)
+    assert response.status_code == 503
+    assert response.json() == {"detail": {"code": "identity_provider_unavailable"}}
+    _assert_no_secret(response.json())
 
 
 def test_dry_run_commerce_cycle_remains_offline(smoke_client):
