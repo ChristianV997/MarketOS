@@ -96,7 +96,7 @@ review per conversation. It does not accept raw webhooks, send messages,
 make provider changes, book appointments, close deals, or count payments.
 
 An internal caller supplies server-resolved `WorkspaceAccess` with the
-internal operator role and independently configured `PilotInbox` (workspace,
+internal workspace type, internal operator role and independently configured `PilotInbox` (workspace,
 opaque inbox identifier, channel, vertical and approved FAQ context
 reference). Workspace identities must match. The input must be a complete
 bounded history for that inbox. A production integration must separately
@@ -116,7 +116,11 @@ identifiers (not emails, telephone numbers, or names).
   identifiers plus explicit Boolean `granted` and opaque `evidence_ref`.
   Inbound payload flags never convey consent. Recognized opt-out text and
   consent revocation suppress the lead across this inbox's conversations;
-  grants cannot silently resume an opted-out lead in this replay.
+  grants cannot silently resume an opted-out lead in this replay. The
+  conservative command recognizer includes STOP ALL/STOPALL, unsubscribe all,
+  remove me and explicit Spanish equivalents, including common punctuation and
+  Unicode width variants. It is not comprehensive natural-language consent
+  classification; durable explicit revocation remains necessary.
 
 Equivalent retries are deduplicated by event and provider message ID;
 conflicting retries fail closed. Qualification uses source timestamps.

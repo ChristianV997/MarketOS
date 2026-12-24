@@ -4,10 +4,12 @@ from __future__ import annotations
 import json
 import math
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Mapping, Sequence
 
 from backend.contracts.events import Event
+from backend.identity.repository import OWNER_TYPE
 from backend.identity.roles import INTERNAL_OPERATOR
 from backend.identity.workspaces import WorkspaceAccess
 from backend.vector.normalization import deterministic_id
@@ -103,10 +105,18 @@ def _approved_faq(context: Mapping[str, str]) -> dict[str, str]:
 
 
 def _is_opt_out(message: str) -> bool:
+    # Normalize common command punctuation, whitespace and full-width letters
+    # without treating a phrase such as "stop all the noise" as a command.
+    normalized = unicodedata.normalize("NFKC", message).casefold().strip()
+    command = " ".join(normalized.strip(".!?¡¿").split())
     return (
-        message.strip().casefold().strip(".!?") in {"stop", "cancel", "end", "baja", "salir", "unsubscribe"}
-        or bool(re.match(r"^(?:stop|unsubscribe|baja)(?:\s+please|\s+por favor)?[.!?]?$", message.strip(), re.I))
-        or bool(_OPT_OUT.search(message))
+        command in {
+            "stop", "stopall", "stop all", "cancel", "end", "baja", "salir",
+            "unsubscribe", "unsubscribe all", "remove me", "no más mensajes",
+            "no mas mensajes", "cancelar suscripción", "cancelar suscripcion",
+        }
+        or bool(re.fullmatch(r"(?:stop(?: all)?|stopall|unsubscribe(?: all)?|baja)(?: please| por favor)?", command))
+        or bool(_OPT_OUT.search(normalized))
     )
 
 
@@ -220,7 +230,8 @@ def replay_supervised_inbox(
     The CLI is a synthetic-fixture harness, not a live authorization path.
     No persistence, sending, provider operations, or bookings occur.
     """
-    if not isinstance(access, WorkspaceAccess) or access.role != INTERNAL_OPERATOR or access.workspace_id != inbox.workspace_id:
+    if (not isinstance(access, WorkspaceAccess) or access.workspace_type != OWNER_TYPE
+            or access.role != INTERNAL_OPERATOR or access.workspace_id != inbox.workspace_id):
         raise PermissionError("sales inbox not authorized for operator workspace")
     if isinstance(as_of, bool) or not isinstance(as_of, (float, int)) or not math.isfinite(as_of) or as_of < 0:
         raise ValueError("invalid sales replay time")

@@ -55,7 +55,8 @@ def test_equivalent_webhook_retries_and_reordered_replay_do_not_duplicate_qualif
     assert not result["provider_writes"]
 
 
-@pytest.mark.parametrize("access", [replace(ACCESS, role=CLIENT_VIEWER), replace(ACCESS, workspace_id="ws-b")])
+@pytest.mark.parametrize("access", [replace(ACCESS, role=CLIENT_VIEWER), replace(ACCESS, workspace_id="ws-b"),
+                                     replace(ACCESS, workspace_type="client_service")])
 def test_unauthorized_membership_fails_closed(access):
     with pytest.raises(PermissionError):
         replay([event("1")], access=access)

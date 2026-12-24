@@ -223,3 +223,42 @@ def test_checked_in_signed_fixture_is_executable(capsys):
     assert result["duplicate_deliveries"] == 1
     assert result["reviews"][0]["draft"] == FAQ["What are your opening hours?"]
     assert result["reviews"][0]["send_authorized"] is False
+
+
+def consent_for(event, *, ts, event_id):
+    from backend.contracts.events import Event
+    scope = {key: event.payload[key] for key in ("inbox_id", "channel", "contact_id", "conversation_id")}
+    return Event(
+        event_id, event.workspace_id, "sales_conversation", event.aggregate_id,
+        "sales.outreach_consent", 1, ts, source="marketos.operator",
+        payload={**scope, "granted": True, "evidence_ref": event_id},
+    )
+
+
+@pytest.mark.parametrize("message", [
+    "STOP ALL", "stopall", "STOP ALL please!", "ＳＴＯＰ ＡＬＬ",
+    "unsubscribe all", "Remove me.", "¡No más mensajes!", "Cancelar suscripción",
+])
+def test_signed_optout_command_suppresses_all_contact_conversations_and_regrant(message):
+    first = normalize(*signed(payload(message_id=15)))
+    opted_out = normalize(*signed(payload(content=message, conversation_id=16, message_id=17)))
+    further = normalize(*signed(payload(content="Hi", conversation_id=18, message_id=19)))
+    consent = consent_for(first, ts=NOW-100, event_id="consent-before")
+    regrant = consent_for(further, ts=NOW+100, event_id="consent-after")
+    result = replay([further, consent, opted_out, first, regrant, opted_out], as_of=NOW + 7200)
+    assert result["duplicate_deliveries"] == 1
+    assert len(result["reviews"]) == 3
+    for review in result["reviews"]:
+        assert review["draft"] is None and review["follow_up_draft"] is None
+        assert review["follow_up_blocker"] == "opted_out"
+        assert review["consent_evidence_ref"] is None
+        assert review["send_authorized"] is False
+
+
+def test_signed_noncommand_statement_preserves_ordinary_review():
+    event = normalize(*signed(payload(content="I want to stop all the noise in my car")))
+    consent = consent_for(event, ts=NOW-100, event_id="consent-before")
+    review = replay([event, consent], as_of=NOW+7200)["reviews"][0]
+    assert review["follow_up_blocker"] is None
+    assert review["follow_up_draft"]
+    assert not review["send_authorized"]
