@@ -1,7 +1,7 @@
-import { test, describe, before, after } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -41,22 +41,168 @@ class Cdp {
   }
 }
 
-async function waitJson(url) {
-  for (let i = 0; i < 60; i++) {
-    try {
-      const res = await fetch(url);
-      if (res.ok) return await res.json();
-    } catch {}
-    await sleep(250);
-  }
-  throw new Error("Timeout waiting for " + url);
+function observeProcess(child, label) {
+  let spawnError;
+  let stderrTail = "";
+  child.stderr?.on("data", chunk => { stderrTail = (stderrTail + chunk).slice(-2000); });
+  const exited = new Promise(resolve => {
+    child.once("exit", resolve);
+    child.once("error", error => { spawnError = error; resolve(); });
+  });
+  return {
+    stderr: () => stderrTail,
+    assertRunning() {
+      if (spawnError) throw new Error(`${label} failed to start (${spawnError.code ?? spawnError.name})`);
+      if (child.exitCode !== null || child.signalCode !== null) {
+        throw new Error(`${label} exited before readiness (code=${child.exitCode}, signal=${child.signalCode})`);
+      }
+    },
+    async stop() {
+      const running = child.exitCode === null && child.signalCode === null;
+      if (child.pid && process.platform !== "win32") {
+        // Chrome's helpers outlive the main process and keep writing to the
+        // profile, so kill its whole process group (see detached below).
+        try { process.kill(-child.pid, "SIGKILL"); } catch { child.kill("SIGKILL"); }
+      } else if (child.pid && running) {
+        const killer = spawn("taskkill", ["/pid", String(child.pid), "/f", "/t"], { stdio: "ignore" });
+        killer.once("error", () => child.kill());
+      }
+      const stopped = await Promise.race([
+        exited.then(() => true),
+        sleep(5000, undefined, { ref: false }).then(() => false),
+      ]);
+      // A helper that left the group must not keep the test process alive.
+      child.stderr?.destroy();
+      if (!stopped) throw new Error(`${label} did not exit during cleanup`);
+    },
+  };
 }
 
+async function waitForReady(probe, processState, label, timeoutMs = 15_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    processState.assertRunning();
+    const result = await probe();
+    if (result !== undefined) {
+      processState.assertRunning();
+      return result;
+    }
+    await sleep(250);
+  }
+  processState.assertRunning();
+  throw new Error("Timeout waiting for " + label);
+}
+
+async function waitJson(url, processState) {
+  return waitForReady(async () => {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(1000) });
+      if (res.ok) return await res.json();
+    } catch {}
+  }, processState, url);
+}
+
+async function waitForChromeEndpoint(profile, processState, timeoutMs) {
+  return waitForReady(async () => {
+    // Chrome writes the actual OS-assigned port and browser endpoint when ready.
+    let marker;
+    try { marker = await readFile(join(profile, "DevToolsActivePort"), "utf8"); }
+    catch (error) { if (error.code !== "ENOENT") throw error; return undefined; }
+    const [port, endpoint] = marker.trim().split(/\r?\n/);
+    const number = Number(port);
+    if (/^\d+$/.test(port) && Number.isInteger(number) && number > 0 && number <= 65535 &&
+        endpoint?.startsWith("/devtools/browser/")) {
+      return { port: number, endpoint };
+    }
+  }, processState, "Chrome-assigned DevTools port", timeoutMs);
+}
+
+// A cold Chrome on a loaded CI runner can take far longer than usual to start, or
+// stall without ever publishing its port. Wait generously (the waiter returns as
+// soon as the port appears and fails at once if Chrome exits), then relaunch once
+// with a fresh profile.
+async function launchChrome({ command, args, scratch, attempts = 2, timeoutMs = 60_000 }) {
+  for (let attempt = 1; ; attempt++) {
+    const profile = join(scratch, `chrome-profile-${attempt}`);
+    const child = spawn(command, [...args, `--user-data-dir=${profile}`, "about:blank"], {
+      stdio: ["ignore", "ignore", "pipe"],
+      detached: process.platform !== "win32",
+    });
+    const state = observeProcess(child, "Chrome");
+    try {
+      return { state, ...(await waitForChromeEndpoint(profile, state, timeoutMs)) };
+    } catch (error) {
+      await state.stop();
+      if (attempt >= attempts) {
+        throw new Error(`${error.message} (attempt ${attempt}/${attempts})\n${state.stderr()}`);
+      }
+    }
+  }
+}
+
+test("Browser startup waits for a complete DevTools port marker and rejects an exited process", async (t) => {
+  const profile = await mkdtemp(join(tmpdir(), "marketos-devtools-marker-"));
+  t.after(() => rm(profile, { recursive: true, force: true }));
+  const marker = join(profile, "DevToolsActivePort");
+  let probes = 0;
+  const running = {
+    assertRunning() { probes++; },
+  };
+  await writeFile(marker, "not-ready");
+  // Simulate Chrome's asynchronously completed marker, using the real waiter.
+  const publishMarker = sleep(50).then(() => writeFile(marker, "39877\n/devtools/browser/test-id"));
+  assert.deepEqual(await waitForChromeEndpoint(profile, running), { port: 39877, endpoint: "/devtools/browser/test-id" });
+  await publishMarker;
+  assert.ok(probes >= 2);
+
+  const exited = observeProcess(spawn(process.execPath, ["-e", "process.exit(7)"], { stdio: "ignore" }), "Chrome");
+  t.after(() => exited.stop());
+  const absentProfile = join(profile, "absent");
+  await assert.rejects(waitForChromeEndpoint(absentProfile, exited), /Chrome exited before readiness \(code=7,/);
+});
+
+test("A browser that never publishes its port is relaunched once with a fresh profile", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "marketos-devtools-relaunch-"));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }));
+  const fake = join(dir, "fake-chrome.mjs");
+  await writeFile(fake, `
+    import { mkdirSync, writeFileSync } from "node:fs";
+    const profile = process.argv.find((a) => a.startsWith("--user-data-dir=")).split("=")[1];
+    mkdirSync(profile, { recursive: true });
+    if (profile.endsWith("-2")) writeFileSync(profile + "/DevToolsActivePort", "39877\\n/devtools/browser/second");
+    else process.stderr.write("first launch stalls\\n");
+    setInterval(() => {}, 1000);
+  `);
+  const launch = (options) => launchChrome({ command: process.execPath, args: [fake], scratch: dir, timeoutMs: 3000, ...options });
+
+  const launched = await launch();
+  t.after(() => launched.state.stop());
+  assert.equal(launched.port, 39877);
+  assert.equal(launched.endpoint, "/devtools/browser/second");
+
+  await assert.rejects(launch({ attempts: 1 }), /Chrome-assigned DevTools port \(attempt 1\/1\)[\s\S]*first launch stalls/);
+});
+
 test("Supplier CSV Preview - Browser Interaction", { skip: !chromeBin }, async (t) => {
-  const VITE_PORT = 15000 + Math.floor(Math.random() * 1000);
-  const CDP_PORT = 9000 + Math.floor(Math.random() * 1000);
-  const CSV_PATH = join(tmpdir(), "test-catalog.csv");
-  const BAD_CSV_PATH = join(tmpdir(), "bad-catalog.csv");
+  const scratch = await mkdtemp(join(tmpdir(), "marketos-supplier-csv-"));
+  const CSV_PATH = join(scratch, "test-catalog.csv");
+  const BAD_CSV_PATH = join(scratch, "bad-catalog.csv");
+  let viteServer, chromeState, ws;
+  t.after(async () => {
+    try {
+      ws?.close();
+    } finally {
+      try {
+        await chromeState?.stop();
+      } finally {
+        try {
+          await viteServer?.close();
+        } finally {
+          await rm(scratch, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+        }
+      }
+    }
+  });
 
   // Write test CSVs
   await writeFile(CSV_PATH, "candidate_id,supplier_title,supplier,unit_cost,shipping_cost,currency\nc-123,Test Widget,manual,12.50,5.00,USD\n");
@@ -65,73 +211,50 @@ test("Supplier CSV Preview - Browser Interaction", { skip: !chromeBin }, async (
   const frontendDir = existsSync(join(process.cwd(), "frontend", "package.json"))
     ? join(process.cwd(), "frontend")
     : process.cwd();
-  const viteBin = join(frontendDir, "node_modules", "vite", "bin", "vite.js");
-
-  // Start Vite dev server
-  const viteProcess = spawn(process.execPath, [viteBin, "--port", VITE_PORT.toString(), "--strictPort", "--host", "127.0.0.1"], {
-    cwd: frontendDir,
-    stdio: "inherit"
+  // Use the installed Vite server API with an OS-assigned loopback port as well.
+  const { createServer } = await import("vite");
+  viteServer = await createServer({
+    root: frontendDir,
+    server: { host: "127.0.0.1", port: 0, strictPort: true, open: false },
   });
+  await viteServer.listen(0);
+  const address = viteServer.httpServer?.address();
+  assert.ok(address && typeof address === "object" && address.port > 0, "Vite assigned a live port");
+  const VITE_PORT = address.port;
 
-  t.after(() => {
-    if (viteProcess && viteProcess.pid) {
-      try {
-        if (process.platform === "win32") {
-          spawn("taskkill", ["/pid", viteProcess.pid.toString(), "/f", "/t"], { stdio: "ignore" });
-        } else {
-          viteProcess.kill("SIGKILL");
-        }
-      } catch {}
-    }
-  });
-
-  // Wait for Vite to be ready
-  let viteReady = false;
-  for (let i = 0; i < 40; i++) {
-    try {
-      const r = await fetch(`http://127.0.0.1:${VITE_PORT}`);
-      if (r.ok) { viteReady = true; break; }
-    } catch {}
-    await sleep(250);
-  }
-  if (!viteReady) throw new Error("Vite did not start");
-
-  // Start Chrome
-  const userData = join(tmpdir(), `cdp-test-${Date.now()}`);
-  const chromeProcess = spawn(
-    chromeBin,
-    [
+  // Start Chrome without the first-run and background network work that can delay it.
+  const chrome = await launchChrome({
+    command: chromeBin,
+    scratch,
+    args: [
       "--headless=new",
       "--disable-gpu",
+      "--disable-dev-shm-usage",
       "--no-first-run",
+      "--no-default-browser-check",
       "--disable-extensions",
-      `--remote-debugging-port=${CDP_PORT}`,
-      `--user-data-dir=${userData}`,
-      "about:blank",
+      "--disable-background-networking",
+      "--disable-component-update",
+      "--disable-default-apps",
+      "--disable-sync",
+      "--password-store=basic",
+      "--use-mock-keychain",
+      "--remote-debugging-address=127.0.0.1",
+      "--remote-debugging-port=0",
     ],
-    { stdio: "ignore" }
-  );
-
-  t.after(() => {
-    if (chromeProcess && chromeProcess.pid) {
-      try {
-        if (process.platform === "win32") {
-          spawn("taskkill", ["/pid", chromeProcess.pid.toString(), "/f", "/t"], { stdio: "ignore" });
-        } else {
-          chromeProcess.kill("SIGKILL");
-        }
-      } catch {}
-    }
   });
-
-  await waitJson(`http://127.0.0.1:${CDP_PORT}/json/version`);
-  const pages = await waitJson(`http://127.0.0.1:${CDP_PORT}/json/list`);
+  chromeState = chrome.state;
+  const { port: CDP_PORT, endpoint } = chrome;
+  const version = await waitJson(`http://127.0.0.1:${CDP_PORT}/json/version`, chromeState);
+  const browserSocket = new URL(version.webSocketDebuggerUrl);
+  assert.equal(browserSocket.origin, `ws://127.0.0.1:${CDP_PORT}`);
+  assert.equal(browserSocket.pathname, endpoint, "CDP belongs to the launched Chrome profile");
+  const pages = await waitJson(`http://127.0.0.1:${CDP_PORT}/json/list`, chromeState);
   const page = pages.find(p => p.type === "page") || pages[0];
 
-  const ws = new WebSocket(page.webSocketDebuggerUrl);
-  t.after(() => {
-    if (ws) ws.close();
-  });
+  const pageSocket = new URL(page.webSocketDebuggerUrl);
+  assert.equal(pageSocket.origin, browserSocket.origin, "Page belongs to the launched Chrome instance");
+  ws = new WebSocket(pageSocket);
 
   await new Promise((res, rej) => {
     ws.addEventListener("open", res);

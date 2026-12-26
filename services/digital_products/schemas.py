@@ -42,10 +42,12 @@ class FunnelPlan:
 @dataclass
 class DigitalProductValidation:
     validation_test: str
-    required_traffic_estimate: int = 0
-    required_conversion_rate_pct: float = 0.0
+    required_traffic_estimate: int | None = None
+    required_conversion_rate_pct: float | None = None
     verdict: str = "unsafe"
     reasoning: str = ""
+    traffic_estimate_status: str = "unavailable"
+    conversion_rate_basis: str = "unavailable"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -53,6 +55,8 @@ class DigitalProductValidation:
             "required_traffic_estimate": self.required_traffic_estimate,
             "required_conversion_rate_pct": self.required_conversion_rate_pct,
             "verdict": self.verdict, "reasoning": self.reasoning,
+            "traffic_estimate_status": self.traffic_estimate_status,
+            "conversion_rate_basis": self.conversion_rate_basis,
         }
 
 

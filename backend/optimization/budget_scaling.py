@@ -67,6 +67,19 @@ def _current_budgets() -> dict[str, float]:
     return budgets
 
 
+def _adgroup_ids() -> dict[str, str]:
+    """campaign_id -> Meta ad-set id, from the orchestrator's in-process
+    campaign registry — needed by the live actuator since Meta's budget
+    lives on the ad set, not the campaign. Lazy/guarded import so this
+    module has no hard dependency on the orchestrator entrypoint (e.g.
+    when used standalone or in isolated tests)."""
+    try:
+        from orchestrator.main import _campaign_artifacts
+        return {cid: artifact.adgroup_id for cid, artifact in _campaign_artifacts.items()}
+    except Exception:
+        return {}
+
+
 def compute_scaling_decisions(
     lookback_days: int = 3,
     min_spend_threshold: float = _MIN_SPEND_FOR_DECISION,
@@ -209,10 +222,13 @@ def apply_scaling_decisions(decisions: list[dict]) -> dict[str, Any]:
     for d in decisions:
         _journal_budget_apply(d, live=False)
 
-    blocked = errors = 0
+    actuated = blocked = errors = 0
+    not_actuated: list[str] = []
     if live_requested:
-        actuation = apply_decisions_live(decisions)
-        blocked, errors = actuation["blocked"], actuation["errors"]
+        actuation = apply_decisions_live(decisions, adgroup_ids=_adgroup_ids())
+        actuated, blocked, errors = actuation["applied"], actuation["blocked"], actuation["errors"]
+        not_actuated = [r["campaign_id"] for r in actuation.get("results", [])
+                        if r["status"] in ("error", "blocked")]
 
     return {
         "status": "ok",
@@ -223,11 +239,12 @@ def apply_scaling_decisions(decisions: list[dict]) -> dict[str, Any]:
         "total_new_budget": round(new_total, 2),
         "budget_change": round(new_total - old_total, 2),
         "budget_change_basis": "proposal_only",
-        "live": False,
+        "live": actuated > 0,
         "live_requested": live_requested,
-        "actuated": 0,
+        "actuated": actuated,
         "actuation_errors": errors,
         "actuation_blocked": blocked,
+        "not_actuated": not_actuated,
     }
 
 

@@ -72,6 +72,8 @@ def test_metrics_worker_records_campaign_metrics(isolated, monkeypatch):
 
     monkeypatch.setattr("backend.integrations.tiktok_ads.fetch_roas",
                         lambda ids: {cid: 2.5})
+    # The real emitter publishes to Redis.
+    monkeypatch.setattr("backend.events.emitter.emit_metrics_ingested", lambda *_: None)
     try:
         result = om._run_metrics_ingestion()
         assert result["status"] == "ok"

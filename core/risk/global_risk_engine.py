@@ -19,14 +19,22 @@ Usage::
 
     # clear after investigation
     engine.deactivate_kill_switch()
+
+A second, local halt switch needs no API or identity provider: a non-empty
+``MARKETOS_KILL_SWITCH`` (other than 0/false/no/off), or a file at
+``state/KILL_SWITCH`` (``MARKETOS_KILL_SWITCH_FILE`` overrides the path).  It is
+read at check time and can only halt: nothing in it, and no API call, turns an
+active switch off.
 """
 from __future__ import annotations
 
+import os
 import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from backend.core.persistence import state_path
 from backend.risk.config import (
     BASE_MAX_DRAWDOWN, BASE_MAX_DAILY_SPEND, DEFAULT_INITIAL_CAPITAL,
     risk_adaptive_live, adaptive_max_drawdown, adaptive_max_daily_spend,
@@ -45,6 +53,24 @@ class RiskOverride:
     adjusted_budget: float
     reason: str
     triggered_cap: str = ""  # e.g. "kill_switch", "daily_spend", "drawdown"
+
+
+# ---------------------------------------------------------------------------
+# Local halt switch
+# ---------------------------------------------------------------------------
+
+
+def _local_halt_reason() -> str:
+    """Why the local halt switch is on, or "" when it is off.  Errors mean on."""
+    try:
+        if os.environ.get("MARKETOS_KILL_SWITCH", "").strip().lower() not in {"", "0", "false", "no", "off"}:
+            return "local halt: MARKETOS_KILL_SWITCH"
+        os.lstat(os.environ.get("MARKETOS_KILL_SWITCH_FILE") or state_path("KILL_SWITCH"))
+    except FileNotFoundError:
+        return ""
+    except Exception:
+        return "local halt: switch state unreadable"
+    return "local halt: kill switch file"
 
 
 # ---------------------------------------------------------------------------
@@ -91,7 +117,7 @@ class GlobalRiskEngine:
             self._kill_switch_ts = time.time()
 
     def deactivate_kill_switch(self) -> None:
-        """Re-enable spend after investigation."""
+        """Re-enable spend after investigation (the local halt switch still applies)."""
         with self._lock:
             self._kill_switch_active = False
             self._kill_switch_reason = ""
@@ -99,8 +125,14 @@ class GlobalRiskEngine:
 
     @property
     def kill_switch_active(self) -> bool:
+        return self._halt_reason() is not None
+
+    def _halt_reason(self) -> str | None:
+        """The active switch's reason, or None when spend is not halted."""
         with self._lock:
-            return self._kill_switch_active
+            if self._kill_switch_active:
+                return self._kill_switch_reason
+        return _local_halt_reason() or None
 
     # ------------------------------------------------------------------
     # Daily spend tracking
@@ -213,15 +245,15 @@ class GlobalRiskEngine:
         except Exception:
             pass  # journaling must never block risk enforcement
 
-        with self._lock:
-            # 1. Kill switch — hard stop
-            if self._kill_switch_active:
-                return RiskOverride(
-                    allowed=False,
-                    adjusted_budget=0.0,
-                    reason=f"Kill switch active: {self._kill_switch_reason}",
-                    triggered_cap="kill_switch",
-                )
+        # 1. Kill switch — hard stop
+        halt_reason = self._halt_reason()
+        if halt_reason is not None:
+            return RiskOverride(
+                allowed=False,
+                adjusted_budget=0.0,
+                reason=f"Kill switch active: {halt_reason}",
+                triggered_cap="kill_switch",
+            )
 
         # 2. Drawdown check
         if self.drawdown_exceeded(current_capital, peak_capital, effective_max_drawdown):
@@ -267,9 +299,10 @@ class GlobalRiskEngine:
 
     def status(self) -> dict[str, Any]:
         """Return a serialisable status dict for dashboard use."""
+        halt_reason = self._halt_reason()
         return {
-            "kill_switch_active": self.kill_switch_active,
-            "kill_switch_reason": self._kill_switch_reason,
+            "kill_switch_active": halt_reason is not None,
+            "kill_switch_reason": halt_reason or "",
             "max_daily_spend": self.max_daily_spend,
             "max_drawdown": self.max_drawdown,
             "today_spend": round(self.today_spend(), 2),
