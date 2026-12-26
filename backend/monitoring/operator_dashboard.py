@@ -79,7 +79,7 @@ def _read_drift_report(state_path: Path) -> dict[str, Any]:
         if not path.is_file() or path.stat().st_size > MAX_DRIFT_BYTES:
             return {}
         value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError):
+    except (OSError, UnicodeError, ValueError, json.JSONDecodeError):
         return {}
     return value if isinstance(value, dict) else {}
 

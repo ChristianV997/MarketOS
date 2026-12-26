@@ -10,7 +10,7 @@ from urllib.request import HTTPCookieProcessor, build_opener, urlopen
 import pytest
 
 from backend.monitoring.operator_dashboard import create_server, render_dashboard, resolve_trusted_state_path
-from backend.monitoring.operator_dashboard import load_dashboard_data
+from backend.monitoring.operator_dashboard import _read_drift_report, load_dashboard_data
 
 
 def test_state_path_is_confined_to_trusted_repository_location(tmp_path: Path):
@@ -137,3 +137,14 @@ def test_missing_optional_table_does_not_hide_event_rows(tmp_path: Path, monkeyp
     assert data["available"] is True
     assert len(data["rows"]) == 1
     assert data["meta"] == {}
+
+
+def test_drift_path_replacement_fails_closed(tmp_path: Path, monkeypatch):
+    state = tmp_path / "state" / "state.db"
+    state.parent.mkdir()
+
+    def reject_replaced_path(*_args, **_kwargs):
+        raise ValueError("symlink components are not allowed")
+
+    monkeypatch.setattr("backend.monitoring.operator_dashboard._assert_no_symlink_components", reject_replaced_path)
+    assert _read_drift_report(state) == {}
