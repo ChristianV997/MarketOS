@@ -35,7 +35,7 @@ def test_test_profile_declares_the_pinned_mergify_pytest_plugin():
         if line.strip() and not line.lstrip().startswith("#")
     }
 
-    assert "pytest-mergify==2026.9.24.1" in dev_requirements
+    assert "pytest-mergify==2026.10.5" in dev_requirements
 
 
 def test_ci_test_jobs_share_documented_python_version_and_cache_inputs():

@@ -11,9 +11,9 @@ provider mutation, no browser automation.
 
 Unlike ``cj_public_evidence`` (one fixed supplier host, ``ALLOWED_HOSTS``),
 this module cannot use a fixed host allowlist: competitor listings can be
-on any public storefront domain. It keeps the same SSRF safety guarantee
-(scheme check + DNS resolution + private/loopback/link-local/reserved/
-multicast rejection) without the host restriction, and reuses
+on any public storefront domain. It keeps an SSRF preflight
+(scheme check + DNS resolution + non-global/private/loopback/link-local/
+reserved/multicast rejection) without the host restriction, and reuses
 ``Crawl4AIResearchAdapter._product_records_from_jsonld`` for extraction —
 extended additively (rating/review_count/seller/image/shipping_cost keys)
 rather than duplicated, since a competitor listing needs fields
@@ -130,29 +130,53 @@ def _degraded(source_url: str, *, source: str, reason: str, extraction_method: s
     )
 
 
-def _validate_public_url(url: str) -> str:
-    """Return the validated hostname, or raise ValueError/PermissionError.
+def _require_global_ip(hostname: str, ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> None:
+    # is_global additionally excludes shared carrier-grade NAT ranges, which
+    # are neither private nor reserved under ipaddress's classifications.
+    if (not ip.is_global or ip.is_private or ip.is_loopback
+            or ip.is_link_local or ip.is_reserved or ip.is_multicast):
+        raise PermissionError(f"evidence host resolves to a disallowed network: {hostname} -> {ip}")
 
-    Same SSRF-by-DNS-rebinding guard as cj_public_evidence._validate_public_url
-    (resolve, reject private/loopback/link-local/reserved/multicast) but
-    without a fixed host allowlist, since competitor listings may be on any
-    public storefront domain an operator supplies.
-    """
+
+def _validate_url_structure(url: str) -> str:
+    """Validate syntax and known IP literals without ever resolving a host."""
     parsed = urlparse(url)
     if parsed.scheme not in {"http", "https"}:
         raise ValueError("evidence URL must be http(s)")
     hostname = (parsed.hostname or "").lower()
     if not hostname:
         raise ValueError("evidence URL has no hostname")
+    # Access the parsed port to reject invalid/out-of-range values even in
+    # simulation. Do not confuse syntactic validity with public DNS proof.
+    _ = parsed.port
+    try:
+        literal = ipaddress.ip_address(hostname)
+    except ValueError:
+        pass  # Nonliteral host remains unresolved; only live path may resolve it.
+    else:
+        _require_global_ip(hostname, literal)
+    return hostname
+
+
+def _validate_public_url(url: str) -> str:
+    """Live DNS preflight; every resolved address must be globally routable.
+
+    No fixed allowlist, because operators may supply arbitrary storefronts.
+    This preflight is not connection-level DNS pinning or a sandbox.
+    """
+    hostname = _validate_url_structure(url)
     try:
         infos = socket.getaddrinfo(hostname, None)
     except socket.gaierror as exc:
         raise PermissionError(f"could not resolve evidence host: {hostname}") from exc
+    if not infos:
+        raise PermissionError(f"could not resolve evidence host: {hostname}")
     for info in infos:
-        addr = info[4][0]
-        ip = ipaddress.ip_address(addr)
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
-            raise PermissionError(f"evidence host resolves to a disallowed network: {hostname} -> {addr}")
+        try:
+            ip = ipaddress.ip_address(info[4][0])
+        except (IndexError, TypeError, ValueError) as exc:
+            raise PermissionError(f"invalid address for evidence host: {hostname}") from exc
+        _require_global_ip(hostname, ip)
     return hostname
 
 
@@ -283,7 +307,9 @@ def fetch_competitor_offer(url: str, *, source: str = "", context: SidecarContex
     """Never raises. Always returns a structurally valid CompetitorOffer —
     degraded (all fields "missing") on any rejection, block, or failure."""
     try:
-        hostname = _validate_public_url(url)
+        # Simulation only checks URL structure and explicit IP literals.
+        # A public-looking hostname is not verified without a live DNS check.
+        hostname = _validate_url_structure(url) if context.dry_run else _validate_public_url(url)
     except (ValueError, PermissionError) as exc:
         return _degraded(url, source=source or "public_storefront", reason=f"rejected:{exc}")
     resolved_source = _label_source(hostname, source)
