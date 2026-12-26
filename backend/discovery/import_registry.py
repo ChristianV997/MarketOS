@@ -17,6 +17,10 @@ _SECTIONS = (
     ("import_jobs", EvidenceImportJob, "import_id"),
     ("source_quality", EvidenceSourceQuality, "source_name"),
 )
+_PERSISTED_FIELDS = {
+    EvidenceImportJob: frozenset(EvidenceImportJob.__dataclass_fields__) - {"input_path"},
+    EvidenceSourceQuality: frozenset(EvidenceSourceQuality.__dataclass_fields__),
+}
 _MISSING = object()
 
 
@@ -46,6 +50,8 @@ def _parse_sections(raw: Any) -> dict[str, dict[str, Any]]:
         items: dict[str, Any] = {}
         for key, record in section.items():
             if not isinstance(record, dict):
+                raise _InvalidState
+            if set(record) - _PERSISTED_FIELDS[model]:
                 raise _InvalidState
             try:
                 item = model.from_dict(record)

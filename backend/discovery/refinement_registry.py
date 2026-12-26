@@ -22,6 +22,7 @@ _SECTIONS = (
     ("templates", ImportTemplate, "template_id"),
     ("comparisons", DiscoveryComparison, "comparison_id"),
 )
+_PERSISTED_FIELDS = {model: frozenset(model.__dataclass_fields__) for _, model, _ in _SECTIONS}
 _MISSING = object()
 
 
@@ -51,6 +52,8 @@ def _parse_sections(raw: Any) -> dict[str, dict[str, Any]]:
         items: dict[str, Any] = {}
         for key, record in section.items():
             if not isinstance(record, dict):
+                raise _InvalidState
+            if set(record) - _PERSISTED_FIELDS[model]:
                 raise _InvalidState
             try:
                 item = model.from_dict(record)
