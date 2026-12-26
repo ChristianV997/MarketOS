@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 """Discovery pipeline smoke test.
 
-Runs every registered discovery adapter (Amazon, MercadoLibre, Reddit,
-Google Trends, YouTube, TikTok organic, Alibaba) via core.signals.SignalEngine,
-then reports which sources returned real vs mock data right now — with zero
-API keys required for the real ones (Reddit, MercadoLibre, Google Trends,
-YouTube).
+Runs every registered discovery adapter via core.signals.SignalEngine, then
+reports which sources returned signals right now. SignalEngine does not fall
+back to mock data, so a source that fails or returns nothing adds no signals.
+A returned signal is not proof that the source was validated live.
 
 Usage:
     python scripts/run_discovery_smoke_test.py [--json]
@@ -13,8 +12,18 @@ Usage:
 import sys
 import json as json_lib
 from datetime import datetime, timezone
+from pathlib import Path
 
-sys.path.insert(0, "/home/user/my_OS")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+
+def _fetch_status(row: dict) -> str:
+    """What the last fetch did, independent of the registry's fallback labels."""
+    if row.get("last_fetch_ts") is None:
+        return "not_fetched"
+    if row.get("last_error"):
+        return "error"
+    return "ok" if row.get("last_fetch_count") else "no_data"
 
 
 def main() -> int:
@@ -24,7 +33,8 @@ def main() -> int:
     from backend.discovery.registry import discovery_registry
 
     signals = signal_engine.get()
-    report = discovery_registry.status_report()
+    report = [{**row, "status": _fetch_status(row)}
+              for row in discovery_registry.status_report()]
     top = signal_engine.top_opportunities(signals, n=5)
 
     if json_output:
@@ -43,25 +53,24 @@ def main() -> int:
     print(f"{'Source':<20}{'Status':<16}{'Signals':<10}{'Credential Needed'}")
     print("-" * 76)
 
-    live_count = 0
     for s in report:
-        status = s["status"]
-        if status == "live":
-            live_count += 1
         creds = ", ".join(s["credential_env_vars"]) if s["credential_env_vars"] else "none"
         count = s["last_fetch_count"] if s["last_fetch_count"] is not None else "-"
-        print(f"{s['name']:<20}{status:<16}{str(count):<10}{creds}")
+        print(f"{s['name']:<20}{s['status']:<16}{str(count):<10}{creds}")
 
     print("-" * 76)
-    total_sources = len(report)
+    total = len(report)
+    delivering = sum(s["status"] == "ok" for s in report)
+    errored = sum(s["status"] == "error" for s in report)
     print(f"Total signals: {len(signals)}   |   "
-          f"Real/live sources: {live_count}/{total_sources}   |   "
-          f"Mock sources: {total_sources - live_count}/{total_sources}")
+          f"Sources with signals: {delivering}/{total}   |   "
+          f"Errored: {errored}/{total}   |   "
+          f"No data: {total - delivering - errored}/{total}")
 
-    if live_count == 0:
+    if not signals:
         print()
-        print("⚠️  WARNING: zero sources are live — you're seeing 100% mock data")
-        print("   right now. Check network access if this is unexpected.")
+        print("⚠️  WARNING: no operational signals from any source right now.")
+        print("   Check network access and credentials if this is unexpected.")
 
     print()
     print("Top 5 opportunities (by score):")

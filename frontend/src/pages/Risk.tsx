@@ -1,4 +1,5 @@
 import { useRisk, useRiskStatus } from "@/lib/api";
+import { riskView } from "@/lib/riskView";
 import { cn, fmt } from "@/lib/utils";
 
 function Card({ children, className }: { children: React.ReactNode; className?: string }) {
@@ -18,10 +19,9 @@ export default function Risk() {
   const { data: status, isLoading } = useRiskStatus();
   const { data: risk } = useRisk();
 
-  const drawdown = Number(status?.current_drawdown_pct ?? risk?.drawdown_pct ?? 0);
-  const allowed = status?.allowed ?? risk?.allowed;
-  const ceiling = Number(status?.daily_spend_ceiling ?? risk?.daily_spend_ceiling ?? 0);
-  const spent = Number(status?.spent_today ?? risk?.spent_today ?? 0);
+  const view = riskView(status, risk);
+  const drawdown = view.drawdownPct;
+  const money = (value: number | undefined) => (value === undefined ? "—" : `$${fmt(value)}`);
 
   return (
     <div className="max-w-4xl mx-auto p-6 space-y-4">
@@ -32,14 +32,19 @@ export default function Risk() {
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
           <StatCard
             label="Spend gate"
-            value={allowed === undefined ? "—" : allowed ? "OPEN" : "BLOCKED"}
-            accent={allowed === false ? "text-red-400" : "text-emerald-400"}
+            value={view.blocked === undefined ? "—" : view.blocked ? "BLOCKED" : "OPEN"}
+            accent={view.blocked === undefined ? "text-zinc-100" : view.blocked ? "text-red-400" : "text-emerald-400"}
           />
-          <StatCard label="Drawdown" value={`${fmt(drawdown, 1)}%`} accent={drawdown > 15 ? "text-red-400" : "text-zinc-100"} />
-          <StatCard label="Spent today" value={`$${fmt(spent)}`} />
-          <StatCard label="Daily ceiling" value={`$${fmt(ceiling)}`} />
+          <StatCard
+            label="Drawdown"
+            value={drawdown === undefined ? "—" : `${fmt(drawdown, 1)}%`}
+            accent={(drawdown ?? 0) > 15 ? "text-red-400" : "text-zinc-100"}
+          />
+          <StatCard label="Spent today" value={money(view.spentToday)} />
+          <StatCard label="Daily ceiling" value={money(view.dailyCeiling)} />
         </div>
       )}
+      {view.reason && <p className="text-sm text-red-400">Kill switch: {view.reason}</p>}
     </div>
   );
 }
