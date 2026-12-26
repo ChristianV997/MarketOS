@@ -134,6 +134,10 @@ def scale_campaign(campaign_id: str, budget_multiplier: float = 1.5) -> dict:
             "budget_multiplier": budget_multiplier,
         }
 
+    from backend.risk.gate import NOT_APPROVED, live_action_approved
+    if budget_multiplier > 1 and not live_action_approved():
+        return {"status": "blocked", "error": NOT_APPROVED, "campaign_id": campaign_id}
+
     result = _patch_campaign(
         campaign_id, {"budgetMultiplier": round(float(budget_multiplier), 4)}
     )

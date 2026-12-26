@@ -682,8 +682,8 @@ def _run_scaling_worker() -> dict[str, Any]:
             winners = top_products(n=3)
             for p in winners:
                 if p.get("weight", 0) > 0.3:
-                    scale_campaign(str(p.get("product_id", "")))
-                    scaled += 1
+                    if not scale_campaign(str(p.get("product_id", ""))).get("error"):
+                        scaled += 1
     except Exception as exc:
         _log.debug("ajo_scale_failed error=%s", exc)
 

@@ -49,11 +49,41 @@ def _capital_context() -> tuple[float, float]:
         return 0.0, 0.0
 
 
+NOT_APPROVED = "live_action_not_approved"
+
+
+def live_action_approved() -> bool:
+    """No approval step exists yet, so no live ad launch or scale-up is approved.
+
+    Replace the body with a lookup that binds a recorded human approval to the
+    action. Do not turn it into a flag or an environment variable.
+    """
+    return False
+
+
+def require_live_approval() -> None:
+    """Call before any platform write that creates ads or raises a budget."""
+    if not live_action_approved():
+        raise RuntimeError(NOT_APPROVED)
+
+
 def check_spend(proposed_amount: float) -> dict[str, Any]:
-    """Gate a proposed real-money spend against the kill switch, drawdown,
-    and daily-spend cap. Returns {allowed, adjusted_amount, reason,
-    triggered_cap} — adjusted_amount may be lower than proposed_amount if
-    it was capped down to what's left of the daily budget."""
+    """Gate a real-money launch or scale-up: the caps in check_caps, then
+    approval. Pausing and budget cuts do not come through here."""
+    verdict = check_caps(proposed_amount)
+    if verdict["allowed"] and not live_action_approved():
+        _log.warning("risk_gate proposed=%.2f allowed=False reason=%s", proposed_amount, NOT_APPROVED)
+        return {"allowed": False, "adjusted_amount": 0.0,
+                "reason": NOT_APPROVED, "triggered_cap": "approval"}
+    return verdict
+
+
+def check_caps(proposed_amount: float) -> dict[str, Any]:
+    """Check an amount against the kill switch, drawdown, and daily-spend cap,
+    without asking for approval. Only for proposals and simulations that spend
+    nothing. Returns {allowed, adjusted_amount, reason, triggered_cap} —
+    adjusted_amount may be lower than proposed_amount if it was capped down to
+    what's left of the daily budget."""
     # A zero budget would reach a platform client as "use the default budget".
     if not proposed_amount > 0:
         return {"allowed": False, "adjusted_amount": 0.0,

@@ -8,6 +8,8 @@ from backend.risk import gate
 from core.risk import global_risk_engine as engine_module
 from core.risk.global_risk_engine import GlobalRiskEngine
 
+pytestmark = pytest.mark.usefixtures("live_approved")
+
 
 @pytest.fixture(autouse=True)
 def isolated_switch(monkeypatch, tmp_path):

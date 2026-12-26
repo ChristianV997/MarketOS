@@ -124,8 +124,11 @@ class LaunchTransaction:
             except Exception:
                 pass
             # Kill switch and daily cap apply here as on every other launch path.
-            from backend.risk.gate import check_spend
-            gate = check_spend(budget_daily)
+            # A live launch also needs approval; a simulated one only meets the caps.
+            from backend.launch.orchestrator import _platform_is_live
+            from backend.risk.gate import check_caps, check_spend
+            check = check_spend if any(map(_platform_is_live, healthy)) else check_caps
+            gate = check(budget_daily)
             if not gate["allowed"]:
                 event_store.append(wid, "workflow_failed", workflow="launch_tx",
                                    data={"reason": "risk_gate_blocked",

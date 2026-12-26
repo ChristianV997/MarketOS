@@ -12,6 +12,7 @@ from contextlib import nullcontext
 import datetime
 
 from backend.patterns.safe_call import safe_call
+from backend.risk.gate import require_live_approval
 
 try:
     from facebook_business.api import FacebookAdsApi
@@ -112,6 +113,7 @@ def create_campaign(name: str, objective: str = "OUTCOME_SALES",
         _log.info("meta_dry_run op=create_campaign")
         cid = _next_dry_id("dry_meta")
     else:
+        require_live_approval()
         _ensure_api()
         obj = _call_with_guards("campaigns", lambda: Campaign(parent_id=f"act_{AD_ACCOUNT_ID}").api_create(
             params={
@@ -195,6 +197,7 @@ def create_ad_set(campaign_id: str, name: str, daily_budget: float = 50.0,
         _log.info("meta_dry_run op=create_ad_set")
         asid = _next_dry_id("dry_meta")
     else:
+        require_live_approval()
         _ensure_api()
         obj = _call_with_guards("adsets", lambda: AdSet(parent_id=f"act_{AD_ACCOUNT_ID}").api_create(
             params={
@@ -220,6 +223,7 @@ def create_ad(ad_set_id: str, name: str, headline: str = "",
         _log.info("meta_dry_run op=create_ad")
         ad_id = _next_dry_id("dry_meta")
     else:
+        require_live_approval()
         _ensure_api()
         obj = _call_with_guards("ads", lambda: Ad(parent_id=f"act_{AD_ACCOUNT_ID}").api_create(
             params={
@@ -260,6 +264,7 @@ def create_ads_batch(ad_set_id: str, ads: list[dict]) -> list[str]:
                           headline=a.get("headline", ""), body=a.get("body", ""),
                           link_url=a.get("link_url", "")) for a in ads]
 
+    require_live_approval()
     _ensure_api()
     api = FacebookAdsApi.get_default_api()
     batch = api.new_batch()

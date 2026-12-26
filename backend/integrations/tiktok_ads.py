@@ -95,6 +95,14 @@ def _post(path: str, payload: dict) -> dict:
         }.get(path, "campaign_id")
         return {"code": 0, "message": "OK", "data": {id_key: _next_dry_id()}}
 
+    # Creating or re-enabling ads needs approval; pausing does not. Budget
+    # changes are gated in scale_budget, which knows increase from cut.
+    if path.endswith("/create/") or (
+        path == "/campaign/status/update/" and payload.get("opt_status") != "DISABLE"
+    ):
+        from backend.risk.gate import require_live_approval
+        require_live_approval()
+
     from business_api_client.api.campaign_creation_api import CampaignCreationApi
     from business_api_client.api.adgroup_api import AdgroupApi
     from business_api_client.api.ad_api import AdApi

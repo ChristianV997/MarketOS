@@ -7,6 +7,10 @@ from backend.commerce.feedback import FeedbackRecorder
 from backend.commerce.launch import LaunchPlan
 from backend.vector.schemas.similarity_result import SimilarityResult
 
+import pytest
+
+pytestmark = pytest.mark.usefixtures("live_approved")
+
 
 LIVE_ATTRIBUTED = DataQuality(provenance="live", attribution="attributed")
 SYNTHETIC = DataQuality(provenance="simulated", attribution="unattributed")

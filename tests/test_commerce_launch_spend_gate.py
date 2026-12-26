@@ -13,6 +13,8 @@ from backend.integrations import tiktok_ads
 from backend.risk import gate as risk_gate
 from core.risk.global_risk_engine import GlobalRiskEngine
 
+pytestmark = pytest.mark.usefixtures("live_approved")
+
 
 def _bundle() -> CreativeBundle:
     uid = uuid.uuid4().hex

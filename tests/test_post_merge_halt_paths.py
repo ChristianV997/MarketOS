@@ -13,6 +13,8 @@ from backend.risk import gate as risk_gate
 from backend.orchestration.transaction import LaunchTransaction
 from core.risk.global_risk_engine import GlobalRiskEngine
 
+pytestmark = pytest.mark.usefixtures("live_approved")
+
 
 @pytest.fixture(autouse=True)
 def no_leftover_drawdown(monkeypatch):

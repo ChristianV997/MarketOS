@@ -216,6 +216,9 @@ class LaunchExecutor:
                 from core.risk.global_risk_engine import global_risk_engine
                 if global_risk_engine.kill_switch_active:
                     raise RuntimeError("risk_gate_blocked: kill switch active")
+                # Finishing a half-built campaign is still a launch.
+                from backend.risk.gate import require_live_approval
+                require_live_approval()
 
             if not campaign_id:
                 campaign_response = self.create_campaign(name=plan.campaign_name, budget=budget)
