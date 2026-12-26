@@ -19,9 +19,14 @@ never be recorded).
 from __future__ import annotations
 
 import logging
+import threading
 from typing import Any
 
 _log = logging.getLogger(__name__)
+
+# Live paths hold this from check_spend to record_spend, so two of them cannot
+# both see the same headroom. It covers one process, like the spend log itself.
+spend_lock = threading.RLock()
 
 
 def _engine():
@@ -49,6 +54,10 @@ def check_spend(proposed_amount: float) -> dict[str, Any]:
     and daily-spend cap. Returns {allowed, adjusted_amount, reason,
     triggered_cap} — adjusted_amount may be lower than proposed_amount if
     it was capped down to what's left of the daily budget."""
+    # A zero budget would reach a platform client as "use the default budget".
+    if not proposed_amount > 0:
+        return {"allowed": False, "adjusted_amount": 0.0,
+                "reason": "non_positive_budget", "triggered_cap": "budget"}
     engine = _engine()
     current_capital, peak_capital = _capital_context()
     override = engine.enforce(

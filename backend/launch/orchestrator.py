@@ -35,7 +35,7 @@ def launch_product(
     Returns {status, product, campaigns: [{platform, campaign_id, ...}], total_budget}.
     status is "ok" if at least one platform launched, else "error".
     """
-    from backend.risk.gate import check_spend, record_spend
+    from backend.risk.gate import check_spend, record_spend, spend_lock
     from backend.launch.channel_selector import select_weights
 
     product = build.get("product", "unknown")
@@ -51,35 +51,37 @@ def launch_product(
     weights = select_weights(platforms, brand=brand)
 
     campaigns: list[dict[str, Any]] = []
-    for platform in platforms:
-        budget = round(budget_daily * weights[platform], 2)
-        live = _platform_is_live(platform)
+    with spend_lock:
+        for platform in platforms:
+            budget = round(budget_daily * weights[platform], 2)
+            live = _platform_is_live(platform)
 
-        # Only real (non-dry-run) spend passes through the risk gate — a
-        # dry-run launch never actually spends, so gating it would just be
-        # noise, and recording it would corrupt today_spend() with fake data.
-        if live:
-            gate = check_spend(budget)
-            if not gate["allowed"]:
-                campaigns.append({"platform": platform, "status": "error",
-                                  "error": f"risk_gate_blocked: {gate['reason']}"})
-                continue
-            budget = gate["adjusted_amount"]
+            # Only real (non-dry-run) spend passes through the risk gate — a
+            # dry-run launch never actually spends, so gating it would just be
+            # noise, and recording it would corrupt today_spend() with fake data.
+            if live:
+                gate = check_spend(budget)
+                if not gate["allowed"]:
+                    campaigns.append({"platform": platform, "status": "error",
+                                      "error": f"risk_gate_blocked: {gate['reason']}"})
+                    continue
+                budget = gate["adjusted_amount"]
 
-        try:
-            if platform == "tiktok":
-                result = _launch_tiktok(product, page_url, budget, ad_copy.get("tiktok") or {})
-            elif platform == "meta":
-                result = _launch_meta(product, page_url, budget, ad_copy.get("meta") or {})
-            else:
-                _log.debug("launch_unknown_platform platform=%s", platform)
-                continue
-            campaigns.append(result)
-            if live and result.get("status") == "live":
-                record_spend(budget)
-        except Exception as exc:
-            _log.exception("launch_platform_failed platform=%s product=%s", platform, product)
-            campaigns.append({"platform": platform, "status": "error", "error": str(exc)})
+            try:
+                if platform == "tiktok":
+                    result = _launch_tiktok(product, page_url, budget, ad_copy.get("tiktok") or {})
+                elif platform == "meta":
+                    result = _launch_meta(product, page_url, budget, ad_copy.get("meta") or {})
+                else:
+                    _log.debug("launch_unknown_platform platform=%s", platform)
+                    continue
+                campaigns.append(result)
+                if live and result.get("status") == "live":
+                    record_spend(budget)
+            except Exception as exc:
+                _log.exception("launch_platform_failed platform=%s product=%s", platform, product)
+                campaigns.append({"platform": platform, "status": "error", "error": str(exc)})
+
 
     live_campaigns = [c for c in campaigns if c.get("status") == "live"]
     return {

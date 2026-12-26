@@ -34,12 +34,9 @@ from typing import Any, Callable
 
 from backend.orchestration.event_store import event_store, new_workflow_id
 from backend.orchestration.state_machine import health_registry
+from backend.risk.gate import spend_lock
 
 _log = logging.getLogger(__name__)
-
-# Serialize transactions so two concurrent launches can't both consume the
-# same remaining daily budget headroom.
-_tx_lock = threading.Lock()
 
 
 @dataclass
@@ -94,7 +91,7 @@ class LaunchTransaction:
         page_url = (build.get("page") or {}).get("url", "")
         ad_copy = build.get("ad_copy") or {}
 
-        with _tx_lock:
+        with spend_lock:
             event_store.append(wid, "workflow_started", workflow="launch_tx",
                                data={"product": product,
                                      "platforms": list(platforms),

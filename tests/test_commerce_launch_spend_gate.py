@@ -1,6 +1,8 @@
 """The commerce launcher obeys the kill switch, the daily cap and real creatives."""
 from __future__ import annotations
 
+import threading
+import time
 import uuid
 
 import pytest
@@ -111,3 +113,60 @@ def test_kill_switch_stops_a_resume(monkeypatch, engine):
         executor.execute(bundle, budget=20.0, dry_run=False)
 
     assert budgets == [20.0]
+
+
+@pytest.mark.parametrize("amount", [0.0, -5.0, float("nan")])
+def test_a_non_positive_budget_is_refused(engine, amount):
+    calls: list = []
+
+    with pytest.raises(RuntimeError, match="non_positive_budget"):
+        _executor(calls).execute(_bundle(), budget=amount, dry_run=False)
+
+    assert calls == []
+    assert risk_gate.check_spend(amount)["allowed"] is False
+
+
+def test_tiktok_never_swaps_a_zero_budget_for_the_default(monkeypatch, engine):
+    posted: list = []
+    monkeypatch.setattr(tiktok_ads, "_post", lambda *a, **k: posted.append(a) or {})
+
+    assert tiktok_ads.create_campaign(name="c", budget=0.0) == ""
+    assert tiktok_ads.create_ad_group("c1", name="g", daily_budget=0.0) == ""
+    result = tiktok_ads.launch_from_playbook(
+        {"product": "Widget", "estimated_roas": 0.0, "video_ids": ["v1"]})
+
+    assert result["reason"] == "risk_gate_blocked: non_positive_budget"
+    assert posted == []
+
+
+def test_injected_providers_count_even_when_tiktok_is_dry_run(monkeypatch, engine):
+    monkeypatch.setattr(tiktok_ads, "_DRY_RUN", True)
+
+    _executor([]).execute(_bundle(), budget=20.0, dry_run=False)
+
+    assert engine.today_spend() == 20.0
+
+
+def test_concurrent_paths_cannot_share_the_same_headroom(monkeypatch, engine):
+    def slow_post(*_a, **_k):
+        time.sleep(0.2)
+        return {}
+
+    monkeypatch.setattr(tiktok_ads, "_post", slow_post)
+    executor = _executor([])
+
+    def slow_campaign(*, name, budget):
+        time.sleep(0.2)
+        return {"campaign_id": f"c-{uuid.uuid4().hex}"}
+
+    executor.create_campaign = slow_campaign
+    threads = [
+        threading.Thread(target=executor.execute, args=(_bundle(),), kwargs={"budget": 40.0, "dry_run": False}),
+        threading.Thread(target=tiktok_ads.scale_budget, args=("c-other", 40.0)),
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+
+    assert engine.today_spend() == 50.0

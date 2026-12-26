@@ -33,6 +33,7 @@ from __future__ import annotations
 import logging
 import os
 import time
+from contextlib import nullcontext
 from typing import Any
 
 from backend.patterns.safe_call import safe_call
@@ -161,6 +162,8 @@ def create_campaign(
     budget: float | None = None,
 ) -> str:
     """Create a campaign. Returns campaign_id."""
+    if budget is not None and not budget > 0:
+        raise ValueError("tiktok_non_positive_budget")
     resp = _post("/campaign/create/", {
         "advertiser_id": os.getenv("TIKTOK_ADVERTISER_ID", ""),
         "campaign_name": name,
@@ -190,6 +193,8 @@ def create_ad_group(
     payload — omit it (the default) for the exact previous behavior
     (TikTok's own defaults, no explicit targeting).
     """
+    if daily_budget is not None and not daily_budget > 0:
+        raise ValueError("tiktok_non_positive_budget")
     payload = {
         "advertiser_id": os.getenv("TIKTOK_ADVERTISER_ID", ""),
         "campaign_id": campaign_id,
@@ -297,26 +302,29 @@ def scale_budget(campaign_id: str, new_budget: float, current_budget: float = 0.
     committed rather than under-counting.
     """
     delta = max(0.0, new_budget - current_budget)
-    committed_delta = delta
-    if not _DRY_RUN and delta > 0:
-        from backend.risk.gate import check_spend
-        gate = check_spend(delta)
-        if not gate["allowed"]:
-            _log.warning("budget_scale_blocked_by_risk_gate id=%s reason=%s",
-                        campaign_id, gate["reason"])
-            return False
-        committed_delta = gate["adjusted_amount"]
-        new_budget = current_budget + committed_delta
+    from backend.risk.gate import spend_lock
+    with spend_lock if delta > 0 else nullcontext():
+        committed_delta = delta
+        if not _DRY_RUN and delta > 0:
+            from backend.risk.gate import check_spend
+            gate = check_spend(delta)
+            if not gate["allowed"]:
+                _log.warning("budget_scale_blocked_by_risk_gate id=%s reason=%s",
+                            campaign_id, gate["reason"])
+                return False
+            committed_delta = gate["adjusted_amount"]
+            new_budget = current_budget + committed_delta
 
-    _post("/campaign/update/", {
-        "advertiser_id": os.getenv("TIKTOK_ADVERTISER_ID", ""),
-        "campaign_id": campaign_id,
-        "budget": round(new_budget, 2),
-    })
-    _log.info("tiktok_budget_scaled id=%s budget=%s", campaign_id, new_budget)
-    if not _DRY_RUN and committed_delta > 0:
-        from backend.risk.gate import record_spend
-        record_spend(committed_delta)
+        _post("/campaign/update/", {
+            "advertiser_id": os.getenv("TIKTOK_ADVERTISER_ID", ""),
+            "campaign_id": campaign_id,
+            "budget": round(new_budget, 2),
+        })
+        _log.info("tiktok_budget_scaled id=%s budget=%s", campaign_id, new_budget)
+        if not _DRY_RUN and committed_delta > 0:
+            from backend.risk.gate import record_spend
+            record_spend(committed_delta)
+
     return True
 
 
@@ -485,30 +493,33 @@ def launch_from_playbook(playbook: dict, phase: str = "EXPLORE") -> dict:
     budget  = playbook.get("estimated_roas", 1.0) * _BUDGET_DAILY
     video_ids = usable_video_ids(playbook.get("video_ids"))
 
-    if not _DRY_RUN:
-        from backend.risk.gate import check_spend
-        gate = check_spend(budget)
-        if not gate["allowed"]:
-            _log.warning("playbook_launch_blocked_by_risk_gate product=%s reason=%s",
-                        product, gate["reason"])
-            return {"status": "error", "reason": f"risk_gate_blocked: {gate['reason']}"}
-        budget = gate["adjusted_amount"]
-        # Never create a paid campaign around placeholder creative ids.
-        if not video_ids:
-            _log.warning("playbook_launch_blocked_no_video_ids product=%s", product)
-            return {"status": "error", "reason": "video_ids_required"}
+    from backend.risk.gate import spend_lock
+    with spend_lock:
+        if not _DRY_RUN:
+            from backend.risk.gate import check_spend
+            gate = check_spend(budget)
+            if not gate["allowed"]:
+                _log.warning("playbook_launch_blocked_by_risk_gate product=%s reason=%s",
+                            product, gate["reason"])
+                return {"status": "error", "reason": f"risk_gate_blocked: {gate['reason']}"}
+            budget = gate["adjusted_amount"]
+            # Never create a paid campaign around placeholder creative ids.
+            if not video_ids:
+                _log.warning("playbook_launch_blocked_no_video_ids product=%s", product)
+                return {"status": "error", "reason": "video_ids_required"}
 
-    campaign_id = create_campaign(
-        name=f"marketos_{product}_{phase}_{int(time.time())}",
-        budget=round(budget, 2),
-    )
-    if not campaign_id:
-        return {"status": "error", "reason": "campaign_create_failed"}
+        campaign_id = create_campaign(
+            name=f"marketos_{product}_{phase}_{int(time.time())}",
+            budget=round(budget, 2),
+        )
+        if not campaign_id:
+            return {"status": "error", "reason": "campaign_create_failed"}
 
-    # A created campaign may already commit budget even if a later step fails.
-    if not _DRY_RUN:
-        from backend.risk.gate import record_spend
-        record_spend(budget)
+        # A created campaign may already commit budget even if a later step fails.
+        if not _DRY_RUN:
+            from backend.risk.gate import record_spend
+            record_spend(budget)
+
 
     ad_ids: list[str] = []
 

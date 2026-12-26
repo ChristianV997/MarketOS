@@ -171,6 +171,8 @@ class LaunchExecutor:
     metrics_provider: MetricsProvider | None = None
 
     def __post_init__(self) -> None:
+        # An injected provider's mode is unknown here, so its spend always counts.
+        self._injected_provider = self.create_campaign is not None
         if not (self.create_campaign and self.create_ad_group and self.create_ad and self.metrics_provider):
             campaign, ad_group, ad, metrics = _default_launch_backend()
             self.create_campaign = self.create_campaign or campaign
@@ -189,41 +191,43 @@ class LaunchExecutor:
             )
             return plan, outcome
 
-        state = _get_launch_state(plan)
-        campaign_id = str(getattr(state, "campaign_id", "") or "")
-        adgroup_id = str(getattr(state, "adgroup_id", "") or "")
-        ad_ids = list(getattr(state, "ad_ids", ()) or ())
-        _save_launch_state(bundle, plan, status=getattr(state, "launch_status", "planned"))
+        from backend.risk.gate import spend_lock
+        with spend_lock:
+            state = _get_launch_state(plan)
+            campaign_id = str(getattr(state, "campaign_id", "") or "")
+            adgroup_id = str(getattr(state, "adgroup_id", "") or "")
+            ad_ids = list(getattr(state, "ad_ids", ()) or ())
+            _save_launch_state(bundle, plan, status=getattr(state, "launch_status", "planned"))
 
-        # The kill switch and daily cap apply here as on every other launch path.
-        # Resuming a campaign already counted only re-checks the kill switch.
-        # A resumed campaign keeps the amount the gate allowed when it was created.
-        budget = plan.budget
-        saved = float(getattr(state, "budget", 0.0) or 0.0)
-        if campaign_id and saved > 0:
-            budget = min(budget, saved)
-        if not campaign_id:
-            from backend.risk.gate import check_spend
-            gate = check_spend(plan.budget)
-            if not gate["allowed"]:
-                raise RuntimeError(f"risk_gate_blocked: {gate['reason']}")
-            budget = min(plan.budget, gate["adjusted_amount"])
-        elif not (adgroup_id and ad_ids):
-            from core.risk.global_risk_engine import global_risk_engine
-            if global_risk_engine.kill_switch_active:
-                raise RuntimeError("risk_gate_blocked: kill switch active")
-
-        if not campaign_id:
-            campaign_response = self.create_campaign(name=plan.campaign_name, budget=budget)
-            campaign_id = str(campaign_response.get("campaign_id", "") or "")
+            # The kill switch and daily cap apply here as on every other launch path.
+            # Resuming a campaign already counted only re-checks the kill switch.
+            # A resumed campaign keeps the amount the gate allowed when it was created.
+            budget = plan.budget
+            saved = float(getattr(state, "budget", 0.0) or 0.0)
+            if campaign_id and saved > 0:
+                budget = min(budget, saved)
             if not campaign_id:
-                _save_launch_state(bundle, plan, status="campaign_failed", error="campaign provider returned no campaign_id")
-                raise RuntimeError("campaign provider returned no campaign_id")
-            _save_launch_state(bundle, plan, status="campaign_created", campaign_id=campaign_id, budget=budget)
-            from backend.integrations import tiktok_ads
-            if not tiktok_ads._DRY_RUN:
-                from backend.risk.gate import record_spend
-                record_spend(budget)
+                from backend.risk.gate import check_spend
+                gate = check_spend(plan.budget)
+                if not gate["allowed"]:
+                    raise RuntimeError(f"risk_gate_blocked: {gate['reason']}")
+                budget = min(plan.budget, gate["adjusted_amount"])
+            elif not (adgroup_id and ad_ids):
+                from core.risk.global_risk_engine import global_risk_engine
+                if global_risk_engine.kill_switch_active:
+                    raise RuntimeError("risk_gate_blocked: kill switch active")
+
+            if not campaign_id:
+                campaign_response = self.create_campaign(name=plan.campaign_name, budget=budget)
+                campaign_id = str(campaign_response.get("campaign_id", "") or "")
+                if not campaign_id:
+                    _save_launch_state(bundle, plan, status="campaign_failed", error="campaign provider returned no campaign_id")
+                    raise RuntimeError("campaign provider returned no campaign_id")
+                _save_launch_state(bundle, plan, status="campaign_created", campaign_id=campaign_id, budget=budget)
+                from backend.integrations import tiktok_ads
+                if self._injected_provider or not tiktok_ads._DRY_RUN:
+                    from backend.risk.gate import record_spend
+                    record_spend(budget)
 
         if not adgroup_id:
             adgroup_response = self.create_ad_group(

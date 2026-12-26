@@ -8,6 +8,7 @@ API call" leaf inside each function was swapped.
 """
 import logging
 import os
+from contextlib import nullcontext
 import datetime
 
 from backend.patterns.safe_call import safe_call
@@ -148,30 +149,33 @@ def update_ad_set_budget(ad_set_id: str, new_budget: float, current_budget: floa
     only the incremental increase over *current_budget* is gated/recorded
     as new spend commitment; a scale-down/kill is never blocked."""
     delta = max(0.0, new_budget - current_budget)
-    committed_delta = delta
-    if not _is_dry_run() and delta > 0:
-        from backend.risk.gate import check_spend
-        gate = check_spend(delta)
-        if not gate["allowed"]:
-            _log.warning("meta_budget_scale_blocked_by_risk_gate id=%s reason=%s",
-                        ad_set_id, gate["reason"])
-            return False
-        committed_delta = gate["adjusted_amount"]
-        new_budget = current_budget + committed_delta
+    from backend.risk.gate import spend_lock
+    with spend_lock if delta > 0 else nullcontext():
+        committed_delta = delta
+        if not _is_dry_run() and delta > 0:
+            from backend.risk.gate import check_spend
+            gate = check_spend(delta)
+            if not gate["allowed"]:
+                _log.warning("meta_budget_scale_blocked_by_risk_gate id=%s reason=%s",
+                            ad_set_id, gate["reason"])
+                return False
+            committed_delta = gate["adjusted_amount"]
+            new_budget = current_budget + committed_delta
 
-    if not _live():
-        _log.info("meta_dry_run op=update_ad_set_budget id=%s", ad_set_id)
-        ok = True
-    else:
-        _ensure_api()
-        _call_with_guards(ad_set_id, lambda: AdSet(ad_set_id).api_update(
-            params={"daily_budget": int(round(new_budget * 100))},
-        ))
-        ok = True
-    _log.info("meta_adset_budget_scaled id=%s budget=%s ok=%s", ad_set_id, new_budget, ok)
-    if ok and not _is_dry_run() and committed_delta > 0:
-        from backend.risk.gate import record_spend
-        record_spend(committed_delta)
+        if not _live():
+            _log.info("meta_dry_run op=update_ad_set_budget id=%s", ad_set_id)
+            ok = True
+        else:
+            _ensure_api()
+            _call_with_guards(ad_set_id, lambda: AdSet(ad_set_id).api_update(
+                params={"daily_budget": int(round(new_budget * 100))},
+            ))
+            ok = True
+        _log.info("meta_adset_budget_scaled id=%s budget=%s ok=%s", ad_set_id, new_budget, ok)
+        if ok and not _is_dry_run() and committed_delta > 0:
+            from backend.risk.gate import record_spend
+            record_spend(committed_delta)
+
     return ok
 
 
