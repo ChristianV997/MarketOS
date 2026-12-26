@@ -3,6 +3,7 @@ import {
   useCampaigns, useGeo, useAccounts,
   useCampaignOverride, useTikTokLaunch,
 } from "@/lib/api";
+import { describeActionFailure } from "@/lib/apiRequest";
 import { cn, fmt, fmtK } from "@/lib/utils";
 import { Rocket, Globe, CreditCard, ChevronDown } from "lucide-react";
 
@@ -38,6 +39,7 @@ export default function Campaigns() {
 
   const override    = useCampaignOverride();
   const tikTokLaunch = useTikTokLaunch();
+  const lastControl = tikTokLaunch.submittedAt > override.submittedAt ? tikTokLaunch : override;
 
   const [overrideMenu, setOverrideMenu] = useState<string | null>(null);
 
@@ -62,6 +64,10 @@ export default function Campaigns() {
           {tikTokLaunch.isPending ? "Launching…" : "Launch TikTok"}
         </button>
       </div>
+
+      {lastControl.isError && (
+        <p role="alert" className="text-xs text-red-300">{describeActionFailure(lastControl.error)}</p>
+      )}
 
       {/* Campaign table */}
       <Card>

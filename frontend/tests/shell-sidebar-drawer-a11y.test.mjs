@@ -149,7 +149,7 @@ test("narrow overlay leaves the live-status header above the scrim", () => {
   assert.match(sidebarSrc, /max-md:top-12/);
   assert.match(sidebarSrc, /max-md:-translate-x-full/);
   assert.match(sidebarSrc, /md:static/);
-  assert.match(shellSrc, /reconnecting/);
+  assert.match(shellSrc, /LIVE_STATUS_LABEL\[liveStatus\]/);
   assert.match(shellSrc, /ROAS/);
   assert.match(shellSrc, /min-w-0 flex-1 overflow-auto/);
   assert.match(shellSrc, /overflow-x-auto/);
