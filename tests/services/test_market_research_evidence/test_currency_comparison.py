@@ -297,7 +297,7 @@ def test_nested_field_specific_aliases_cannot_hide_conflicts(value, status):
 
 def test_matching_nested_field_specific_aliases_are_accepted():
     value = {"amount": "10", "currency": "usd", "price_currency": " USD ",
-             "unit": "item", "price_unit": " item "}
+             "unit": "item", "price_unit": " item ", "evidence_state": "observed"}
     result = _status(_observation(value, "a", field="benchmark.price", unit="item"),
                      _observation("12", "b", field="benchmark.price", unit="item"))
     assert (result.status, result.currency, result.unit) == ("conflict", "USD", "item")
@@ -491,3 +491,27 @@ def test_report_keeps_legacy_conflict_delta_numeric_and_strict_delta_exact():
 
     assert strict["delta"] == "2"
     assert legacy["delta"] == 2.0
+
+
+def test_minimal_serialized_money_matches_canonical_unknown_state():
+    payload = {"amount": "10", "currency": "USD"}
+    other = _observation("10", "b")
+    typed = _status(_observation(Money.from_dict(payload), "a"), other)
+    serialized = _status(_observation(payload, "a"), other)
+
+    assert typed.status == "insufficient-evidence"
+    assert (serialized.status, serialized.delta) == (typed.status, typed.delta)
+    assert comparison_has_issue(serialized)
+
+
+@pytest.mark.parametrize(
+    "first_metadata,second_metadata",
+    [
+        ({"currency": "USD"}, {"currency": "MXN"}),
+        ({"unit": "item"}, {"unit": "shipment"}),
+    ],
+)
+def test_same_source_value_ties_are_independent_of_metadata_order(first_metadata, second_metadata):
+    first = _observation("10", "a", **first_metadata)
+    second = _observation("10", "a", **second_metadata)
+    assert _status(first, second).to_dict() == _status(second, first).to_dict()

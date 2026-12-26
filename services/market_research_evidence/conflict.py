@@ -86,13 +86,18 @@ def _source_key(item: FieldObservation) -> tuple[str, str, str]:
     return source.source_family, source.source_ref, source.fingerprint
 
 
-def _sort_key(item: FieldObservation) -> tuple[str, str, str, str, str]:
+def _sort_key(item: FieldObservation) -> tuple[str, ...]:
     source = item.provenance.source
     try:
         value_key = repr(item.value)
     except (ValueError, RecursionError):
         value_key = "<invalid>"
-    return (source.source_family, source.source_ref, source.fingerprint, item.provenance.observed_at, value_key)
+    currency, unit, _ = _metadata(item)
+    return (
+        source.source_family, source.source_ref, source.fingerprint,
+        item.provenance.observed_at, value_key, currency or "", unit or "",
+        item.provenance.pillar, item.provenance.freshness_status,
+    )
 
 
 def _bounded_decimal(value: Any) -> Decimal | None:
@@ -150,7 +155,11 @@ def _metadata(item: FieldObservation) -> tuple[str | None, str | None, str | Non
 
 
 def _serialized_money(value: Any) -> bool:
-    return isinstance(value, Mapping) and bool(_MONEY_MARKERS.intersection(value))
+    # The minimal canonical Money.from_dict payload also defaults its state
+    # to unknown. Do not reinterpret it as an observed scalar.
+    return isinstance(value, Mapping) and (
+        bool(_MONEY_MARKERS.intersection(value)) or ("amount" in value and "currency" in value)
+    )
 
 
 def _parse_value(item: FieldObservation, *, monetary: bool) -> tuple[_ParsedValue | None, str | None]:

@@ -486,6 +486,24 @@ def test_report_rejects_contradictory_outer_currency_aliases():
     assert finding["delta"] is None
 
 
+def test_minimal_money_without_evidence_state_blocks_downstream():
+    public_market = {
+        "candidate_results": [{
+            "candidate_id": "c1",
+            "observed_at": "2026-09-21",
+            "evidence": [
+                {"source_ref": "a", "price": {"amount": "10", "currency": "USD"}, "unit": "item"},
+                {"source_ref": "b", "price": "10", "currency": "USD", "unit": "item"},
+            ],
+        }],
+    }
+    result = build_market_research_report(_bound_request(public_market_benchmark_report=public_market))
+    finding = next(item for item in result.conflict_findings if item["field"] == "price")
+    assert finding["status"] == "insufficient-evidence"
+    assert finding["delta"] is None
+    assert "evidence_conflict" in result.blockers
+
+
 def test_missing_and_explicit_zero_shipping_remain_distinct():
     missing = build_market_research_report(_bound_request(supplier_report=_SUPPLIER))
     explicit_zero = {
