@@ -14,6 +14,7 @@ import json
 import math
 import os
 import secrets
+import stat
 from http.cookies import SimpleCookie
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -74,13 +75,36 @@ def _safe_float(value: Any) -> float | None:
 
 def _read_drift_report(state_path: Path) -> dict[str, Any]:
     path = state_path.parent / "drift_report.json"
+    descriptor = None
     try:
         _assert_no_symlink_components(path, root=state_path.parent.parent)
-        if not path.is_file() or path.stat().st_size > MAX_DRIFT_BYTES:
+        before = os.stat(path, follow_symlinks=False)
+        if not stat.S_ISREG(before.st_mode) or path.is_symlink():
             return {}
-        value = json.loads(path.read_text(encoding="utf-8"))
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        descriptor = os.open(path, flags)
+        after = os.fstat(descriptor)
+        if not stat.S_ISREG(after.st_mode) or not os.path.samestat(before, after) or after.st_size > MAX_DRIFT_BYTES:
+            return {}
+        chunks: list[bytes] = []
+        total = 0
+        while total <= MAX_DRIFT_BYTES:
+            chunk = os.read(descriptor, MAX_DRIFT_BYTES - total + 1)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+            if total > MAX_DRIFT_BYTES:
+                return {}
+        value = json.loads(b"".join(chunks).decode("utf-8"))
     except (OSError, UnicodeError, ValueError, json.JSONDecodeError):
         return {}
+    finally:
+        if descriptor is not None:
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
     return value if isinstance(value, dict) else {}
 
 

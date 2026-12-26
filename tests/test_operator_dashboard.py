@@ -150,6 +150,13 @@ def test_drift_path_replacement_fails_closed(tmp_path: Path, monkeypatch):
     assert _read_drift_report(state) == {}
 
 
+def test_oversized_drift_report_fails_closed(tmp_path: Path):
+    state = tmp_path / "state" / "state.db"
+    state.parent.mkdir()
+    (state.parent / "drift_report.json").write_text("{" + "x" * (256 * 1024) + "}", encoding="utf-8")
+    assert _read_drift_report(state) == {}
+
+
 def test_mvp_launcher_points_to_supported_dashboard():
     launcher = (Path(__file__).parents[1] / "run_mvp.sh").read_text(encoding="utf-8")
     assert "python scripts/run_operator_dashboard.py" in launcher
