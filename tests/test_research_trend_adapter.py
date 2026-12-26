@@ -430,6 +430,13 @@ def test_synthetic_fallbacks_are_not_research_evidence(adapter_class, synthetic_
     assert exc.value.error_type == "unavailable"
 
 
+def test_empty_amazon_fetch_is_recorded_as_unavailable_not_succeeded():
+    with pytest.raises(AdapterFetchError) as exc:
+        AmazonBestsellersResearchAdapter().fetch()
+    assert exc.value.error_type == "unavailable"
+    assert str(exc.value) == "amazon_bestsellers_unavailable"
+
+
 def test_transient_source_failures_retry_and_persist_run_history(monkeypatch, tmp_path):
     monkeypatch.setenv("FF_PILLAR_A_INGESTION", "true")
     monkeypatch.setenv("RESEARCH_SOURCE_MAX_RETRIES", "2")

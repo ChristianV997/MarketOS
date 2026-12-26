@@ -81,8 +81,9 @@ A boolean `allow_network` alone is never sufficient.
 - `fetch()` always returns `[]`, never scrapes, never fabricates Best Sellers
   rows, and never promotes fixtures — even when `MARKETOS_AMAZON_BESTSELLERS_DEMO=1`.
 - Fixtures require explicit `collect_amazon_bestseller_evidence(mode="fixture")`.
-- Downstream research (`AmazonBestsellersResearchAdapter`) receives an empty
-  list from `fetch()` and rejects `amazon_bestsellers_mock` if ever present.
+- Downstream research (`AmazonBestsellersResearchAdapter`) reports the empty
+  list as `unavailable` (`amazon_bestsellers_unavailable`), not as a successful
+  run with 0 records, and rejects `amazon_bestsellers_mock` if ever present.
 - Product Opportunity Synthesis must not treat empty Amazon fetch as positive
   demand evidence. Engine all-empty `source=mock` fallback is generic, not Amazon.
 
