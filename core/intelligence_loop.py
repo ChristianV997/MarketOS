@@ -104,9 +104,7 @@ def _is_calibrated(product: str) -> bool:
     try:
         from simulation.calibration import calibration_store
         # Consider calibrated if we have at least 5 paired records for this product
-        summary = calibration_store.summary()
-        by_product = {e["product"]: e for e in summary.get("by_product") or []}
-        return by_product.get(product, {}).get("n", 0) >= 5
+        return calibration_store.product_counts().get(product, 0) >= 5
     except Exception:
         return False
 

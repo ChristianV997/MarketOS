@@ -62,12 +62,12 @@ def opportunities(limit: int = Query(default=20, ge=1, le=100)):
         )
 
         cal_summary = calibration_store.summary()
-        by_product  = {e["product"]: e for e in cal_summary.get("by_product") or []}
+        record_counts = calibration_store.product_counts()
 
         results = []
         for r in ranked[:limit]:
             pb = all_pbs.get(r.product, {})
-            product_cal = by_product.get(r.product, {})
+            records = record_counts.get(r.product, 0)
             results.append({
                 "rank":              r.rank,
                 "product":           r.product,
@@ -83,8 +83,8 @@ def opportunities(limit: int = Query(default=20, ge=1, le=100)):
                 "top_hooks":           pb.get("top_hooks", [])[:3],
                 "top_angles":          pb.get("top_angles", [])[:3],
                 # Calibration readiness
-                "calibrated":          product_cal.get("n", 0) >= 5,
-                "calibration_records": product_cal.get("n", 0),
+                "calibrated":          records >= 5,
+                "calibration_records": records,
                 # Action priority: corrected_roas * confidence / (1 + risk)
                 "action_priority": round(
                     r.corrected_roas * r.confidence / max(1.0 + r.risk_score, 0.01), 4
