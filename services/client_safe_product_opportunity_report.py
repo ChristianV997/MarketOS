@@ -23,6 +23,7 @@ from backend.workspaces.registry import WorkspaceRegistry
 from evaluation.trustos.client_workspace_isolation import (
     ClientWorkspaceEvidenceExport,
     ClientWorkspaceExportError,
+    check_workspace_leakage,
     export_client_evidence,
 )
 
@@ -41,7 +42,8 @@ _LEAKED_VALUE = re.compile(
 _INTERNAL_VALUE = re.compile(
     r"(?i)(?:internal[_ -](?:prompt|scoring|formula|heuristic|strategy|pricing|upsell|instruction)"
     r"|source[_ ]code|raw(?:[_ ]provider)?[_ ]payload|provider[_ ]response"
-    r"|cross[_ -]client|other[_ -]client|professional packet|unredacted)"
+    r"|cross[_ -]client|other[_ -]client|professional packet|unredacted"
+    r"|pricing[_ -]note|upsell[_ -]note|agent[_ -]instruction)"
 )
 _CODE_SHAPED_VALUE = re.compile(
     r"(?im)^\s*(?:(?:async\s+)?def|class|import|from|"
@@ -66,7 +68,11 @@ _TRUSTOS_ID_COLLISION_MARKERS = (
     "source_code",
     "provider_response",
     "raw_payload",
+    "pricing_note",
+    "upsell_note",
+    "agent_instruction",
 )
+_DISPLAY_TEXT_FIELDS = frozenset({"candidate_id", "name", "category"})
 
 _PILLAR_AREAS = {
     "marketplace": frozenset({"market", "marketplace", "demand"}),
@@ -120,24 +126,37 @@ def _reject_secret_shaped_values(value: Any) -> None:
         raise ClientSafeProductOpportunityReportError("sensitive_value_rejected")
 
 
-def _reject_leaked_values(value: Any, other_workspace_ids: frozenset[str]) -> None:
-    """Check the full projection without applying TrustOS' word-level scan."""
+def _reject_leaked_values(
+    value: Any, other_workspace_ids: frozenset[str], *, field_name: str | None = None
+) -> None:
+    """Check the full projection with a narrow opaque-ID exception."""
     if isinstance(value, Mapping):
         for key, child in value.items():
             if isinstance(key, str) and _SENSITIVE_KEY.search(key):
                 raise ClientSafeProductOpportunityReportError("sensitive_value_rejected")
             _reject_leaked_values(key, other_workspace_ids)
-            _reject_leaked_values(child, other_workspace_ids)
+            _reject_leaked_values(
+                child,
+                other_workspace_ids,
+                field_name=key if isinstance(key, str) else None,
+            )
     elif isinstance(value, (list, tuple)):
         for child in value:
-            _reject_leaked_values(child, other_workspace_ids)
-    elif isinstance(value, str) and (
-        _LEAKED_VALUE.search(value)
-        or _INTERNAL_VALUE.search(value)
-        or _CODE_SHAPED_VALUE.search(value)
-        or any(workspace_id in value.lower() for workspace_id in other_workspace_ids)
-    ):
-        raise ClientSafeProductOpportunityReportError("sensitive_value_rejected")
+            _reject_leaked_values(child, other_workspace_ids, field_name=field_name)
+    elif isinstance(value, str):
+        if field_name == "candidate_id" and _SAFE_CANDIDATE_ID.fullmatch(value):
+            if _LEAKED_VALUE.search(value) or any(
+                workspace_id in value.lower() for workspace_id in other_workspace_ids
+            ):
+                raise ClientSafeProductOpportunityReportError("sensitive_value_rejected")
+            return
+        if (
+            _LEAKED_VALUE.search(value)
+            or _INTERNAL_VALUE.search(value)
+            or _CODE_SHAPED_VALUE.search(value)
+            or any(workspace_id in value.lower() for workspace_id in other_workspace_ids)
+        ):
+            raise ClientSafeProductOpportunityReportError("sensitive_value_rejected")
 
 
 def _evidence_view(item: Mapping[str, Any]) -> dict[str, Any]:
@@ -331,6 +350,36 @@ def _safe_export_payload(report: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _trustos_boundary_view(value: Any, *, candidate_record: bool = False) -> Any:
+    """Neutralize only direct candidate display text for TrustOS validation."""
+    if isinstance(value, Mapping):
+        projected: dict[Any, Any] = {}
+        for key, child in value.items():
+            if candidate_record and key in _DISPLAY_TEXT_FIELDS:
+                projected[key] = "[display text]"
+            else:
+                projected[key] = _trustos_boundary_view(
+                    child, candidate_record=key == "candidates"
+                )
+        return projected
+    if isinstance(value, (list, tuple)):
+        return [_trustos_boundary_view(child, candidate_record=candidate_record) for child in value]
+    return value
+
+
+def _validate_full_projection_boundary(
+    report: Mapping[str, Any], *, workspace: ClientWorkspace, registry: WorkspaceRegistry
+) -> None:
+    findings = check_workspace_leakage(
+        _trustos_boundary_view(report),
+        client_safe=True,
+        current_workspace_id=workspace.workspace_id,
+        registry=registry,
+    )
+    if findings:
+        raise ClientSafeProductOpportunityReportError("sensitive_value_rejected")
+
+
 def _client_safety_view(safety: Mapping[str, Any]) -> dict[str, Any]:
     """Use a non-secret-bearing label for the offline safety assertion."""
     result = dict(safety)
@@ -462,6 +511,7 @@ def build_client_safe_product_opportunity_report(
             if item.workspace_id != workspace.workspace_id
         ),
     )
+    _validate_full_projection_boundary(report_body, workspace=workspace, registry=registry)
     if len(_canonical(report_body).encode("utf-8")) > MAX_REPORT_BYTES:
         raise ClientSafeProductOpportunityReportError("output_size_exceeded")
     try:

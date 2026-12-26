@@ -311,7 +311,7 @@ def test_ordinary_product_names_do_not_trigger_secret_boundary(tmp_path: Path, n
     assert "name" not in result.export.payload["evidence_required"][0]
 
 
-@pytest.mark.parametrize("candidate_id", ["cookie-cutter-set", "token-holder"])
+@pytest.mark.parametrize("candidate_id", ["cookie-cutter-set", "token-holder", "pricing_note"])
 def test_reserved_word_candidate_ids_remain_in_report_with_opaque_export_ref(
     tmp_path: Path, candidate_id: str
 ) -> None:
@@ -331,6 +331,18 @@ def test_reserved_word_candidate_ids_remain_in_report_with_opaque_export_ref(
     assert isinstance(exported["candidate_ref"], str)
 
 
+@pytest.mark.parametrize("candidate_id", ["sk_live_canary123"])
+def test_unsafe_candidate_ids_remain_fail_closed(tmp_path: Path, candidate_id: str) -> None:
+    workspace, registry = registered_workspace(tmp_path)
+    source = payload()
+    source["candidates"][0]["candidate_id"] = candidate_id
+
+    with pytest.raises(ClientSafeProductOpportunityReportError, match="sensitive_value_rejected"):
+        build_client_safe_product_opportunity_report(
+            "evaluate", source, workspace=workspace, registry=registry
+        )
+
+
 @pytest.mark.parametrize("name", ["def reveal_secret(): pass", "class InternalPlan:"])
 def test_code_shaped_display_values_are_rejected(tmp_path: Path, name: str) -> None:
     workspace, registry = registered_workspace(tmp_path)
@@ -340,6 +352,18 @@ def test_code_shaped_display_values_are_rejected(tmp_path: Path, name: str) -> N
     with pytest.raises(ClientSafeProductOpportunityReportError, match="sensitive_value_rejected"):
         build_client_safe_product_opportunity_report(
             "evaluate", source, workspace=workspace, registry=registry
+        )
+
+
+def test_full_projection_uses_canonical_trustos_leakage_boundary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace, registry = registered_workspace(tmp_path)
+    monkeypatch.setattr(report_module, "check_workspace_leakage", lambda *args, **kwargs: (object(),))
+
+    with pytest.raises(ClientSafeProductOpportunityReportError, match="sensitive_value_rejected"):
+        build_client_safe_product_opportunity_report(
+            "evaluate", payload(), workspace=workspace, registry=registry
         )
 
 
