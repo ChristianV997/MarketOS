@@ -13,3 +13,16 @@ def test_ci_audits_installed_base_and_optional_agent_dependencies_without_rereso
     workflow = (Path(__file__).parents[1] / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert workflow.count("pip-audit --local --strict") == 2
     assert "pip-audit -r requirements.txt" not in workflow
+
+
+def test_dependency_audit_blocks_in_its_own_job_without_stopping_tests():
+    workflow = (Path(__file__).parents[1] / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    jobs = yaml.safe_load(workflow)["jobs"]
+    audit, test = jobs["dependency-audit"], jobs["test"]
+
+    assert "continue-on-error" not in audit
+    assert not any("continue-on-error" in step for step in audit["steps"])
+    assert "pip-audit" in "".join(step.get("run", "") for step in audit["steps"])
+    assert "pip-audit" not in "".join(step.get("run", "") for step in test["steps"])
+    assert "needs" not in test
+
