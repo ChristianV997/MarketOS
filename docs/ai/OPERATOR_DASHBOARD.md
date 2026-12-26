@@ -21,6 +21,20 @@ select a file path. Missing state, empty event logs, malformed drift data, or
 unavailable optional tables render bounded empty/unavailable states rather than
 raw exceptions.
 
+To display the generated drift summary, write it inside the trusted state
+directory rather than the repository root:
+
+```powershell
+python scripts/drift_report.py --state-path state/state.db --out state/drift_report.json
+python scripts/run_operator_dashboard.py
+```
+
+The CI workflow may retain its root-level `drift_report.json` as an artifact;
+the local dashboard intentionally reads only `state/drift_report.json`. The
+dashboard resolves its default repository root from the checked-out module, so
+the launcher can be run from another shell directory without changing which
+state file is trusted.
+
 The view preserves the local operator dashboard's useful read-side surfaces:
 KPI values, ROAS/error/uncertainty/cost SVG charts, regime/trend rows, causal
 edges, drift status/summary, regime counts, average absolute prediction error,

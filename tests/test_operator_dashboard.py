@@ -32,6 +32,13 @@ def test_state_path_is_confined_to_trusted_repository_location(tmp_path: Path):
         resolve_trusted_state_path("state/state.db", repo_root=tmp_path)
 
 
+def test_default_state_root_does_not_depend_on_caller_cwd(tmp_path: Path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    expected = (Path(__file__).parents[1] / "state" / "state.db").resolve()
+    assert resolve_trusted_state_path(None) == expected
+
+
 def test_rendered_dashboard_escapes_values_and_has_no_action_controls():
     rendered = render_dashboard(
         {

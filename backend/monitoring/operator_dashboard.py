@@ -28,6 +28,7 @@ DEFAULT_EVENT_LIMIT = 200
 MAX_EVENT_LIMIT = 500
 MAX_DRIFT_BYTES = 256 * 1024
 TRUSTED_STATE_NAME = "state.db"
+DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def resolve_trusted_state_path(raw: str | os.PathLike[str] | None, *, repo_root: Path | None = None) -> Path:
@@ -38,7 +39,10 @@ def resolve_trusted_state_path(raw: str | os.PathLike[str] | None, *, repo_root:
     this diagnostic server into an arbitrary-file reader.
     """
 
-    root = (repo_root or Path.cwd()).resolve()
+    # Resolve the default from this module rather than the caller's cwd.  The
+    # launcher is commonly invoked from an operator shell whose cwd is not the
+    # checkout, but the dashboard must retain one deterministic trusted root.
+    root = (repo_root or DEFAULT_REPO_ROOT).resolve()
     trusted = root / "state" / TRUSTED_STATE_NAME
     _assert_no_symlink_components(trusted, root=root)
     candidate = Path(raw or os.environ.get("STATE_PATH", str(trusted)))
