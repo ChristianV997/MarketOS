@@ -466,12 +466,20 @@ def check_and_act(
 def launch_from_playbook(playbook: dict, phase: str = "EXPLORE") -> dict:
     """Create a full campaign from a playbook dict. Safe in dry-run mode.
 
-    Returns a summary dict with campaign_id, adgroup_id, ad_ids.
+    Returns a summary dict with campaign_id, adgroup_id, ad_ids. ``status`` is
+    "ok", "error" (no campaign was created) or "partial" (a campaign exists but
+    the launch did not finish; ``paused`` says whether it could be disabled).
+    A live launch needs uploaded ``video_ids`` in the playbook.
     """
     product = playbook.get("product", "unknown")
     hooks   = playbook.get("top_hooks", ["This changed everything…"])
     angles  = playbook.get("top_angles", ["Problem-solution"])
     budget  = playbook.get("estimated_roas", 1.0) * _BUDGET_DAILY
+    raw_ids = playbook.get("video_ids")
+    video_ids = [
+        v.strip() for v in (raw_ids if isinstance(raw_ids, (list, tuple)) else [])
+        if isinstance(v, str) and v.strip()
+    ]
 
     if not _DRY_RUN:
         from backend.risk.gate import check_spend
@@ -481,6 +489,10 @@ def launch_from_playbook(playbook: dict, phase: str = "EXPLORE") -> dict:
                         product, gate["reason"])
             return {"status": "error", "reason": f"risk_gate_blocked: {gate['reason']}"}
         budget = gate["adjusted_amount"]
+        # Never create a paid campaign around placeholder creative ids.
+        if not video_ids:
+            _log.warning("playbook_launch_blocked_no_video_ids product=%s", product)
+            return {"status": "error", "reason": "video_ids_required"}
 
     campaign_id = create_campaign(
         name=f"marketos_{product}_{phase}_{int(time.time())}",
@@ -494,24 +506,33 @@ def launch_from_playbook(playbook: dict, phase: str = "EXPLORE") -> dict:
         from backend.risk.gate import record_spend
         record_spend(budget)
 
+    ad_ids: list[str] = []
+
+    def _partial(reason: str, adgroup_id: str) -> dict:
+        # Pausing only reduces spend, so it needs no gate.
+        paused = pause_campaign(campaign_id)
+        _log.warning("playbook_launch_partial product=%s campaign_id=%s reason=%s paused=%s",
+                     product, campaign_id, reason, paused)
+        return {
+            "status": "partial", "reason": reason, "paused": paused, "dry_run": _DRY_RUN,
+            "campaign_id": campaign_id, "adgroup_id": adgroup_id, "ad_ids": ad_ids,
+            "product": product, "budget": round(budget, 2),
+        }
+
     adgroup_id = create_ad_group(campaign_id, name=f"ag_{product}", daily_budget=budget)
     if not adgroup_id:
-        return {"status": "error", "reason": "adgroup_create_failed", "campaign_id": campaign_id}
-    ad_ids = []
+        return _partial("adgroup_create_failed", "")
     for i, hook in enumerate(hooks[:3]):
         angle = angles[i % len(angles)] if angles else ""
         ad_id = create_ad(
             adgroup_id=adgroup_id,
-            creative_id=f"creative_{product}_{i}",
+            creative_id=video_ids[i % len(video_ids)] if video_ids else f"creative_{product}_{i}",
             name=f"ad_{product}_{i}",
             hook=hook,
             angle=angle,
         )
         if not ad_id:
-            return {
-                "status": "error", "reason": "ad_create_failed",
-                "campaign_id": campaign_id, "adgroup_id": adgroup_id, "ad_ids": ad_ids,
-            }
+            return _partial("ad_create_failed", adgroup_id)
         ad_ids.append(ad_id)
 
     return {

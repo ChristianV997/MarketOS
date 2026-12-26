@@ -631,6 +631,23 @@ _SCALING_MIN_INTERVAL_S = float(os.getenv("SCALING_MIN_INTERVAL_S", "900"))
 _scaling_limiter = RateLimiter(interval_s=_SCALING_MIN_INTERVAL_S)
 
 _PLAYBOOK_RELAUNCH_COOLDOWN_S = float(os.getenv("PLAYBOOK_RELAUNCH_COOLDOWN_S", "21600"))
+# Campaigns created per scaling run, complete or partial. Until now a logging
+# error stopped the loop after the first one; raising this raises spend.
+_MAX_PLAYBOOK_LAUNCHES_PER_TICK = 1
+
+
+def _report_partial_launch(product: str, result: dict) -> None:
+    """Surface a half-built campaign; raise an anomaly if it could not be paused."""
+    if result.get("paused"):
+        return
+    message = (f"partial_launch_pause_failed product={product} "
+               f"campaign_id={result.get('campaign_id', '')} reason={result.get('reason', '')}")
+    _log.error(message)
+    try:
+        from backend.events.emitter import emit_anomaly
+        emit_anomaly(level="error", message=message, source="orchestrator")
+    except Exception as exc:
+        _log.warning("partial_launch_anomaly_emit_failed error=%s", exc)
 
 
 @worker_safe(rate_limiter=_scaling_limiter)
@@ -648,6 +665,7 @@ def _run_scaling_worker() -> dict[str, Any]:
     """
     scaled   = 0
     launched = 0
+    partial  = 0
     if _commerce_cycle_completed_this_tick:
         return {
             "status": "skipped",
@@ -691,8 +709,16 @@ def _run_scaling_worker() -> dict[str, Any]:
             if now - getattr(pb, "last_launched_at", 0.0) < _PLAYBOOK_RELAUNCH_COOLDOWN_S:
                 continue
             result = launch_from_playbook(vars(pb), phase=phase)
-            if result.get("status") != "error":
-                playbook_memory.mark_launched(pb.product, pb.phase, now)
+            status = result.get("status")
+            if status == "error":
+                continue
+            # A partial launch already created a campaign: cool down and count
+            # it, or every run would mint another one.
+            playbook_memory.mark_launched(pb.product, pb.phase, now)
+            if status == "partial":
+                partial += 1
+                _report_partial_launch(pb.product, result)
+            else:
                 cid = result.get("campaign_id", "")
                 if cid:
                     hook  = (pb.top_hooks[0]  if pb.top_hooks  else "")
@@ -722,15 +748,15 @@ def _run_scaling_worker() -> dict[str, Any]:
                     )
                 launched += 1
                 _log.info("playbook_launched product=%s confidence=%s campaign=%s",
-                          pb.product, confidence, cid)
-            if launched >= 3:   # cap launches per tick to avoid runaway spend
+                          pb.product, pb.confidence, cid)
+            if launched + partial >= _MAX_PLAYBOOK_LAUNCHES_PER_TICK:
                 break
     except Exception as exc:
-        _log.debug("playbook_launch_failed error=%s", exc)
+        _log.warning("playbook_launch_failed error=%s", exc)
 
-    if scaled == 0 and launched == 0:
+    if scaled == 0 and launched == 0 and partial == 0:
         return {"status": "skipped", "reason": "no_qualified_campaigns"}
-    return {"status": "ok", "scaled": scaled, "launched": launched}
+    return {"status": "ok", "scaled": scaled, "launched": launched, "partial": partial}
 
 
 def _run_scaling() -> dict[str, Any]:
@@ -775,10 +801,12 @@ def _run_content_generation() -> dict[str, Any]:
     try:
         signals  = signal_engine.get()
         products = list({s.get("product", "") for s in signals if s.get("product")})[:5]
-    except Exception:
+    except Exception as exc:
+        _log.warning("content_signals_unavailable error=%s", exc)
         products = []
     if not products:
-        products = ["trending product"]
+        return {"status": "skipped", "reason": "no_products", "generated": 0,
+                "top_hooks": top_hooks}
 
     generated = 0
     for product in products[:3]:
