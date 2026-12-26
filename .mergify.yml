@@ -1,7 +1,10 @@
+# Updating every open PR after each merge restarted all of their checks and
+# buried the queue. Only PRs that ask for it (label `keep-up-to-date`) are updated.
 pull_request_rules:
-  - name: Keep PRs up to date
+  - name: Keep labelled PRs up to date
     conditions:
       - -draft
+      - "label=keep-up-to-date"
       - "#commits-behind >= 1"
     actions:
       update:

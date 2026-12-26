@@ -5,6 +5,7 @@ import { test } from "node:test";
 const packageJson = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
 const lockJson = JSON.parse(await readFile(new URL("../package-lock.json", import.meta.url), "utf8"));
 const apiSource = await readFile(new URL("../src/lib/api.ts", import.meta.url), "utf8");
+const requestSource = await readFile(new URL("../src/lib/apiRequest.ts", import.meta.url), "utf8");
 const apiBaseSource = await readFile(new URL("../src/lib/apiBase.ts", import.meta.url), "utf8");
 const eventsSource = await readFile(new URL("../src/lib/canonicalEventsApi.ts", import.meta.url), "utf8");
 const wsSource = await readFile(new URL("../src/hooks/useWebSocket.ts", import.meta.url), "utf8");
@@ -27,9 +28,10 @@ test("frontend commands do not install, publish, or activate providers", () => {
 test("API helpers share base-url resolution and fail closed on non-OK responses", () => {
   assert.match(apiBaseSource, /VITE_API_BASE_URL/);
   assert.match(apiBaseSource, /VITE_API_URL/);
-  assert.match(apiSource, /resolveApiBaseUrl/);
-  assert.match(apiSource, /joinApiPath/);
-  assert.match(apiSource, /if \(!r\.ok\) throw new Error\(`\$\{r\.status\} \$\{path\}`\)/);
+  assert.match(apiSource, /apiJson/);
+  assert.match(requestSource, /resolveApiBaseUrl/);
+  assert.match(requestSource, /joinApiPath/);
+  assert.match(requestSource, /if \(!response\.ok\) throw new ApiRequestError\(response\.status, path\)/);
   assert.match(eventsSource, /Unable to load operator events/);
   assert.match(eventsSource, /method: "GET"/);
 });

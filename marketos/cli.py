@@ -2,7 +2,7 @@
 
     python -m marketos.cli services product-audit --product NAME [...]
     python -m marketos.cli services unit-economics --product NAME --cost C --price P [...]
-    python -m marketos.cli services ecommerce-operator --product NAME --roas R [...]
+    python -m marketos.cli services ecommerce-operator --product NAME [...]
     python -m marketos.cli services creative-growth --product NAME [...]
     python -m marketos.cli services customer-intelligence --business-type TYPE [...]
     python -m marketos.cli services digital-product --offer-name NAME [...]
@@ -98,22 +98,28 @@ def _cmd_ecommerce_operator(args: argparse.Namespace) -> int:
     )
     contribution = from_ledger(envelope)
     decision = make_kill_scale_decision(
-        envelope, contribution, roas=args.roas, proposed_scale_amount=args.proposed_scale_amount,
+        envelope, contribution, roas=0.0, proposed_scale_amount=args.proposed_scale_amount,
     )
+    ignored = "--roas was ignored: only reviewed contribution evidence counts." if args.roas is not None else ""
 
     if args.json:
         from services.reporting import json_safe
-        print(json.dumps(json_safe({
+        body = {
             "readiness": readiness.to_dict(),
             "contribution": contribution.to_dict(),
             "decision": decision.to_dict(),
             "experiment_id": envelope.experiment_id,
-        }), indent=2, default=str))
+        }
+        if ignored:
+            body["warnings"] = [ignored]
+        print(json.dumps(json_safe(body), indent=2, default=str))
     else:
         print(render_commerce_experiment_markdown(
             args.product, readiness=readiness, contribution=contribution, decision=decision,
             dry_run=workspace.dry_run_default,
         ))
+        if ignored:
+            print(ignored)
     return 0
 
 
@@ -338,7 +344,7 @@ def build_parser() -> argparse.ArgumentParser:
     ecom.add_argument("--budget-ceiling", type=float, default=None)
     ecom.add_argument("--kill-criteria-json", default=None, help='e.g. \'{"min_roas": 1.5}\'')
     ecom.add_argument("--attribution-method", default=None)
-    ecom.add_argument("--roas", type=float, required=True)
+    ecom.add_argument("--roas", type=float, default=None, help="Ignored; kept so existing scripts still run")
     ecom.add_argument("--proposed-scale-amount", type=float, default=0.0)
     ecom.add_argument("--live-action", action="store_true", help="Request live-mode approval check (default: dry-run readiness only)")
     ecom.add_argument("--workspace", default=None)

@@ -110,7 +110,7 @@ class TestScaleApprovedDecision:
 class TestScaleCautiouslyDecision:
     def test_risk_gate_cap_yields_scale_cautiously(self, monkeypatch):
         monkeypatch.setattr(
-            "backend.risk.gate.check_spend",
+            "backend.risk.gate.check_caps",
             lambda amount: {"allowed": True, "adjusted_amount": amount / 2, "reason": "daily_cap_reached", "triggered_cap": "daily"},
         )
         env = _envelope_with_kill_criteria(min_roas=0.5, min_contribution_margin=0.05)
@@ -169,7 +169,7 @@ def test_incremental_scale_cannot_exceed_remaining_experiment_budget(monkeypatch
                                       {"allowed":True,"adjusted_amount":101,"reason":"ok"},
                                       {"allowed":True,"adjusted_amount":-1,"reason":"ok"}])
 def test_invalid_risk_response_blocks(monkeypatch, response):
-    monkeypatch.setattr("backend.risk.gate.check_spend", lambda amount: response)
+    monkeypatch.setattr("backend.risk.gate.check_caps", lambda amount: response)
     env = _envelope_with_kill_criteria()
     result = _mature_event_result(env, monkeypatch)
     decision = make_kill_scale_decision(env, result, roas=3, proposed_scale_amount=100)
