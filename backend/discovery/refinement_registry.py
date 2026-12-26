@@ -9,8 +9,8 @@ from pathlib import Path
 from typing import Any
 
 from .discovery_comparison import DiscoveryComparison
-from .evidence_gap import EvidenceGapAnalysis
-from .import_recommendation import ImportRecommendationPlan
+from .evidence_gap import EvidenceGap, EvidenceGapAnalysis
+from .import_recommendation import ImportRecommendation, ImportRecommendationPlan
 from .import_templates import ImportTemplate
 
 logger = logging.getLogger(__name__)
@@ -22,6 +22,11 @@ _SECTIONS = (
     ("templates", ImportTemplate, "template_id"),
     ("comparisons", DiscoveryComparison, "comparison_id"),
 )
+_PERSISTED_FIELDS = {model: frozenset(model.__dataclass_fields__) for _, model, _ in _SECTIONS}
+_NESTED_RECORDS = {
+    EvidenceGapAnalysis: {"gaps": EvidenceGap},
+    ImportRecommendationPlan: {"recommendations": ImportRecommendation},
+}
 _MISSING = object()
 
 
@@ -40,6 +45,9 @@ class _InvalidState(Exception):
 def _parse_sections(raw: Any) -> dict[str, dict[str, Any]]:
     if not isinstance(raw, dict):
         raise _InvalidState
+    known_sections = {name for name, _, _ in _SECTIONS}
+    if set(raw) - known_sections:
+        raise _InvalidState
     parsed: dict[str, dict[str, Any]] = {}
     for name, model, identity in _SECTIONS:
         section = raw.get(name, {})
@@ -49,6 +57,15 @@ def _parse_sections(raw: Any) -> dict[str, dict[str, Any]]:
         for key, record in section.items():
             if not isinstance(record, dict):
                 raise _InvalidState
+            if set(record) - _PERSISTED_FIELDS[model]:
+                raise _InvalidState
+            for field_name, nested_model in _NESTED_RECORDS.get(model, {}).items():
+                nested_records = record.get(field_name, [])
+                if not isinstance(nested_records, list):
+                    raise _InvalidState
+                for nested_record in nested_records:
+                    if not isinstance(nested_record, dict) or set(nested_record) - frozenset(nested_model.__dataclass_fields__):
+                        raise _InvalidState
             try:
                 item = model.from_dict(record)
             except Exception:  # any from_dict failure means the record cannot round-trip faithfully
