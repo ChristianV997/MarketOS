@@ -16,6 +16,7 @@ margin and shouldn't be computed alongside one in the same function.
 from __future__ import annotations
 
 import math
+from fractions import Fraction
 
 from .schemas import DigitalOffer, DigitalProductValidation
 
@@ -32,19 +33,41 @@ def validate_digital_product(
 ) -> DigitalProductValidation:
     """Never raises."""
     if assumed_conversion_rate_pct is None:
-        assumed_conversion_rate_pct = _WARM_AUDIENCE_CONVERSION_PCT if has_existing_audience else _COLD_TRAFFIC_CONVERSION_PCT
+        assumed_conversion_rate_pct = (
+            _WARM_AUDIENCE_CONVERSION_PCT if has_existing_audience else _COLD_TRAFFIC_CONVERSION_PCT
+        )
+        basis = "default_warm_assumption" if has_existing_audience else "default_cold_assumption"
+    else:
+        basis = "caller_assumption"
 
-    if offer.price <= 0 or target_buyers <= 0:
+    def invalid(reason: str) -> DigitalProductValidation:
         return DigitalProductValidation(
             validation_test="pre-launch traffic/conversion estimate",
             verdict="unsafe",
-            reasoning="price must be > 0 and target_buyers must be > 0 to validate an offer",
+            reasoning=reason,
         )
 
-    if assumed_conversion_rate_pct <= 0:
-        required_traffic = 0
-    else:
-        required_traffic = math.ceil(target_buyers / (assumed_conversion_rate_pct / 100.0))
+    def finite_number(value: object) -> bool:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return False
+        try:
+            return math.isfinite(value)
+        except (OverflowError, TypeError):
+            return False
+
+    if (not finite_number(offer.price) or offer.price <= 0
+            or isinstance(target_buyers, bool) or not isinstance(target_buyers, int)
+            or not finite_number(target_buyers) or target_buyers <= 0):
+        return invalid("price must be finite and > 0 and target_buyers must be a positive integer")
+
+    if (not finite_number(assumed_conversion_rate_pct)
+            or not 0 < assumed_conversion_rate_pct <= 100):
+        return invalid("conversion-rate scenario must be a finite percentage strictly above 0 and at most 100")
+
+    # Represent the percentage exactly as supplied. Float division can lose
+    # an entire visitor near integer boundaries or overflow for tiny rates.
+    rate = Fraction(str(assumed_conversion_rate_pct)) / 100
+    required_traffic = math.ceil(target_buyers / rate)
 
     if has_existing_audience and required_traffic <= 2000:
         verdict = "strong"
@@ -67,5 +90,7 @@ def validate_digital_product(
         required_traffic_estimate=required_traffic,
         required_conversion_rate_pct=assumed_conversion_rate_pct,
         verdict=verdict,
-        reasoning=reasoning,
+        reasoning=f"Scenario only (not measured demand): {reasoning}",
+        traffic_estimate_status="scenario",
+        conversion_rate_basis=basis,
     )
