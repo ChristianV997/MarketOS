@@ -35,6 +35,9 @@ class _InvalidState(Exception):
 def _parse_sections(raw: Any) -> dict[str, dict[str, Any]]:
     if not isinstance(raw, dict):
         raise _InvalidState
+    known_sections = {name for name, _, _ in _SECTIONS}
+    if set(raw) - known_sections:
+        raise _InvalidState
     parsed: dict[str, dict[str, Any]] = {}
     for name, model, identity in _SECTIONS:
         section = raw.get(name, {})
