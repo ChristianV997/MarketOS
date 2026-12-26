@@ -24,8 +24,8 @@ python scripts/ai/validate_agent_batch_plan.py docs/ai/agent_batch_plan.sample.j
 - `errors` lists at most 64 findings. Secret-shaped findings (`sensitive_*`) sort first, so
   truncation never hides them. `truncated` says whether the list was cut.
 - Overlap findings are one per agent pair and overlap code. Each carries `overlap_count`
-  (the number of overlapping path combinations) and at most 8 `paths`, which is a sample.
-  `paths_truncated` is set when more distinct paths overlapped than are listed.
+  (the number of overlapping path combinations) and `path_count` (distinct portable
+  scope keys). Reports never include scope paths, including for duplicates.
 - There is no dispatcher in this repository. The CLI exit code is the only gate: a plan
   is validated, never executed, and anything that is not valid must not be dispatched.
 
@@ -84,13 +84,18 @@ at the same time, since that test pins the agreed roster.
 - Repo-relative only. Forward slashes, no leading `/`, no drive letter, no UNC path.
 - Canonical form: no `\`, no `./`, no `//`, no trailing `/`, no surrounding spaces.
 - No `..` segment, no `:`, no control characters. At most 240 characters.
+- Only ASCII scope names are accepted for portable comparison. Reject Windows
+  invalid characters, tilde (possible 8.3 alias), device names (including with extensions), and segments
+  with leading/trailing spaces or trailing dots rather than silently normalizing.
 - Forbidden segments: `.git`, `artifacts`, `credentials`, `node_modules`,
-  `secrets`, and any segment starting with `.env`. These come from the policy.
+  `secrets`, and any segment starting with `.env`. These come from the policy
+  and are compared case-insensitively.
 
 ### Overlap rules
 
 - Two paths overlap when they are equal, or one is inside the other's directory.
-  `shared` overlaps `shared/x.md`. `shared` does not overlap `shared2`.
+  Comparison is case-insensitive, including duplicates within a scope list.
+  `shared` overlaps `SHARED/x.md`. `shared` does not overlap `shared2`.
 - Overlap is checked between **different** agents only. One agent's primary and
   fallback may share a path.
 - Overlap is rejected even when dependencies would order the two agents. The
@@ -124,6 +129,7 @@ the whole input. This keeps the overlap check bounded by the roster size.
 ## Not checked
 
 - Whether a path exists in the repository.
+- Filesystem aliases, links, or other physical identity; scope checks are lexical only.
 - Open PRs, branch ownership, or active worktrees. Check these with
   `docs/ai/PARALLEL_WORK_MATRIX.md` and `gh pr list` before writing a plan.
 - Glob patterns. Scopes are literal paths only.

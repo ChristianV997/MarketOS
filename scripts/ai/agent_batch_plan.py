@@ -17,7 +17,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from scripts.ai.operator_task_packet import SECRET_KEY_HINT, SECRET_SHAPED, _in_scope
+from scripts.ai.operator_task_packet import SECRET_KEY_HINT, SECRET_SHAPED
 
 SCHEMA = "MarketOS.AgentBatchPlan.v1"
 POLICY_SCHEMA = "MarketOS.AgentBatchPolicy.v1"
@@ -29,10 +29,11 @@ MAX_DEPTH = 8
 MAX_LIST_ITEMS = 16
 MAX_PATH_CHARS = 240
 MAX_REPORTED_ERRORS = 64
-MAX_REPORTED_PATHS = 8
 ID_PATTERN = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _DRIVE = re.compile(r"[A-Za-z]:")
+_PORTABLE_FORBIDDEN = frozenset('<>"|?*~')
+_WINDOWS_DEVICE = re.compile(r"(?:con|prn|aux|nul|conin\$|conout\$|com[0-9]|lpt[0-9])", re.IGNORECASE)
 _TOP_KEYS = frozenset({"schema", "session_id", "batches"})
 _BATCH_KEYS = frozenset({"batch", "assignments"})
 _ASSIGNMENT_KEYS = frozenset({"agent_id", "task_id", "prompt_id", "primary_paths", "fallback_paths", "depends_on"})
@@ -166,8 +167,21 @@ def _path_code(value: str, policy: dict[str, Any]) -> str | None:
         return "path_traversal"
     if value.endswith("/") or any(part in ("", ".") for part in parts):
         return "path_not_normalized"
+    # Restrict scope names to an unambiguous portable subset. Windows trims
+    # trailing dots/spaces and interprets device names even with extensions.
+    # Non-ASCII names have filesystem-dependent case mappings; fail closed.
+    # Tilde is excluded conservatively because it is used in 8.3 aliases.
+    if not value.isascii() or any(char in _PORTABLE_FORBIDDEN for char in value):
+        return "invalid_path"
+    if any(part != part.strip() or part.endswith(".") for part in parts):
+        return "path_not_normalized"
+    if any(_WINDOWS_DEVICE.fullmatch(part.split(".", 1)[0].rstrip(" ")) for part in parts):
+        return "invalid_path"
+    forbidden = {part.casefold() for part in policy["forbidden_segments"]}
+    prefixes = tuple(part.casefold() for part in policy["forbidden_segment_prefixes"])
     for part in parts:
-        if part in policy["forbidden_segments"] or part.startswith(tuple(policy["forbidden_segment_prefixes"])):
+        folded = part.casefold()
+        if folded in forbidden or folded.startswith(prefixes):
             return "forbidden_path"
     return None
 
@@ -202,8 +216,8 @@ def _scope_list(
             continue
         elif (code := _path_code(raw, policy)) is not None:
             findings.append(_finding(code, raw_location))
-        elif raw in valid:
-            findings.append(_finding("duplicate_path", raw_location, paths=[raw]))
+        elif any(raw.casefold() == previous.casefold() for previous in valid):
+            findings.append(_finding("duplicate_path", raw_location))
         else:
             valid.append(raw)
     return valid
@@ -312,9 +326,10 @@ def _check_unique(records: list[dict[str, Any]], field: str, code: str, findings
 
 
 def _overlaps(left: str, right: str) -> bool:
-    # Equal paths, or one path inside the other's directory. The "/" boundary comes from
-    # _in_scope, so "shared" and "shared2" do not overlap.
-    return left == right or _in_scope(left, [right]) or _in_scope(right, [left])
+    # Inputs have already passed _path_code. Compare portable keys with a
+    # segment boundary, without changing the shared matcher for other callers.
+    left, right = left.casefold(), right.casefold()
+    return left == right or left.startswith(right + "/") or right.startswith(left + "/")
 
 
 def _overlap_code(left_kind: str, right_kind: str) -> str:
@@ -329,7 +344,7 @@ def _check_overlaps(records: list[dict[str, Any]], findings: list[dict[str, Any]
     """Compare write scopes across different agents. Same-agent pairs are duplicate-assignment findings.
 
     One finding per agent pair and overlap code, so a shared scope cannot inflate the report. ``overlap_count``
-    keeps the number of overlapping path combinations, and ``paths`` lists at most MAX_REPORTED_PATHS of them.
+    keeps the number of overlapping path combinations. Scope names are never reported.
     """
     for left_index, left in enumerate(records):
         for right in records[left_index + 1 :]:
@@ -345,7 +360,7 @@ def _check_overlaps(records: list[dict[str, Any]], findings: list[dict[str, Any]
                         for right_path in right[right_kind]:
                             if _overlaps(left_path, right_path):
                                 bucket = grouped.setdefault(code, {"paths": set(), "count": 0})
-                                bucket["paths"].update((left_path, right_path))
+                                bucket["paths"].update((left_path.casefold(), right_path.casefold()))
                                 bucket["count"] += 1
             for code in sorted(grouped):
                 bucket = grouped[code]
@@ -354,8 +369,7 @@ def _check_overlaps(records: list[dict[str, Any]], findings: list[dict[str, Any]
                         code,
                         location,
                         agents=agents,
-                        paths=sorted(bucket["paths"])[:MAX_REPORTED_PATHS],
-                        paths_truncated=len(bucket["paths"]) > MAX_REPORTED_PATHS,
+                        path_count=len(bucket["paths"]),
                         overlap_count=bucket["count"],
                     )
                 )

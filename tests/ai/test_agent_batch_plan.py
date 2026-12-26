@@ -463,8 +463,8 @@ def test_shared_scope_report_is_bounded_and_keeps_the_full_count():
     for item in report["errors"]:
         assert item["code"] == "primary_primary_overlap"
         assert item["overlap_count"] == 16
-        assert len(item["paths"]) == plan.MAX_REPORTED_PATHS
-        assert item["paths_truncated"] is True
+        assert item["path_count"] == len(shared)
+        assert "paths" not in item
     assert len(json.dumps(report)) < 60_000
 
 
@@ -526,3 +526,64 @@ def test_valid_plan_yields_a_verdict_and_exit_zero(tmp_path, capsys):
     report = json.loads(capsys.readouterr().out)
     assert report["valid"] is True
     assert report["errors"] == []
+
+
+@pytest.mark.parametrize(
+    ("left_key", "right_key", "code"),
+    [
+        ("primary_paths", "primary_paths", "primary_primary_overlap"),
+        ("primary_paths", "fallback_paths", "primary_fallback_overlap"),
+        ("fallback_paths", "primary_paths", "primary_fallback_overlap"),
+        ("fallback_paths", "fallback_paths", "fallback_fallback_overlap"),
+    ],
+)
+@pytest.mark.parametrize("left,right", [("backend/API.py", "backend/api.py"), ("Backend/API", "backend/api/item.py")])
+def test_portable_overlap_is_rejected_without_reflecting_scopes(left_key, right_key, code, left, right):
+    data = _sample()
+    first, second = _assignments(data)[:2]
+    first[left_key] = [left]
+    second[right_key] = [right]
+    report = _check(data)
+    assert code in _codes(report)
+    rendered = json.dumps(report)
+    assert left not in rendered and right not in rendered
+    assert all("paths" not in error for error in report["errors"])
+
+
+@pytest.mark.parametrize("raw", [".GIT/config", "src/.ENV.local", "src/SECRETS/a", "ARTIFACTS/a", "src/Node_Modules/a"])
+def test_portable_deny_is_case_insensitive(raw):
+    data = _sample()
+    _assignments(data)[0]["primary_paths"] = [raw]
+    report = _check(data)
+    assert "forbidden_path" in _codes(report)
+    assert raw not in json.dumps(report)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "src/file. /item", "src/file./item", "src/file /item", "src/ item",
+        "src/CON.txt", "src/aux", "src/LPT9.log", "src/COM1.txt", "src/CONIN$", "src/SHORT~1",
+        "src/a?b", "src/a*b", 'src/a"b', "src/a|b", "src/a<b", "src/a>b",
+        "src/naïve", "src/ıtem", "src/\ud800",
+    ],
+)
+def test_ambiguous_windows_scopes_fail_closed(raw):
+    data = _sample()
+    _assignments(data)[0]["primary_paths"] = [raw]
+    report = _check(data)
+    assert not report["valid"]
+    assert _codes(report) & {"invalid_path", "path_not_normalized"}
+
+
+def test_case_variant_duplicate_is_redacted_and_sibling_prefix_remains_valid():
+    data = _sample()
+    _assignments(data)[0]["primary_paths"] = ["scope/PrivateName.py", "scope/privatename.py"]
+    report = _check(data)
+    assert "duplicate_path" in _codes(report)
+    assert "PrivateName" not in json.dumps(report)
+    assert "privatename" not in json.dumps(report)
+    data = _sample()
+    _assignments(data)[0]["primary_paths"] = ["scope/Shared"]
+    _assignments(data)[1]["primary_paths"] = ["scope/shared2"]
+    assert _check(data)["valid"]
