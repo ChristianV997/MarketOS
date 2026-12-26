@@ -61,8 +61,8 @@ def test_contribution_profit_from_ledger_empty_ledger_yields_zero_result():
     )
     result = from_ledger(envelope)
 
-    assert result.actual_orders == 0
-    assert result.contribution_profit == 0.0
+    assert result.actual_orders is None
+    assert result.contribution_profit is None
     assert result.status == "needs_live_data"
     assert result.has_data is False  # no events recorded yet, not "genuinely zero profit"
 
@@ -86,12 +86,38 @@ def test_contribution_profit_from_ledger_matches_hand_computed_projection():
     result = from_ledger(envelope)
     snapshot = compute_projection(ws.workspace_id)
 
-    assert result.actual_orders == snapshot.order_count == 1
-    assert result.actual_spend == snapshot.total_ad_spend == 20.0
-    assert result.supplier_costs == snapshot.total_supplier_costs == 30.0
-    assert result.refunds == snapshot.total_refunds == 5.0
-    # ground_truth_revenue == cash_collected (95.0); reconciliation compares
-    # raw campaign_revenue (100.0, from revenue_by_channel) against it.
-    assert result.actual_revenue_raw == 100.0
-    assert result.actual_revenue_reconciled <= 100.0
-    assert result.has_data is True
+    assert result.actual_orders is None
+    assert result.actual_spend is None
+    assert result.contribution_profit is None
+    assert result.actual_revenue_reconciled is None
+    assert result.raw_workspace_observations["raw_order_count"] == snapshot.order_count == 1
+    assert result.raw_workspace_observations["raw_ad_spend"] == snapshot.total_ad_spend == 20.0
+    assert result.raw_workspace_observations["raw_supplier_costs"] == snapshot.total_supplier_costs == 30.0
+    assert result.raw_workspace_observations["raw_refunds"] == snapshot.total_refunds == 5.0
+    assert result.raw_workspace_observations["raw_net_cash_collected"] == 95.0
+    assert result.has_data is True and not result.measurement_verified
+
+
+def test_legacy_spend_unpaid_and_duplicate_payment_events_cannot_scale():
+    from backend.experiments.envelope import CommercialRunEnvelope
+    from services.ecommerce_operator.contribution_profit import from_ledger
+    from services.ecommerce_operator.scale_decision import make_kill_scale_decision
+    ws = _ws()
+    record_ad_spend_observed(ws.workspace_id, channel="meta", amount=20)
+    env = CommercialRunEnvelope(service_name="ecommerce_operator", workspace_id=ws.workspace_id,
+                                inputs={"product_name": "Widget"})
+    first = from_ledger(env)
+    assert first.raw_workspace_observations["raw_ad_spend"] == 20
+    assert first.raw_workspace_observations["raw_net_cash_collected"] is None
+    assert make_kill_scale_decision(env, first, roas=99).decision == "blocked"
+    record_order_created(ws.workspace_id, "unpaid", product_name="Widget", revenue=100)
+    record_order_created(ws.workspace_id, "paid", product_name="Other", revenue=30)
+    record_payment_captured(ws.workspace_id, "paid", amount=30)
+    record_payment_captured(ws.workspace_id, "paid", amount=30)
+    record_refund_issued(ws.workspace_id, "paid", amount=5)
+    record_refund_issued(ws.workspace_id, "paid", amount=5)
+    replay = from_ledger(env)
+    assert replay.raw_workspace_observations["raw_net_cash_collected"] == 50
+    assert replay.actual_orders is None and replay.net_receipts is None
+    assert "ledger_source_event_identity_unverified" in replay.evidence_blockers
+    assert make_kill_scale_decision(env, replay, roas=99).decision == "blocked"

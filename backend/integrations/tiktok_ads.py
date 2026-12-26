@@ -77,13 +77,22 @@ def _unwrap(resp) -> dict:
     swagger schema, never further model-parsed) — no bracket-only gotcha
     here the way there was for Meta's/Stripe's SDK objects.
     """
+    if resp.code != 0:
+        # A successful HTTP response can still contain a provider rejection.
+        # Do not propagate the provider's potentially sensitive message.
+        raise RuntimeError("tiktok_provider_rejected")
     return {"code": resp.code, "message": resp.message, "data": resp.data or {}}
 
 
 def _post(path: str, payload: dict) -> dict:
     if _DRY_RUN:
         _log.info("tiktok_dry_run path=%s payload=%s", path, payload)
-        return {"code": 0, "message": "OK", "data": {"campaign_id": _next_dry_id()}}
+        id_key = {
+            "/campaign/create/": "campaign_id",
+            "/adgroup/create/": "adgroup_id",
+            "/ad/create/": "ad_id",
+        }.get(path, "campaign_id")
+        return {"code": 0, "message": "OK", "data": {id_key: _next_dry_id()}}
 
     from business_api_client.api.campaign_creation_api import CampaignCreationApi
     from business_api_client.api.adgroup_api import AdgroupApi
@@ -159,7 +168,9 @@ def create_campaign(
         "budget_mode": "BUDGET_MODE_TOTAL",
         "budget": budget or _BUDGET_DAILY,
     })
-    cid = resp.get("data", {}).get("campaign_id", f"dry_{name}")
+    cid = resp.get("data", {}).get("campaign_id")
+    if not cid:
+        raise ValueError("tiktok_campaign_id_missing")
     _log.info("tiktok_campaign_created id=%s", cid)
     return str(cid)
 
@@ -194,7 +205,9 @@ def create_ad_group(
     if targeting:
         payload.update(targeting)
     resp = _post("/adgroup/create/", payload)
-    agid = resp.get("data", {}).get("adgroup_id", f"dry_ag_{name}")
+    agid = resp.get("data", {}).get("adgroup_id")
+    if not agid:
+        raise ValueError("tiktok_adgroup_id_missing")
     _log.info("tiktok_adgroup_created id=%s", agid)
     return str(agid)
 
@@ -217,7 +230,9 @@ def create_ad(
             "ad_text": f"{hook} {angle}".strip()[:100],
         }],
     })
-    ad_id = resp.get("data", {}).get("ad_id", f"dry_ad_{name}")
+    ad_id = resp.get("data", {}).get("ad_id")
+    if not ad_id:
+        raise ValueError("tiktok_ad_id_missing")
     _log.info("tiktok_ad_created id=%s", ad_id)
     return str(ad_id)
 
@@ -426,7 +441,8 @@ def check_and_act(
 
     # Kill-switch: overspend with bad ROAS
     if spend > budget * _KILL_SPEND_RATIO and roas < _KILL_ROAS_FLOOR:
-        pause_campaign(campaign_id)
+        if not pause_campaign(campaign_id):
+            return "pause_failed"
         _roas_streaks.pop(campaign_id, None)
         return "killed"
 
@@ -437,7 +453,8 @@ def check_and_act(
         streak.pop(0)
     if len(streak) >= _SCALE_WIN_STREAK and all(r >= 1.5 for r in streak):
         new_budget = round(budget * _SCALE_MULTIPLIER, 2)
-        scale_budget(campaign_id, new_budget, current_budget=budget)
+        if not scale_budget(campaign_id, new_budget, current_budget=budget):
+            return "scale_failed"
         _roas_streaks[campaign_id] = []  # reset streak after scaling
         return f"scaled_to_{new_budget}"
 
@@ -472,7 +489,14 @@ def launch_from_playbook(playbook: dict, phase: str = "EXPLORE") -> dict:
     if not campaign_id:
         return {"status": "error", "reason": "campaign_create_failed"}
 
+    # A created campaign may already commit budget even if a later step fails.
+    if not _DRY_RUN:
+        from backend.risk.gate import record_spend
+        record_spend(budget)
+
     adgroup_id = create_ad_group(campaign_id, name=f"ag_{product}", daily_budget=budget)
+    if not adgroup_id:
+        return {"status": "error", "reason": "adgroup_create_failed", "campaign_id": campaign_id}
     ad_ids = []
     for i, hook in enumerate(hooks[:3]):
         angle = angles[i % len(angles)] if angles else ""
@@ -483,12 +507,12 @@ def launch_from_playbook(playbook: dict, phase: str = "EXPLORE") -> dict:
             hook=hook,
             angle=angle,
         )
-        if ad_id:
-            ad_ids.append(ad_id)
-
-    if not _DRY_RUN:
-        from backend.risk.gate import record_spend
-        record_spend(budget)
+        if not ad_id:
+            return {
+                "status": "error", "reason": "ad_create_failed",
+                "campaign_id": campaign_id, "adgroup_id": adgroup_id, "ad_ids": ad_ids,
+            }
+        ad_ids.append(ad_id)
 
     return {
         "status": "ok",
