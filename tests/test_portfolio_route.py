@@ -5,11 +5,12 @@ verify the boundary response without running providers, simulation jobs, or
 live portfolio work.
 """
 
-import json
 import sys
 import types
 
 import pytest
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 
 from api.routes import portfolio as portfolio_routes
 
@@ -26,18 +27,30 @@ def test_portfolio_failure_is_unavailable_without_reflecting_exception(
     portfolio_engine.top_products = lambda *, n: []
     monkeypatch.setitem(sys.modules, "backend.decision.portfolio_engine", portfolio_engine)
 
-    result = portfolio_routes.portfolio()
+    with pytest.raises(HTTPException) as exc_info:
+        portfolio_routes.portfolio()
 
     assert "portfolio_allocation_unavailable" in caplog.text
     assert "RuntimeError" in caplog.text
-    assert result == {
+    assert "secret-path" not in caplog.text
+    assert exc_info.value.status_code == 503
+    assert exc_info.value.detail == {
         "status": "unavailable",
         "error": "portfolio_unavailable",
-        "allocations": {},
-        "top_products": [],
     }
-    assert "secret-path" not in json.dumps(result)
-    assert "canary-token" not in json.dumps(result)
+
+    app = FastAPI()
+    app.include_router(portfolio_routes.router)
+    response = TestClient(app).get("/portfolio")
+    assert response.status_code == 503
+    assert response.json() == {
+        "detail": {
+            "status": "unavailable",
+            "error": "portfolio_unavailable",
+        }
+    }
+    assert "secret-path" not in response.text
+    assert "canary-token" not in response.text
 
 
 def test_portfolio_success_schema_is_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -96,18 +109,79 @@ def test_opportunities_failure_is_unavailable_and_bounded(
         ),
     )
 
-    result = portfolio_routes.opportunities(limit=100)
+    with pytest.raises(HTTPException) as exc_info:
+        portfolio_routes.opportunities(limit=100)
 
     assert "opportunities_unavailable" in caplog.text
     assert "RuntimeError" in caplog.text
-    assert result == {
+    assert "/private/server/path" not in caplog.text
+    assert exc_info.value.status_code == 503
+    assert exc_info.value.detail == {
         "status": "unavailable",
         "error": "opportunities_unavailable",
-        "count": 0,
-        "calibrated": False,
-        "top_hooks": [],
-        "top_angles": [],
-        "opportunities": [],
     }
-    assert len(json.dumps(result)) < 512
-    assert "/private/server/path" not in json.dumps(result)
+
+    app = FastAPI()
+    app.include_router(portfolio_routes.router)
+    response = TestClient(app).get("/opportunities?limit=100")
+    assert response.status_code == 503
+    assert response.json() == {
+        "detail": {
+            "status": "unavailable",
+            "error": "opportunities_unavailable",
+        }
+    }
+    assert len(response.text) < 512
+    assert "/private/server/path" not in response.text
+
+
+def _store_with_records(monkeypatch: pytest.MonkeyPatch, product: str, count: int):
+    from simulation import calibration
+
+    store = calibration.CalibrationStore()
+    for _ in range(count):
+        store.record(product, predicted=1.5, actual=1.2)
+    monkeypatch.setattr(calibration, "calibration_store", store)
+    return store
+
+
+def test_calibration_counts_reach_beyond_the_five_most_active_products(monkeypatch: pytest.MonkeyPatch) -> None:
+    from core import intelligence_loop
+    from core.signals import signal_engine
+
+    store = _store_with_records(monkeypatch, "sixth", 5)
+    for index in range(5):
+        for _ in range(6):
+            store.record(f"busier-{index}", predicted=1.5, actual=1.2)
+    for _ in range(4):
+        store.record("thin", predicted=1.5, actual=1.2)
+    monkeypatch.setattr(signal_engine, "get", lambda **_: [
+        {"product": "sixth", "score": 0.9}, {"product": "thin", "score": 0.8}])
+
+    items = {i["product"]: i for i in portfolio_routes.opportunities(limit=5)["opportunities"]}
+
+    assert (items["sixth"]["calibrated"], items["sixth"]["calibration_records"]) == (True, 5)
+    assert (items["thin"]["calibrated"], items["thin"]["calibration_records"]) == (False, 4)
+    assert intelligence_loop._is_calibrated("sixth") is True
+    assert intelligence_loop._is_calibrated("thin") is False
+    assert len(store.summary()["by_product"]) == 5
+
+
+def test_opportunities_reads_real_calibration_records(monkeypatch: pytest.MonkeyPatch) -> None:
+    from core.signals import signal_engine
+
+    _store_with_records(monkeypatch, "offline-widget", 5)
+    monkeypatch.setattr(signal_engine, "get", lambda **_: [{"product": "offline-widget", "score": 0.9}])
+
+    (item,) = portfolio_routes.opportunities(limit=5)["opportunities"]
+
+    assert (item["calibrated"], item["calibration_records"]) == (True, 5)
+
+
+def test_intelligence_loop_sees_a_calibrated_product(monkeypatch: pytest.MonkeyPatch) -> None:
+    from core import intelligence_loop
+
+    _store_with_records(monkeypatch, "offline-widget", 5)
+
+    assert intelligence_loop._is_calibrated("offline-widget") is True
+    assert intelligence_loop._is_calibrated("never-recorded") is False

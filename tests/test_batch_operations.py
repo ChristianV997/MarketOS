@@ -5,6 +5,7 @@ import backend.integrations.meta_ads_client as meta
 import backend.integrations.tiktok_ads as tiktok
 
 
+@pytest.mark.usefixtures("live_approved")
 class TestMetaBatchAds:
     def test_empty_ads_returns_empty(self):
         assert meta.create_ads_batch("as_1", []) == []

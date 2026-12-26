@@ -56,17 +56,44 @@ MAX_EXTRACTED_SCRIPTS: int = 100
 MAX_SINGLE_SCRIPT_CHARS: int = 500_000
 
 
+def _parse_jsonld(script: str) -> tuple[Any, ...]:
+    """Return ``(value,)`` for a script body that holds JSON, ``()`` otherwise."""
+    raw = script.strip()
+    if raw.startswith("\ufeff"):
+        raw = raw[1:].strip()
+    if raw.startswith("/*<![CDATA[*/") and raw.endswith("/*]]>*/"):
+        raw = raw[13:-7].strip()
+    elif raw.startswith("//<![CDATA[") and raw.endswith("//]]>"):
+        raw = raw[11:-5].strip()
+    elif raw.startswith("<![CDATA[") and raw.endswith("]]>"):
+        raw = raw[9:-3].strip()
+    elif raw.startswith("<!--") and raw.endswith("-->"):
+        raw = raw[4:-3].strip()
+    try:
+        return (json.loads(raw),)
+    except (ValueError, RecursionError):
+        unescaped = html_lib.unescape(raw)
+        if unescaped == raw:
+            return ()
+        try:
+            return (json.loads(unescaped),)
+        except (ValueError, RecursionError):
+            return ()
+
+
 class _JSONLDExtractor(HTMLParser):
     """Linear-time streaming HTML parser for application/ld+json script extraction.
 
     Replaces polynomial-backtracking regular expressions (CWE-1333 / CodeQL alert #932)
     with a streaming, non-backtracking HTMLParser from the Python standard library.
     Enforces bounded resource consumption on script counts and content lengths.
+    Only scripts that parse count against the script limit; the total scan is
+    bounded by the input length limit.
     """
 
     def __init__(self, max_scripts: int = MAX_EXTRACTED_SCRIPTS, max_script_len: int = MAX_SINGLE_SCRIPT_CHARS) -> None:
         super().__init__(convert_charrefs=False)
-        self.scripts: list[str] = []
+        self.documents: list[Any] = []
         self._in_script = False
         self._current_chunks: list[str] = []
         self._current_len = 0
@@ -95,11 +122,10 @@ class _JSONLDExtractor(HTMLParser):
         if tag.lower() == "script" and self._in_script:
             self._in_script = False
             content = "".join(self._current_chunks)
-            if content.strip() and len(self.scripts) < self._max_scripts:
-                self.scripts.append(content)
+            if len(self.documents) < self._max_scripts:
+                self.documents.extend(_parse_jsonld(content))
             self._current_chunks = []
             self._current_len = 0
-
 
     def handle_data(self, data: str) -> None:
         if self._in_script:
@@ -110,10 +136,10 @@ class _JSONLDExtractor(HTMLParser):
                 self._current_len += len(chunk)
 
 
-def _extract_jsonld_scripts(html: str, *, max_html_chars: int = MAX_HTML_INPUT_CHARS) -> list[str]:
-    """Safely extract application/ld+json script contents from HTML in linear time.
+def _extract_jsonld_documents(html: str, *, max_html_chars: int = MAX_HTML_INPUT_CHARS) -> list[Any]:
+    """Safely extract parsed application/ld+json documents from HTML in linear time.
 
-    Binds maximum input length and extracted scripts to prevent resource exhaustion.
+    Binds maximum input length and parsed scripts to prevent resource exhaustion.
     """
     if not isinstance(html, str) or not html:
         return []
@@ -124,7 +150,7 @@ def _extract_jsonld_scripts(html: str, *, max_html_chars: int = MAX_HTML_INPUT_C
         parser.close()
     except Exception:  # noqa: BLE001 — fail-soft on malformed HTML input
         return []
-    return parser.scripts
+    return parser.documents
 
 
 
@@ -157,7 +183,7 @@ class Crawl4AIResearchAdapter:
         """
         if not isinstance(html, str) or not html:
             return []
-        scripts = _extract_jsonld_scripts(html)
+        documents = _extract_jsonld_documents(html)
         objects: list[Mapping[str, Any]] = []
 
         def visit(value: Any) -> None:
@@ -175,28 +201,11 @@ class Crawl4AIResearchAdapter:
                 for item in value:
                     visit(item)
 
-        for script in scripts:
-            raw = script.strip()
-            if raw.startswith("\ufeff"):
-                raw = raw[1:].strip()
-            if raw.startswith("/*<![CDATA[*/") and raw.endswith("/*]]>*/"):
-                raw = raw[13:-7].strip()
-            elif raw.startswith("//<![CDATA[") and raw.endswith("//]]>"):
-                raw = raw[11:-5].strip()
-            elif raw.startswith("<![CDATA[") and raw.endswith("]]>"):
-                raw = raw[9:-3].strip()
-            elif raw.startswith("<!--") and raw.endswith("-->"):
-                raw = raw[4:-3].strip()
+        for document in documents:
             try:
-                visit(json.loads(raw))
-            except (TypeError, ValueError):
-                try:
-                    unescaped = html_lib.unescape(raw)
-                    if unescaped != raw:
-                        visit(json.loads(unescaped))
-                except (TypeError, ValueError):
-                    continue
-
+                visit(document)
+            except RecursionError:
+                continue
 
         records: list[dict[str, Any]] = []
         seen: set[tuple[str, str]] = set()

@@ -24,6 +24,7 @@ from backend.economics.kernel import (
     UnitEconomicsResult,
 )
 from backend.events.repository import AppendResult, EventRepository
+from evaluation.secret_markers import contains_secret_shaped
 
 from .business_model_economics import calculate_offer_economics
 from .canonical import (
@@ -165,8 +166,9 @@ def _text(value: Any, field_name: str, *, allow_empty: bool = False) -> str:
 
 
 def _assert_safe_serialized(value: Any) -> None:
-    serialized = canonical_json(value).lower()
-    if any(marker in serialized for marker in _FORBIDDEN_MARKERS):
+    serialized = canonical_json(value)
+    lowered = serialized.lower()
+    if any(marker in lowered for marker in _FORBIDDEN_MARKERS) or contains_secret_shaped(serialized):
         raise ValueError("unsafe or raw credential/payload marker")
 
 

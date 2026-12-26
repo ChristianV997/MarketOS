@@ -117,6 +117,12 @@ def smoke_client(monkeypatch):
     for dependency, provider in _operator_identity_overrides().items():
         monkeypatch.setitem(api.app.dependency_overrides, dependency, provider)
     from fastapi.testclient import TestClient
+    from backend.identity.operator_gates import commerce_execution_gate
+    from backend.identity.workspaces import WorkspaceAccess
+
+    # Commerce execution is operator-only; the dry-run contract is checked for an authorized caller.
+    operator = WorkspaceAccess("https://issuer.test", "synthetic-operator", "ws_synthetic", "internal", "synthetic", "internal_operator")
+    monkeypatch.setitem(api.app.dependency_overrides, commerce_execution_gate, lambda: operator)
 
     with TestClient(api.app) as client:
         yield client
@@ -198,13 +204,16 @@ def test_read_only_readiness_rejects_mutation_methods(smoke_client):
     _assert_no_secret(response.text)
 
 
-def test_missing_cockpit_action_is_safe_not_found(smoke_client):
+def test_unconfigured_cockpit_read_fails_closed(smoke_client, monkeypatch):
+    from backend.identity.http import get_token_verifier, get_workspace_repository
+
+    # The composed identity train may wire synthetic providers in the fixture.
+    monkeypatch.delitem(smoke_client.app.dependency_overrides, get_token_verifier, raising=False)
+    monkeypatch.delitem(smoke_client.app.dependency_overrides, get_workspace_repository, raising=False)
     response = smoke_client.get("/api/cockpit/actions/missing-smoke-action")
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["status"] == "not_found"
-    assert payload["action_id"] == "missing-smoke-action"
-    _assert_no_secret(payload)
+    assert response.status_code == 503
+    assert response.json() == {"detail": {"code": "identity_provider_unavailable"}}
+    _assert_no_secret(response.json())
 
 
 def test_dry_run_commerce_cycle_remains_offline(smoke_client):
