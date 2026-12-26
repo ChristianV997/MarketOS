@@ -21,6 +21,8 @@ _CHANNELS = {"whatsapp", "instagram", "messenger", "email", "webchat"}
 _OPAQUE_IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 _OPT_OUT = re.compile(
     r"\b(?:unsubscribe|opt[ -]out|stop\s+(?:messaging|contacting|sending|texting)|"
+    r"(?:do\s+not|don['’]t)\s+(?:(?:message|text|contact)\s+me|"
+    r"send\s+me\s+(?:(?:any|more|further)\s+)*messages?)|"
     r"do\s+not\s+contact|don't\s+contact|no\s+more\s+messages|"
     r"dar(?:me)?\s+de\s+baja|no\s+(?:me\s+)?contact(?:en|es|ar)|"
     r"no\s+(?:me\s+)?(?:mand(?:en|es)|env[ií](?:en|es))\s+(?:m[aá]s\s+)?mensajes|"
