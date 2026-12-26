@@ -356,21 +356,15 @@ _budget_scaling_limiter = RateLimiter(interval_s=_BUDGET_SCALING_MIN_INTERVAL_S)
 
 @worker_safe(rate_limiter=_budget_scaling_limiter)
 def _run_budget_scaling() -> dict[str, Any]:
-    """Turn observed campaign ROAS into budget decisions (rate-limited).
+    """Collect review-only campaign budget proposals (rate-limited).
 
-    Decisions are persisted to the scaling log and mirrored onto in-memory
-    campaign artifacts, so spend proration and the next scaling round
-    compound from the updated budgets rather than the launch-time ones.
+    A proposed budget is not actual campaign state. Mirror only independently
+    confirmed execution in the future.
     """
     from backend.optimization.budget_scaling import (
         apply_scaling_decisions, compute_scaling_decisions)
     decisions = compute_scaling_decisions()
     result = apply_scaling_decisions(decisions)
-    with _campaign_state_lock:
-        for d in decisions:
-            artifact = _campaign_artifacts.get(d["campaign_id"])
-            if artifact is not None:
-                artifact.budget = d["new_budget"]
     kills = sum(1 for d in decisions if d["action"] == "kill")
     ups   = sum(1 for d in decisions if d["action"] == "scale_up")
     if decisions:

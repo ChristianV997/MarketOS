@@ -1,27 +1,20 @@
-"""backend.optimization.budget_scaling — dynamic budget rules from real ROAS.
+"""Review-only budget decisions from the unreconciled legacy campaign log.
 
-Reads the campaign metric log and turns observed ROAS into budget actions:
-
-    ROAS > 2.0            scale_up    +20%/decision (capped at 2x, $500/day)
-    1.0 ≤ ROAS ≤ 2.0      maintain
-    0.5 ≤ ROAS < 1.0      scale_down  −50%
-    ROAS < 0.5            kill        budget → 0
-
-Campaigns below the spend threshold are left alone — deciding on noise is
-worse than not deciding.  Decisions are appended to
-state/scaling_decisions.jsonl; applying them to the live platforms is the
-orchestrator's job (dry-run: recorded only).
+The legacy log cannot establish verified campaign/workspace/currency/period
+contribution economics. Production holds current budgets for review. Fixed
+ROAS bands survive solely as explicit simulations, never execution authority.
 """
 from __future__ import annotations
 
 import json
 import logging
-import os
+import math
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from backend.core.persistence import load_json, state_path
+from backend.optimization.campaign_budget_review import CampaignBudgetReviewRequest, review_campaign_budget
 
 _log = logging.getLogger(__name__)
 
@@ -37,29 +30,12 @@ _MAX_GROWTH_MULT = 2.0
 _MAX_DAILY_BUDGET = 500.0
 _MIN_SPEND_FOR_DECISION = 20.0
 
-# A supplier whose reliability craters after a product goes live wasn't
-# feeding back into spend decisions at all (only into which supplier gets
-# picked at validation time) — given fulfillment failures directly cause
-# refunds (the single most expensive failure mode), a below-threshold
-# supplier now nudges the decision to "kill" regardless of ROAS.
-_RELIABILITY_KILL_THRESHOLD = float(os.getenv("SCALING_RELIABILITY_KILL_THRESHOLD", "0.5"))
+# Simulated supplier reliability is explicitly passed, never provider-fetched.
+_RELIABILITY_KILL_THRESHOLD = 0.5
 
 
-def _supplier_reliability_for_product(product: str) -> float | None:
-    """Best-effort: resolve *product* to its most likely supplier and
-    return observed reliability. Returns None (never blocks the decision)
-    if the product can't be resolved or no observations exist yet."""
-    try:
-        from backend.validation.suppliers import find_best_supplier
-        from backend.economics.supplier_feedback import supplier_feedback
-
-        quote = find_best_supplier(product)
-        if quote is None:
-            return None
-        return supplier_feedback.reliability_for(quote.supplier, "general")
-    except Exception as exc:
-        _log.debug("scaling_reliability_lookup_failed product=%s error=%s", product, exc)
-        return None
+def _finite(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def _current_budgets() -> dict[str, float]:
@@ -91,65 +67,66 @@ def _current_budgets() -> dict[str, float]:
     return budgets
 
 
-def _adgroup_ids() -> dict[str, str]:
-    """campaign_id -> Meta ad-set id, from the orchestrator's in-process
-    campaign registry — needed by the live actuator since Meta's budget
-    lives on the ad set, not the campaign. Lazy/guarded import so this
-    module has no hard dependency on the orchestrator entrypoint (e.g.
-    when used standalone or in isolated tests)."""
-    try:
-        from orchestrator.main import _campaign_artifacts
-        return {cid: artifact.adgroup_id for cid, artifact in _campaign_artifacts.items()}
-    except Exception:
-        return {}
-
-
 def compute_scaling_decisions(
     lookback_days: int = 3,
     min_spend_threshold: float = _MIN_SPEND_FOR_DECISION,
+    *,
+    shadow_simulation: bool = False,
+    simulated_supplier_reliability: Mapping[str, float] | None = None,
+    reviewed_campaign: CampaignBudgetReviewRequest | None = None,
 ) -> list[dict[str, Any]]:
-    """Turn recent campaign performance into budget decisions.
+    """Return review packets or explicitly requested historical simulations.
 
-    Returns [{campaign_id, action, current_budget, new_budget, roas, reason}]
-    sorted best-ROAS-first.  Empty when no campaign clears the spend
-    threshold — silence is a valid decision.
+    Preserve raw diagnostic spend, revenue and ROAS, but never infer
+    permission to alter a campaign from these unscoped metrics. Simulation
+    supplier observations are keyed by campaign ID and never fetched.
     """
+    if reviewed_campaign is not None:
+        if shadow_simulation:
+            raise ValueError("campaign review cannot be mixed with legacy shadow simulation")
+        return [review_campaign_budget(reviewed_campaign)]
+
     from backend.metrics.campaign_metrics import campaign_performance
 
     budgets = _current_budgets()
     decisions: list[dict[str, Any]] = []
-
     for perf in campaign_performance(lookback_days=lookback_days):
         spend = perf["spend"]
-        if spend < min_spend_threshold:
+        if not _finite(spend) or spend <= 0 or spend < min_spend_threshold:
             continue
 
         cid = perf["campaign_id"]
-        roas = perf["roas"]
-        current = budgets.get(cid, spend / max(lookback_days, 1))
+        roas, revenue = perf["roas"], perf["revenue"]
+        current = budgets.get(cid)
+        budget_source = "tracked"
+        if not _finite(current) or current < 0:
+            current = spend / max(lookback_days, 1)
+            budget_source = "estimated_from_spend"
 
-        if roas > _SCALE_UP_ROAS:
-            action, new_budget = "scale_up", current * _SCALE_UP_MULT
-            reason = f"ROAS {roas:.2f} > {_SCALE_UP_ROAS}"
-        elif roas >= _BREAKEVEN_ROAS:
-            action, new_budget = "maintain", current
-            reason = f"ROAS {roas:.2f} at/above breakeven"
-        elif roas >= _KILL_ROAS:
-            action, new_budget = "scale_down", current * _SCALE_DOWN_MULT
-            reason = f"ROAS {roas:.2f} below breakeven"
-        else:
-            action, new_budget = "kill", 0.0
-            reason = f"ROAS {roas:.2f} critical"
+        action, new_budget = "maintain", current
+        reason = "review required: verified scoped campaign contribution economics unavailable"
+        mode = "review_required"
+        if shadow_simulation and _finite(roas):
+            mode = "shadow_simulation"
+            if roas > _SCALE_UP_ROAS:
+                action, new_budget = "scale_up", current * _SCALE_UP_MULT
+                reason = f"simulation: ROAS {roas:.2f} > {_SCALE_UP_ROAS}"
+            elif roas >= _BREAKEVEN_ROAS:
+                reason = f"simulation: ROAS {roas:.2f} at/above legacy threshold"
+            elif roas >= _KILL_ROAS:
+                action, new_budget = "scale_down", current * _SCALE_DOWN_MULT
+                reason = f"simulation: ROAS {roas:.2f} below legacy threshold"
+            else:
+                action, new_budget = "kill", 0.0
+                reason = f"simulation: ROAS {roas:.2f} critical"
 
-        reliability = _supplier_reliability_for_product(perf["product"])
-        if (reliability is not None and reliability < _RELIABILITY_KILL_THRESHOLD
-                and action != "kill"):
-            action, new_budget = "kill", 0.0
-            reason = (f"{reason}; supplier reliability {reliability:.2f} "
-                     f"below {_RELIABILITY_KILL_THRESHOLD}")
-
-        # Safety rails
-        new_budget = min(new_budget, current * _MAX_GROWTH_MULT, _MAX_DAILY_BUDGET)
+            reliability = (simulated_supplier_reliability or {}).get(cid)
+            if (_finite(reliability) and 0 <= reliability < _RELIABILITY_KILL_THRESHOLD
+                    and action != "kill"):
+                action, new_budget = "kill", 0.0
+                reason = f"{reason}; simulated supplier reliability {reliability:.2f}"
+            if action != "maintain":
+                new_budget = min(new_budget, current * _MAX_GROWTH_MULT, _MAX_DAILY_BUDGET)
 
         decisions.append({
             "campaign_id": cid,
@@ -157,18 +134,23 @@ def compute_scaling_decisions(
             "product": perf["product"],
             "action": action,
             "reason": reason,
-            "roas": roas,
+            "decision_mode": mode,
+            "execution_authorized": False,
+            "economics_evidence": "unreconciled_legacy_metrics",
+            "profit": None,
+            "roas": roas if _finite(roas) else None,
             "spend": spend,
-            "revenue": perf["revenue"],
-            "profit": perf["profit"],
+            "revenue": revenue if _finite(revenue) else None,
+            "revenue_minus_ad_spend_estimate": perf["profit"] if _finite(perf["profit"]) else None,
+            "current_budget_source": budget_source,
             "current_budget": round(current, 2),
             "new_budget": round(new_budget, 2),
             "timestamp": time.time(),
         })
-        _log.info("scaling_decision campaign=%s action=%s budget %.2f→%.2f roas=%.2f",
-                  cid, action, current, new_budget, roas)
+        _log.info("scaling_review campaign=%s mode=%s action=%s", cid, mode, action)
 
-    return sorted(decisions, key=lambda d: d["roas"], reverse=True)
+    return sorted(decisions, key=lambda d: d["roas"] if d["roas"] is not None else -math.inf,
+                  reverse=True)
 
 
 def _journal_budget_apply(decision: dict, live: bool) -> None:
@@ -182,6 +164,8 @@ def _journal_budget_apply(decision: dict, live: bool) -> None:
                  "action": decision.get("action", ""),
                  "current_budget": decision.get("current_budget", 0.0),
                  "new_budget": decision.get("new_budget", 0.0),
+                 "decision_mode": decision.get("decision_mode", "unscoped_legacy"),
+                 "execution_authorized": False,
                  "live": live},
         )
     except Exception:
@@ -190,15 +174,21 @@ def _journal_budget_apply(decision: dict, live: bool) -> None:
 
 
 def apply_scaling_decisions(decisions: list[dict]) -> dict[str, Any]:
-    """Persist decisions to the decision log, always journal a
-    shadow_budget_apply per decision, and — only when BUDGET_APPLY_LIVE=true
-    — actually actuate them against the real platform via
-    backend.optimization.budget_actuator (pause_campaign/scale_budget).
-    Idempotent per call.
-    """
+    """Record proposals, never treat a legacy record as execution authority."""
     if not decisions:
         return {"status": "ok", "applied": 0, "total_old_budget": 0.0,
                 "total_new_budget": 0.0, "budget_change": 0.0}
+
+    scoped_count = sum(
+        1 for d in decisions if "measurement_scope" in d
+        or d.get("decision_mode") == "reviewed_campaign_advisory"
+    )
+    decisions = [d for d in decisions if "measurement_scope" not in d
+                 and d.get("decision_mode") != "reviewed_campaign_advisory"]
+    if not decisions:
+        return {"status": "ok", "applied": 0, "recorded": 0,
+                "scoped_advisory_not_recorded": scoped_count,
+                "live": False, "actuated": 0, "budget_change_basis": "proposal_only"}
 
     applied = 0
     old_total = new_total = 0.0
@@ -206,7 +196,7 @@ def apply_scaling_decisions(decisions: list[dict]) -> dict[str, Any]:
         _DECISIONS_PATH.parent.mkdir(parents=True, exist_ok=True)
         with open(_DECISIONS_PATH, "a") as f:
             for d in decisions:
-                f.write(json.dumps(d) + "\n")
+                f.write(json.dumps({**d, "execution_authorized": False}) + "\n")
                 applied += 1
                 old_total += d.get("current_budget", 0.0)
                 new_total += d.get("new_budget", 0.0)
@@ -214,33 +204,35 @@ def apply_scaling_decisions(decisions: list[dict]) -> dict[str, Any]:
         _log.error("scaling_decisions_write_failed error=%s", exc)
         return {"status": "error", "error": str(exc), "applied": applied}
 
-    from backend.optimization.budget_actuator import live as _actuator_live
-    is_live = _actuator_live()
+    from backend.optimization.budget_actuator import live as _actuator_live, apply_decisions_live
+    live_requested = _actuator_live()
     for d in decisions:
-        _journal_budget_apply(d, live=is_live)
+        _journal_budget_apply(d, live=False)
 
-    actuated = 0
-    actuation_errors = 0
-    if is_live:
-        from backend.optimization.budget_actuator import apply_decisions_live
-        actuation = apply_decisions_live(decisions, adgroup_ids=_adgroup_ids())
-        actuated = actuation["applied"]
-        actuation_errors = actuation["errors"]
+    blocked = errors = 0
+    if live_requested:
+        actuation = apply_decisions_live(decisions)
+        blocked, errors = actuation["blocked"], actuation["errors"]
 
     return {
         "status": "ok",
-        "applied": applied,
+        "applied": applied,  # legacy key: recorded proposals, not provider actions
+        "recorded": applied,
+        "scoped_advisory_not_recorded": scoped_count,
         "total_old_budget": round(old_total, 2),
         "total_new_budget": round(new_total, 2),
         "budget_change": round(new_total - old_total, 2),
-        "live": is_live,
-        "actuated": actuated,
-        "actuation_errors": actuation_errors,
+        "budget_change_basis": "proposal_only",
+        "live": False,
+        "live_requested": live_requested,
+        "actuated": 0,
+        "actuation_errors": errors,
+        "actuation_blocked": blocked,
     }
 
 
 def scaling_summary(lookback_days: int = 7) -> dict[str, Any]:
-    """Aggregate the decision log: counts and budget deltas per action."""
+    """Aggregate budget proposals, not realized external budget changes."""
     since = time.time() - lookback_days * 86400
     by_action: dict[str, dict] = {}
     total_change = 0.0
@@ -274,6 +266,7 @@ def scaling_summary(lookback_days: int = 7) -> dict[str, Any]:
         "total_decisions": total,
         "by_action": by_action,
         "total_budget_change": round(total_change, 2),
+        "budget_change_basis": "proposal_only",
     }
 
 
