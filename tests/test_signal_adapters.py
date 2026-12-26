@@ -24,18 +24,23 @@ def _install_firecrawl_stub(monkeypatch, client):
     monkeypatch.setitem(sys.modules, "firecrawl.v2.types", firecrawl_types)
 
 
-def test_amazon_fetch_returns_mock_when_network_unavailable():
-    from backend.adapters.amazon_bestsellers import fetch
-    # Force a fresh cache miss with no network
+def test_amazon_fetch_unavailable_without_network_or_fixture_fallback(monkeypatch):
     import backend.adapters.amazon_bestsellers as mod
-    mod._CACHE = []
-    mod._CACHE_TS = 0.0
-    with patch("requests.get", side_effect=Exception("no network")):
-        results = fetch()
-    assert isinstance(results, list)
-    assert len(results) > 0
-    assert all("product" in r for r in results)
-    assert all("score" in r for r in results)
+
+    # No documented live category-bestseller surface is enabled. A production
+    # fetch must not manufacture demand evidence or attempt a scrape.
+    monkeypatch.setattr(mod, "_CACHE", [])
+    monkeypatch.setattr(mod, "_CACHE_TS", 0.0)
+    with patch("requests.get", side_effect=AssertionError("network forbidden")) as request:
+        results = mod.fetch()
+        request.assert_not_called()
+
+    assert results == []
+    status = mod.last_fetch_status()
+    assert status["status"] == "unavailable"
+    assert status["network_calls"] is False
+    assert status["live_validated"] is False
+    assert status["records_returned"] == 0
 
 
 def test_amazon_fetch_cached():
