@@ -14,10 +14,12 @@ requires the cookie. Responses set `Referrer-Policy: no-referrer`. The server
 has no POST/PUT/DELETE routes, provider calls, action buttons, persistence
 writes, or FastAPI/public-network mount.
 
-It reads only the repository's trusted `state/state.db` path through DuckDB's
-read-only connection. A CLI `--state-path` or `STATE_PATH` value that does not
-resolve exactly to that repository path is rejected, and HTTP requests cannot
-select a file path. Missing state, empty event logs, malformed drift data, or
+It reads the repository's `state/state.db` by default through DuckDB's read-only
+connection. For service installations, the operator may supply an absolute
+`state.db` path with CLI `--state-path` or `STATE_PATH` (CLI takes precedence).
+Relative paths must identify the repository default. Symlink and junction
+components are rejected; use the canonical absolute path for such installations.
+HTTP requests cannot select a file path. Missing state, empty event logs, malformed drift data, or
 unavailable optional tables render bounded empty/unavailable states rather than
 raw exceptions.
 
@@ -30,7 +32,7 @@ python scripts/run_operator_dashboard.py
 ```
 
 The CI workflow may retain its root-level `drift_report.json` as an artifact;
-the local dashboard intentionally reads only `state/drift_report.json`. The
+the local dashboard reads `drift_report.json` alongside the selected state file. The
 dashboard resolves its default repository root from the checked-out module, so
 the launcher can be run from another shell directory without changing which
 state file is trusted.

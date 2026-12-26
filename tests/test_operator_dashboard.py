@@ -10,7 +10,7 @@ from urllib.request import HTTPCookieProcessor, build_opener, urlopen
 import pytest
 
 from backend.monitoring.operator_dashboard import create_server, render_dashboard, resolve_trusted_state_path
-from backend.monitoring.operator_dashboard import _read_drift_report, load_dashboard_data
+from backend.monitoring.operator_dashboard import _chart, _moving_average, _read_drift_report, load_dashboard_data
 
 
 def test_state_path_is_confined_to_trusted_repository_location(tmp_path: Path):
@@ -37,6 +37,57 @@ def test_default_state_root_does_not_depend_on_caller_cwd(tmp_path: Path, monkey
 
     expected = (Path(__file__).parents[1] / "state" / "state.db").resolve()
     assert resolve_trusted_state_path(None) == expected
+
+
+def test_operator_can_configure_external_state_without_browser_selector(tmp_path: Path, monkeypatch):
+    external = tmp_path / "service-data" / "state.db"
+    root = tmp_path / "repo"
+    root.mkdir()
+    monkeypatch.setenv("STATE_PATH", str(external))
+    assert resolve_trusted_state_path(None, repo_root=root) == external.resolve()
+    assert resolve_trusted_state_path(external, repo_root=root) == external.resolve()
+    with pytest.raises(ValueError):
+        resolve_trusted_state_path("../state.db", repo_root=root)
+    server = create_server(repo_root=root, port=0, session_nonce="test-token")
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address
+    try:
+        with urlopen(f"http://{host}:{port}/?auth=test-token&state_path=/other/state.db", timeout=2) as response:
+            assert response.status == 200
+        assert server.state_path == external.resolve()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+@pytest.mark.parametrize("drift", [{}, {"columns": {}}, {"any_drift": False, "columns": {}},
+                                  {"columns": {"x": {"p_value": 0.4}}}])
+def test_incomplete_drift_is_unavailable(drift):
+    rendered = render_dashboard({"drift": drift}, nonce="unused")
+    assert "Status: unavailable" in rendered
+    assert "Status: no drift" not in rendered
+
+
+def test_drift_status_requires_observed_flags():
+    assert "Status: no drift" in render_dashboard({"drift": {"columns": {"x": {"drifted": False}}}}, nonce="unused")
+    assert "Status: drifted" in render_dashboard({"drift": {"columns": {"x": {"drifted": True}}}}, nonce="unused")
+
+
+def test_chart_preserves_gaps_and_draws_singletons():
+    chart = _chart("series", [1, None, 3])
+    assert "<polyline" not in chart
+    assert chart.count("<circle") == 2
+    assert 'cx="0.0"' in chart and 'cx="640.0"' in chart
+    assert _moving_average([1, None, 3]) == [1.0, None, 2.0]
+
+
+def test_latest_events_include_uncertainty_and_environment():
+    rendered = render_dashboard({"rows": [{"id": 1, "pred_width": 0.75, "interval_conf": 0.93,
+                                            "env_regime": "growth", "env_trend": "upward"}]}, nonce="unused")
+    for value in ("Prediction interval width", "Interval confidence", "0.7500", "0.9300", "growth", "upward"):
+        assert value in rendered
 
 
 @pytest.mark.parametrize("path", ["../outside.db", "state/other.db", "state-prefix/state.db", "state/../../outside.db", "bad\x00path"])
@@ -203,10 +254,13 @@ def test_mvp_launcher_points_to_supported_dashboard():
     assert "streamlit run backend/monitoring/streamlit_dashboard.py" not in launcher
 
 
-def test_dashboard_reads_real_duckdb_without_modifying_state(tmp_path: Path):
+@pytest.mark.parametrize("external", [False, True])
+def test_dashboard_reads_real_duckdb_without_modifying_state(tmp_path: Path, external: bool):
     import duckdb
 
-    state = tmp_path / "state" / "state.db"
+    root = tmp_path / "repo"
+    root.mkdir()
+    state = tmp_path / "service-data" / "state.db" if external else root / "state" / "state.db"
     state.parent.mkdir()
     connection = duckdb.connect(str(state))
     try:
@@ -223,7 +277,8 @@ def test_dashboard_reads_real_duckdb_without_modifying_state(tmp_path: Path):
     finally:
         connection.close()
     before = state.read_bytes()
-    data = load_dashboard_data(state, limit=50)
+    resolved = resolve_trusted_state_path(state, repo_root=root)
+    data = load_dashboard_data(resolved, limit=50)
     assert data["available"] is True
     assert data["rows"][0]["roas"] == 2
     assert data["meta"]["total_cycles"] == 1

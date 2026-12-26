@@ -34,9 +34,9 @@ DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[2]
 def resolve_trusted_state_path(raw: str | os.PathLike[str] | None, *, repo_root: Path | None = None) -> Path:
     """Resolve the only state location accepted by the local dashboard.
 
-    HTTP requests cannot select a path.  The CLI/environment value is confined
-    to the repository's ``state/state.db`` location so a browser cannot turn
-    this diagnostic server into an arbitrary-file reader.
+    HTTP requests cannot select a path. An absolute operator-configured
+    ``state.db`` may live outside the repository (service installations).
+    Relative paths remain bound to the repository default.
     """
 
     # Resolve the default from this module rather than the caller's cwd.  The
@@ -44,14 +44,18 @@ def resolve_trusted_state_path(raw: str | os.PathLike[str] | None, *, repo_root:
     # checkout, but the dashboard must retain one deterministic trusted root.
     root = (repo_root or DEFAULT_REPO_ROOT).resolve()
     trusted = root / "state" / TRUSTED_STATE_NAME
-    _assert_no_symlink_components(trusted, root=root)
-    candidate = Path(raw or os.environ.get("STATE_PATH", str(trusted)))
+    value = raw if raw is not None else os.environ.get("STATE_PATH") or str(trusted)
+    if not isinstance(value, (str, os.PathLike)) or not str(value) or "\x00" in str(value):
+        raise ValueError("invalid state path")
+    candidate = Path(value)
+    if ".." in candidate.parts or candidate.name != TRUSTED_STATE_NAME:
+        raise ValueError("invalid state path")
     if not candidate.is_absolute():
         candidate = root / candidate
-    _assert_no_symlink_components(candidate, root=root)
-    if candidate.resolve(strict=False) != trusted.resolve(strict=False):
-        raise ValueError("state path must be the repository state/state.db file")
-    return trusted.resolve(strict=False)
+        if candidate != trusted:
+            raise ValueError("invalid relative state path")
+    _assert_no_symlink_components(candidate, root=Path(candidate.anchor))
+    return candidate.resolve(strict=False)
 
 
 def _assert_no_symlink_components(path: Path, *, root: Path) -> None:
@@ -200,11 +204,12 @@ def _number(value: Any, digits: int = 4) -> str:
     return "—" if number is None else _text(f"{number:.{digits}f}")
 
 
-def _moving_average(values: list[Any], window: int = 20) -> list[float]:
+def _moving_average(values: list[Any], window: int = 20) -> list[float | None]:
     numbers = [_safe_float(value) for value in values]
-    result: list[float] = []
+    result: list[float | None] = []
     for index, value in enumerate(numbers):
         if value is None:
+            result.append(None)
             continue
         recent = [item for item in numbers[max(0, index - window + 1):index + 1] if item is not None]
         if recent:
@@ -213,19 +218,30 @@ def _moving_average(values: list[Any], window: int = 20) -> list[float]:
 
 
 def _chart(title: str, values: list[Any], *, width: int = 640, height: int = 160) -> str:
-    points: list[float] = [number for value in values if (number := _safe_float(value)) is not None]
+    points = [(index, number) for index, value in enumerate(values) if (number := _safe_float(value)) is not None]
     if not points:
         return f'<section class="panel"><h3>{_text(title)}</h3><p class="empty">No data available.</p></section>'
-    low, high = min(points), max(points)
+    low, high = min(value for _, value in points), max(value for _, value in points)
     span = high - low or 1.0
-    coordinates = [
-        f"{index * (width / max(1, len(points) - 1)):.1f},{height - ((value - low) / span) * (height - 20) - 10:.1f}"
-        for index, value in enumerate(points)
+    runs: list[list[str]] = []
+    dots = []
+    previous = -2
+    for index, value in points:
+        x = index * width / max(1, len(values) - 1)
+        y = height - ((value - low) / span) * (height - 20) - 10
+        if index != previous + 1:
+            runs.append([])
+        runs[-1].append(f"{x:.1f},{y:.1f}")
+        dots.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="3" fill="#67e8f9" />')
+        previous = index
+    lines = [
+        f'<polyline points="{" ".join(run)}" fill="none" stroke="#67e8f9" stroke-width="2" />'
+        for run in runs if len(run) > 1
     ]
     return (
         f'<section class="panel"><h3>{_text(title)}</h3>'
         f'<svg viewBox="0 0 {width} {height}" role="img" aria-label="{_text(title)} chart">'
-        f'<polyline points="{" ".join(coordinates)}" fill="none" stroke="#67e8f9" stroke-width="2" />'
+        f'{"".join(lines)}{"".join(dots)}'
         "</svg></section>"
     )
 
@@ -260,19 +276,30 @@ def render_dashboard(
             regime_counts[regime] = regime_counts.get(regime, 0) + 1
     regime_count_rows = [[name, count] for name, count in sorted(regime_counts.items())]
     edge_rows = [[edge.get("parent"), edge.get("child"), _number(edge.get("weight"))] for edge in edges if isinstance(edge, dict)]
-    event_rows = [[row.get("id"), _number(row.get("roas")), _number(row.get("prediction")), _number(row.get("error")), _number(row.get("cost")), _number(row.get("revenue"))] for row in rows[-20:] if isinstance(row, dict)]
+    event_rows = [
+        [row.get("id"), _number(row.get("roas")), _number(row.get("prediction")), _number(row.get("error")),
+         _number(row.get("cost")), _number(row.get("revenue")), _number(row.get("pred_width")),
+         _number(row.get("interval_conf")), row.get("env_regime"), row.get("env_trend")]
+        for row in rows[-20:] if isinstance(row, dict)
+    ]
     valid_errors = [abs(number) for value in errors if (number := _safe_float(value)) is not None]
     avg_abs_error = sum(valid_errors) / len(valid_errors) if valid_errors else None
-    absolute_errors = [abs(number) for value in errors if (number := _safe_float(value)) is not None]
+    absolute_errors = [abs(number) if (number := _safe_float(value)) is not None else None for value in errors]
     roas_ma20 = _moving_average(roas)
     drift_columns = drift.get("columns") if isinstance(drift.get("columns"), dict) else {}
-    drifted_columns = any(isinstance(info, dict) and info.get("drifted") for info in drift_columns.values())
+    flags = [info.get("drifted") if isinstance(info, dict) else None for info in drift_columns.values()]
     drift_share = _safe_float(drift.get("share_drifted"))
-    drift_status = "drifted" if drift.get("any_drift") or drifted_columns or (drift_share is not None and drift_share > 0) else "no drift" if drift else "unavailable"
+    if drift.get("any_drift") is True or any(flag is True for flag in flags) or (drift_share is not None and drift_share > 0):
+        drift_status = "drifted"
+    elif flags and all(flag is False for flag in flags) and (drift.get("any_drift") is None or drift.get("any_drift") is False):
+        drift_status = "no drift"
+    else:
+        drift_status = "unavailable"
     drift_rows = []
     for name, info in (drift.get("columns") or {}).items() if isinstance(drift.get("columns"), dict) else []:
         if isinstance(info, dict):
-            drift_rows.append([name, info.get("p_value"), "Yes" if info.get("drifted") else "No"])
+            flag = info.get("drifted")
+            drift_rows.append([name, info.get("p_value"), "Yes" if flag is True else "No" if flag is False else None])
     state_message = "Live state is unavailable or empty; no measurements are shown." if not data.get("available") or not rows else ""
     refresh_url = f"/?window={int(window)}"
     return f"""<!doctype html>
@@ -291,7 +318,7 @@ def render_dashboard(
 <div class="grid">{_table("Environment regime and trend", ["Regime", "Trend"], regime_rows)}{_table("Causal graph — top edges", ["Feature", "Target", "Weight"], edge_rows)}</div>
 <section class="panel"><h3>Drift summary</h3><p>Status: {_text(drift_status)}; events: {_text(drift.get("total_events"))}; drifted share: {_text(f"{drift_share * 100:.1f}%" if drift_share is not None else None)}</p></section>
 {_table("Drift detection", ["Feature", "P-value", "Drifted"], drift_rows)}
-{_table("Latest 20 events", ["ID", "ROAS", "Prediction", "Error", "Cost", "Revenue"], event_rows)}
+{_table("Latest 20 events", ["ID", "ROAS", "Prediction", "Error", "Cost", "Revenue", "Prediction interval width", "Interval confidence", "Environment regime", "Environment trend"], event_rows)}
 <section class="panel"><h3>System metadata</h3><pre>{_text(json.dumps(meta, sort_keys=True, default=str, indent=2))}</pre></section>
 </body><script>if (location.search) history.replaceState({{}}, document.title, "{refresh_url}");</script></html>"""
 
@@ -379,7 +406,7 @@ def create_server(*, state_path: str | os.PathLike[str] | None = None, port: int
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run the read-only MarketOS operator dashboard on loopback")
-    parser.add_argument("--state-path", default=None, help="trusted repository state/state.db path")
+    parser.add_argument("--state-path", default=None, help="operator-configured absolute state.db path (default: repository state/state.db)")
     parser.add_argument("--port", type=int, default=0, help="loopback port; 0 chooses an ephemeral port")
     args = parser.parse_args(argv)
     server = create_server(state_path=args.state_path, port=args.port)
