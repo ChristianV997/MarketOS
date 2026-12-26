@@ -39,6 +39,7 @@ def _executor(calls: list) -> LaunchExecutor:
 def engine(monkeypatch):
     engine = GlobalRiskEngine(max_daily_spend=50.0)
     monkeypatch.setattr(risk_gate, "_engine", lambda: engine)
+    monkeypatch.setattr(risk_gate, "_capital_context", lambda: (0.0, 0.0))
     monkeypatch.setattr(tiktok_ads, "_DRY_RUN", False)
     return engine
 

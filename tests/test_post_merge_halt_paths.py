@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import threading
 
+import pytest
+
 from backend.commercial_intelligence import intelligence_runner
 from backend.integrations import adobe_ajo
 from backend.launch import orchestrator as launch_orchestrator
@@ -10,6 +12,11 @@ from backend.orchestration import transaction
 from backend.risk import gate as risk_gate
 from backend.orchestration.transaction import LaunchTransaction
 from core.risk.global_risk_engine import GlobalRiskEngine
+
+
+@pytest.fixture(autouse=True)
+def no_leftover_drawdown(monkeypatch):
+    monkeypatch.setattr(risk_gate, "_capital_context", lambda: (0.0, 0.0))
 
 
 def test_launch_transaction_launches_nothing_while_halted(monkeypatch):

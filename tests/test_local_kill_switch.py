@@ -14,6 +14,7 @@ def isolated_switch(monkeypatch, tmp_path):
     monkeypatch.delenv("MARKETOS_KILL_SWITCH", raising=False)
     monkeypatch.delenv("MARKETOS_KILL_SWITCH_FILE", raising=False)
     monkeypatch.setattr(persistence, "STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setattr(gate, "_capital_context", lambda: (0.0, 0.0))
 
 
 @pytest.fixture
