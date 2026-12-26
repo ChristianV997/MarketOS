@@ -39,9 +39,10 @@ def test_rendered_dashboard_escapes_values_and_has_no_action_controls():
             "rows": [{"id": "<script>", "roas": 1.2, "error": "</td><script>alert(1)</script>"}],
             "meta": {"detected_regime": "<unsafe>"},
             "edges": [],
-            "drift": {},
+            "drift": {"share_drifted": 0.25, "columns": {"x": {"drifted": True}}},
         },
         nonce="opaque-token",
+        window=50,
     )
     assert "&lt;script&gt;" in rendered
     assert "<script>alert(1)</script>" not in rendered
@@ -52,6 +53,11 @@ def test_rendered_dashboard_escapes_values_and_has_no_action_controls():
     assert "ROAS moving average" in rendered
     assert "Environment regime counts" in rendered
     assert "Drift summary" in rendered
+    assert "Prediction error (signed)" in rendered
+    assert "Absolute prediction error" in rendered
+    assert "Environment trend" in rendered
+    assert "25.0%" in rendered
+    assert "window=50" in rendered
 
 
 def test_server_requires_session_token_and_returns_empty_state(tmp_path: Path):

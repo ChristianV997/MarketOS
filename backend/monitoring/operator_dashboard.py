@@ -59,7 +59,8 @@ def _assert_no_symlink_components(path: Path, *, root: Path) -> None:
     current = root.absolute()
     for component in relative.parts:
         current /= component
-        if current.is_symlink():
+        is_junction = getattr(current, "is_junction", lambda: False)()
+        if current.is_symlink() or is_junction:
             raise ValueError("symlink components are not allowed")
 
 
@@ -222,6 +223,7 @@ def render_dashboard(
     errors = [row.get("error") for row in rows if isinstance(row, dict)]
     widths = [row.get("pred_width") for row in rows if isinstance(row, dict)]
     costs = [row.get("cost") for row in rows if isinstance(row, dict)]
+    trends = [row.get("env_trend") for row in rows if isinstance(row, dict)]
     regime_rows = [[row.get("env_regime"), row.get("env_trend")] for row in rows[-20:] if isinstance(row, dict)]
     regime_counts: dict[str, int] = {}
     for row in rows:
@@ -233,7 +235,12 @@ def render_dashboard(
     event_rows = [[row.get("id"), _number(row.get("roas")), _number(row.get("prediction")), _number(row.get("error")), _number(row.get("cost")), _number(row.get("revenue"))] for row in rows[-20:] if isinstance(row, dict)]
     valid_errors = [abs(number) for value in errors if (number := _safe_float(value)) is not None]
     avg_abs_error = sum(valid_errors) / len(valid_errors) if valid_errors else None
+    absolute_errors = [abs(number) for value in errors if (number := _safe_float(value)) is not None]
     roas_ma20 = _moving_average(roas)
+    drift_columns = drift.get("columns") if isinstance(drift.get("columns"), dict) else {}
+    drifted_columns = any(isinstance(info, dict) and info.get("drifted") for info in drift_columns.values())
+    drift_share = _safe_float(drift.get("share_drifted"))
+    drift_status = "drifted" if drift.get("any_drift") or drifted_columns or (drift_share is not None and drift_share > 0) else "no drift" if drift else "unavailable"
     drift_rows = []
     for name, info in (drift.get("columns") or {}).items() if isinstance(drift.get("columns"), dict) else []:
         if isinstance(info, dict):
@@ -241,7 +248,7 @@ def render_dashboard(
     state_message = "Live state is unavailable or empty; no measurements are shown." if not data.get("available") or not rows else ""
     refresh_url = "/"
     return f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta http-equiv="refresh" content="{max(5, int(refresh_seconds))}">
+<html lang="en"><head><meta charset="utf-8"><meta http-equiv="refresh" content="{max(5, int(refresh_seconds))};url=/?window={window}">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>MarketOS operator dashboard</title>
 <style>body{{background:#0b1020;color:#e5e7eb;font:14px system-ui;margin:0;padding:24px}}h1{{margin-top:0}}.grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px}}.panel{{background:#111827;border:1px solid #374151;border-radius:8px;padding:14px;overflow:auto}}.metric{{font-size:24px;color:#67e8f9}}.empty{{color:#9ca3af}}svg{{width:100%;height:160px;background:#0f172a}}table{{border-collapse:collapse;width:100%}}th,td{{border-bottom:1px solid #374151;padding:6px;text-align:left;white-space:nowrap}}a{{color:#67e8f9}}</style></head>
 <body><h1>MarketOS — Local Operator Dashboard</h1><p>Read-only loopback view. Auto-refreshes every {max(5, int(refresh_seconds))} seconds. <a href="{refresh_url}">Refresh now</a></p>
@@ -251,10 +258,10 @@ def render_dashboard(
 <section class="panel"><h3>Capital</h3><div class="metric">{_number(meta.get("capital"), 2)}</div></section>
 <section class="panel"><h3>Detected regime</h3><div class="metric">{_text(meta.get("detected_regime"))}</div></section>
 <section class="panel"><h3>Avg |prediction error|</h3><div class="metric">{_number(avg_abs_error)}</div></section>
-</div><div class="grid">{_chart("ROAS over time", roas)}{_chart("Prediction error", errors)}{_chart("Prediction interval width", widths)}{_chart("Cost per decision", costs)}</div>
-<div class="grid">{_chart("ROAS moving average (20)", roas_ma20)}{_table("Environment regime counts", ["Regime", "Count"], regime_count_rows)}</div>
+</div><div class="grid">{_chart("ROAS over time", roas)}{_chart("Prediction error (signed)", errors)}{_chart("Absolute prediction error", absolute_errors)}{_chart("Prediction interval width", widths)}{_chart("Cost per decision", costs)}</div>
+<div class="grid">{_chart("ROAS moving average (20)", roas_ma20)}{_chart("Environment trend", trends)}{_table("Environment regime counts", ["Regime", "Count"], regime_count_rows)}</div>
 <div class="grid">{_table("Environment regime and trend", ["Regime", "Trend"], regime_rows)}{_table("Causal graph — top edges", ["Feature", "Target", "Weight"], edge_rows)}</div>
-<section class="panel"><h3>Drift summary</h3><p>Status: {_text("drifted" if drift.get("any_drift") else "no drift" if drift else "unavailable")}; events: {_text(drift.get("total_events"))}; drifted features: {_text(drift.get("share_drifted"))}</p></section>
+<section class="panel"><h3>Drift summary</h3><p>Status: {_text(drift_status)}; events: {_text(drift.get("total_events"))}; drifted share: {_text(f"{drift_share * 100:.1f}%" if drift_share is not None else None)}</p></section>
 {_table("Drift detection", ["Feature", "P-value", "Drifted"], drift_rows)}
 {_table("Latest 20 events", ["ID", "ROAS", "Prediction", "Error", "Cost", "Revenue"], event_rows)}
 <section class="panel"><h3>System metadata</h3><pre>{_text(json.dumps(meta, sort_keys=True, default=str, indent=2))}</pre></section>
