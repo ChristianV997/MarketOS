@@ -251,3 +251,53 @@ def test_foreign_workspace_id_in_candidate_name_is_rejected(tmp_path: Path) -> N
 
     with pytest.raises(ClientSafeProductOpportunityReportError, match="sensitive_value_rejected"):
         build_client_safe_product_opportunity_report("evaluate", unsafe, workspace=workspace, registry=registry)
+
+
+@pytest.mark.parametrize(
+    ("field", "text"),
+    [
+        ("name", "Cookie cutter set"),
+        ("name", "Ring bearer pillow"),
+        ("name", "Strategy board game"),
+        ("name", "Writing prompt cards"),
+        ("name", "Arcade token holder"),
+        ("name", "Salt / pepper grinder"),
+        ("name", "SK-II facial essence"),
+        ("name", "Desk-organizer and task-lamp bundle"),
+        ("category", "Home & Kitchen / Bakeware"),
+    ],
+)
+def test_ordinary_product_text_is_not_rejected(tmp_path: Path, field: str, text: str) -> None:
+    workspace, registry = registered_workspace(tmp_path)
+    registry.register(ClientWorkspace(workspace_id="client-beta", name="Client Beta", workspace_type="client_service"))
+    source = payload()
+    source["candidates"][0][field] = text
+
+    result = build_client_safe_product_opportunity_report("evaluate", source, workspace=workspace, registry=registry)
+
+    assert result.to_dict()["candidates"][0][field] == text
+
+
+@pytest.mark.parametrize(
+    "unsafe_text",
+    [
+        "github_pat_11ABCDEFG0abcdefghijkl",
+        "-----BEGIN PRIVATE KEY-----",
+        "Authorization Bearer abc123def456ghi789jkl",
+        "key sk-proj-abc123def456ghi789",
+        "see /etc/passwd",
+        "path=/home/operator/notes.txt",
+        "C:\\Users\\operator\\notes.txt",
+        "file://operator/notes.txt",
+        "\\\\fileserver\\share",
+    ],
+)
+def test_secret_shaped_and_absolute_path_product_text_is_rejected(tmp_path: Path, unsafe_text: str) -> None:
+    workspace, registry = registered_workspace(tmp_path)
+    unsafe = payload()
+    unsafe["candidates"][0]["name"] = unsafe_text
+
+    with pytest.raises(ClientSafeProductOpportunityReportError) as exc_info:
+        build_client_safe_product_opportunity_report("evaluate", unsafe, workspace=workspace, registry=registry)
+
+    assert unsafe_text not in str(exc_info.value)

@@ -41,8 +41,10 @@ never inferred or performed.
 The export envelope is produced only by
 `evaluation.trustos.client_workspace_isolation.export_client_evidence` and
 uses its existing metadata allowlist. Because that scan covers only the
-envelope, the other client-visible values are also checked with TrustOS
-`check_workspace_leakage`; any finding rejects the report. The projection excludes raw reports,
+envelope, every client-visible value is also checked for another registered
+workspace id, secret-shaped text and absolute filesystem paths; any match
+rejects the report. Generic TrustOS words are not applied to this product text,
+so names such as "Cookie cutter set" pass. The projection excludes raw reports,
 prompts, formulas, heuristics, source code, raw provider payloads,
 credentials, filesystem paths, and cross-workspace data. It is deterministic,
 bounded, offline, read-only, and not evidence of supplier verification, legal

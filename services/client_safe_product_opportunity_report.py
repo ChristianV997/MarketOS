@@ -22,7 +22,6 @@ from backend.workspaces.registry import WorkspaceRegistry
 from evaluation.trustos.client_workspace_isolation import (
     ClientWorkspaceEvidenceExport,
     ClientWorkspaceExportError,
-    check_workspace_leakage,
     export_client_evidence,
 )
 
@@ -37,6 +36,16 @@ _PILLAR_AREAS = {
     "consumer_attention": frozenset({"consumer", "attention", "consumer_attention"}),
 }
 _SECRET_SHAPED_VALUE = re.compile(r"(?i)(?:sk[_-](?:live|test|proj)[_-][A-Za-z0-9_-]{4,})")
+# Secret-shaped or absolute-path text. Deliberately narrower than the TrustOS
+# free-text rules, whose generic words ("cookie", "token", "strategy", ...)
+# are ordinary product vocabulary.
+_LEAKED_VALUE = re.compile(
+    r"(?i)(?:ghp_|github_pat_|-----BEGIN"
+    r"|\bbearer\s+(?=[a-z._~+/=-]*\d)[a-z0-9._~+/=-]{16,}"
+    r"|(?<![a-z0-9])sk-(?=[a-z_-]*\d)[a-z0-9_-]{16,}"
+    r"|file://"
+    r"""|(?:^|[\s=(\[{,:"'])(?:[a-z]:[\\/]|\\\\[^\s\\]|/[^\s/]))"""
+)
 _COVERAGE_FIELDS = (
     "status",
     "evidence_mode",
@@ -84,21 +93,18 @@ def _reject_secret_shaped_values(value: Any) -> None:
         raise ClientSafeProductOpportunityReportError("sensitive_value_rejected")
 
 
-def _reject_workspace_leakage(
-    report: Mapping[str, Any], *, workspace_id: str, registry: WorkspaceRegistry
-) -> None:
-    """Apply the TrustOS leakage check to every client-visible value.
-
-    The export scan covers only its envelope. The fixed ``safety`` flag names
-    (e.g. ``credentials_present``) would trip the key rules, so only their
-    values are scanned.
-    """
-    visible = {**report, "safety": list(report["safety"].values())}
-    if check_workspace_leakage(
-        visible,
-        client_safe=True,
-        current_workspace_id=workspace_id,
-        registry=registry,
+def _reject_leaked_values(value: Any, other_workspace_ids: frozenset[str]) -> None:
+    """Check every client-visible value; the export scan covers only its envelope."""
+    if isinstance(value, Mapping):
+        for key, child in value.items():
+            _reject_leaked_values(key, other_workspace_ids)
+            _reject_leaked_values(child, other_workspace_ids)
+    elif isinstance(value, (list, tuple)):
+        for child in value:
+            _reject_leaked_values(child, other_workspace_ids)
+    elif isinstance(value, str) and (
+        _LEAKED_VALUE.search(value)
+        or any(workspace_id in value.lower() for workspace_id in other_workspace_ids)
     ):
         raise ClientSafeProductOpportunityReportError("sensitive_value_rejected")
 
@@ -402,7 +408,14 @@ def build_client_safe_product_opportunity_report(
         raise ClientSafeProductOpportunityReportError(exc.code) from None
     except Exception:
         raise ClientSafeProductOpportunityReportError("export_rejected") from None
-    _reject_workspace_leakage(report_body, workspace_id=workspace.workspace_id, registry=registry)
+    _reject_leaked_values(
+        report_body,
+        frozenset(
+            item.workspace_id.lower()
+            for item in registry.list_all()
+            if item.workspace_id != workspace.workspace_id
+        ),
+    )
     markdown = render_markdown(report_body)
     return ClientSafeProductOpportunityReport(report_body, exported, markdown)
 
