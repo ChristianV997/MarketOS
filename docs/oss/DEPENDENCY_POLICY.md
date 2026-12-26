@@ -14,7 +14,9 @@ copied upstream source is permitted for an OSS candidate in the inventory.
 - Base runtime requirements remain compatibility ranges while the repository
   completes a full lockfile migration. Release artifacts must include the
   generated SBOM, which records the resolved versions actually installed.
-- CI runs `pip-audit` against both the base and optional agent requirements.
+- CI runs strict `pip-audit` against the resolved base/test and optional-agent
+  environments, and separately against `requirements-oss.txt` in an isolated
+  job. The OSS worker is not installed into the core or test environment.
   A known vulnerability blocks delivery until remediated or formally handled
   outside this repository's source policy.
 - Dependabot checks Python dependencies, Docker images, and GitHub Actions

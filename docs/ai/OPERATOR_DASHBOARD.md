@@ -50,5 +50,6 @@ on the local operator machine.
 The former Streamlit dependency is no longer in any shipped Python manifest.
 The legacy Streamlit source remains untouched for the separate dashboard
 hardening owner, but it is not installed by the core, test, Docker, or CI
-profiles. CI strictly audits the actual shipped core and optional-agent
-profiles; no advisory is ignored or waived.
+profiles. CI strictly audits the core/test and optional-agent environments and
+the optional OSS worker profile in a separate job; no advisory is ignored or
+waived. Manual and timed refresh retain the selected event window.

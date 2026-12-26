@@ -79,8 +79,22 @@ jobs:
           echo "Auditing optional agent profile"
           if ! python -m pip install -r requirements-oss-agents.txt; then audit_status=1; fi
           if ! pip-audit --local --strict; then audit_status=1; fi
-          # Every shipped Python profile is audited; any finding remains blocking.
+          # The optional OSS worker has a separate isolated audit below.
           exit "$audit_status"
+
+  dependency-oss-audit:
+    # Separate environment: optional worker dependencies must not enter core.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Resolve optional OSS profile and audit tool
+        run: python -m pip install -r requirements-security.txt -r requirements-oss.txt
+      - name: Strictly audit resolved optional OSS environment
+        run: pip-audit --local --strict
 
   test:
     runs-on: ubuntu-latest

@@ -44,6 +44,7 @@ def _declared_requirements() -> list[dict[str, str]]:
     pattern = re.compile(r"^([A-Za-z0-9_.-]+)\s*(.*)$")
     for filename in (
         "requirements.txt",
+        "requirements-oss.txt",
         "requirements-oss-agents.txt",
         "requirements-security.txt",
     ):

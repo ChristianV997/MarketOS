@@ -15,3 +15,14 @@ def test_sbom_is_network_free_and_contains_reviewed_inventory():
     expected_name, expected_version = expected.split("==", maxsplit=1)
     declared = next(item for item in report["declared_requirements"] if item["name"] == expected_name)
     assert declared["specifier"] == f"=={expected_version}"
+
+
+def test_sbom_records_optional_oss_manifest_declarations():
+    manifest = Path(__file__).resolve().parents[1] / "requirements-oss.txt"
+    declaration = next(line.strip() for line in manifest.read_text(encoding="utf-8").splitlines() if line.startswith("crawl4ai=="))
+    name, version = declaration.split("==", maxsplit=1)
+    assert {
+        "source": manifest.name,
+        "name": name,
+        "specifier": f"=={version}",
+    } in build_sbom()["declared_requirements"]

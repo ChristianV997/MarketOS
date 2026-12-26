@@ -67,6 +67,15 @@ def test_rendered_dashboard_escapes_values_and_has_no_action_controls():
     assert "window=50" in rendered
 
 
+@pytest.mark.parametrize("window", [50, 100, 200, 500])
+def test_refresh_and_history_keep_selected_window_without_bootstrap_token(window):
+    rendered = render_dashboard({}, nonce="private-token", window=window)
+    assert f'content="30;url=/?window={window}"' in rendered
+    assert f'<a href="/?window={window}">Refresh now</a>' in rendered
+    assert f'history.replaceState({{}}, document.title, "/?window={window}")' in rendered
+    assert "private-token" not in rendered
+
+
 def test_server_requires_session_token_and_returns_empty_state(tmp_path: Path):
     server = create_server(repo_root=tmp_path, port=0, session_nonce="test-token")
     thread = Thread(target=server.serve_forever, daemon=True)

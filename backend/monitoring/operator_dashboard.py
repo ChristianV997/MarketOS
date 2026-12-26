@@ -274,7 +274,7 @@ def render_dashboard(
         if isinstance(info, dict):
             drift_rows.append([name, info.get("p_value"), "Yes" if info.get("drifted") else "No"])
     state_message = "Live state is unavailable or empty; no measurements are shown." if not data.get("available") or not rows else ""
-    refresh_url = "/"
+    refresh_url = f"/?window={int(window)}"
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta http-equiv="refresh" content="{max(5, int(refresh_seconds))};url=/?window={window}">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>MarketOS operator dashboard</title>
@@ -293,7 +293,7 @@ def render_dashboard(
 {_table("Drift detection", ["Feature", "P-value", "Drifted"], drift_rows)}
 {_table("Latest 20 events", ["ID", "ROAS", "Prediction", "Error", "Cost", "Revenue"], event_rows)}
 <section class="panel"><h3>System metadata</h3><pre>{_text(json.dumps(meta, sort_keys=True, default=str, indent=2))}</pre></section>
-</body><script>if (location.search) history.replaceState({{}}, document.title, "/");</script></html>"""
+</body><script>if (location.search) history.replaceState({{}}, document.title, "{refresh_url}");</script></html>"""
 
 
 class OperatorDashboardHandler(BaseHTTPRequestHandler):
