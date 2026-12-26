@@ -133,6 +133,12 @@ class AmazonBestsellersResearchAdapter(_RealOnlySignalResearchAdapter):
     synthetic_sources = frozenset({"amazon_bestsellers_mock"})
     confidence_env = "PILLAR_A_SOURCE_AMAZON_CONFIDENCE_BASELINE"
 
+    def fetch(self) -> list[dict[str, Any]]:
+        records = super().fetch()
+        if not records:
+            raise AdapterFetchError("unavailable", "amazon_bestsellers_unavailable")
+        return records
+
 
 class TikTokOrganicResearchAdapter(_RealOnlySignalResearchAdapter):
     name = "tiktok_organic"
