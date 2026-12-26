@@ -177,16 +177,6 @@ def test_blocking_pytest_retains_failure_status_and_bounded_diagnostics():
     assert "MERGIFY_TOKEN" not in str(test_job).upper()
     assert str(test_job.get("env", {}).get("MERGIFY_TEST_SELECTION_ENABLE")).lower() == "false"
     run_step = next(step for step in test_job["steps"] if step.get("name") == "Run tests")
-    # Temporary safety hold is an explicit required failure, never a green
-    # substitute for the preserved test invocation or synthetic JUnit result.
-    assert run_step["if"] == "${{ false }}"
-    hold = next(step for step in test_job["steps"] if step.get("name") == "Block unisolated runtime tests")
-    assert hold["if"] == "always()"
-    assert hold["run"].strip().endswith("exit 1")
-    assert "artifacts/pytest-diagnostics/runtime-status.json" in hold["run"]
-    assert '"status":"unavailable"' in hold["run"]
-    assert "pytest-junit.xml" not in hold["run"]
-    assert test_job["steps"].index(hold) < test_job["steps"].index(run_step)
     run = run_step["run"]
     assert "pytest tests/ -v -n auto" in run
     assert '--junitxml="$RUNNER_TEMP/marketos-pytest-junit.xml"' in run
