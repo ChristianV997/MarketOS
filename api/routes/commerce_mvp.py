@@ -80,6 +80,41 @@ def _stable_observation(event) -> dict:
     return data
 
 
+def _same_stored_event(existing, candidate) -> bool:
+    if candidate.event_type == "public_signal_observed":
+        return _stable_observation(existing) == _stable_observation(candidate)
+    return existing.canonical_json() == candidate.canonical_json()
+
+
+def _preflight_public_run_events(repository: EventRepository, events: list) -> tuple[set[str], set[str]]:
+    """Find no-op duplicates and identity conflicts before a batch can write.
+
+    The public-run route emits dependent run/ranking events together with
+    observations. A conflicting identity must therefore abort the whole
+    target batch; otherwise later events could describe a run whose source
+    observation was rejected. New IDs are tracked locally so conflicts
+    between two events in the same request are caught before the first write.
+    """
+    known: dict[str, object] = {}
+    skipped: set[str] = set()
+    conflicts: set[str] = set()
+    for event in events:
+        if event.event_id not in known:
+            existing = repository.get(event.event_id)
+            known[event.event_id] = existing if existing is not None else event
+            if existing is not None and _same_stored_event(existing, event):
+                if event.event_type == "public_signal_observed":
+                    skipped.add(event.event_id)
+                continue
+            if existing is not None:
+                conflicts.add(event.event_id)
+            continue
+        if _same_stored_event(known[event.event_id], event):
+            continue
+        conflicts.add(event.event_id)
+    return skipped, conflicts
+
+
 def _append_public_run_events(repository: EventRepository, events: list, skipped: set[str], conflicts: set[str]) -> None:
     """Attempt every event so one repeated or conflicting ID cannot drop the rest.
 
@@ -171,17 +206,32 @@ def public_run(request: PublicCommerceRunRequest, http_request: Request = None) 
     events = list(result.events)
     if batch is not None:
         events = shopify_batch_events(batch, context) + events
+    supabase_repository = None
+    if target in {"supabase_staging", "both"}:
+        # Validate the complete batch before even constructing the JSONL
+        # writer. In `both` mode, a Supabase-invalid batch must not leave a
+        # locally persisted partial run behind.
+        supabase_repository = build_supabase_staging_repository()
+        validate_events_for_supabase(events)
+    jsonl_repository = JsonlEventRepository(jsonl_path) if jsonl_path is not None else None
     written: list[str] = []
     skipped: set[str] = set()
     conflicts: set[str] = set()
-    if jsonl_path is not None:
-        _append_public_run_events(JsonlEventRepository(jsonl_path), events, skipped, conflicts)
-        written.append("jsonl")
-    if target in {"supabase_staging", "both"}:
-        repository = build_supabase_staging_repository()
-        validate_events_for_supabase(events)  # reject the whole batch before any write
-        _append_public_run_events(repository, events, skipped, conflicts)
-        written.append("supabase_staging")
+    target_repositories = [
+        repository for repository in (supabase_repository, jsonl_repository)
+        if repository is not None
+    ]
+    preflight_skipped: set[str] = set()
+    for repository in target_repositories:
+        target_skipped, target_conflicts = _preflight_public_run_events(repository, events)
+        preflight_skipped.update(target_skipped)
+        conflicts.update(target_conflicts)
+    if not conflicts:
+        skipped.update(preflight_skipped)
+        for name, repository in (("supabase_staging", supabase_repository), ("jsonl", jsonl_repository)):
+            if repository is not None:
+                _append_public_run_events(repository, events, skipped, conflicts)
+                written.append(name)
     report = result.to_dict()
     report.update({
         "status": result.status,

@@ -180,7 +180,7 @@ def test_repeat_run_after_feed_reorder_keeps_first_observation_and_writes_new_ru
     assert len(second) - len(first) == report["event_count"] - len(report["skipped_event_ids"])
 
 
-def test_repeat_run_from_stale_cache_is_blocked_and_still_writes_the_other_events(monkeypatch, tmp_path):
+def test_repeat_run_from_stale_cache_blocks_without_writing_dependent_events(monkeypatch, tmp_path):
     feed, run, stored = _repeatable_public_run(monkeypatch, tmp_path)
     run()
     first = stored()
@@ -191,14 +191,12 @@ def test_repeat_run_from_stale_cache_is_blocked_and_still_writes_the_other_event
 
     assert report["status"] == "blocked"
     assert "canonical_event_identity_conflict" in report["blockers"]
-    assert report["write_targets"] == ["jsonl"]
-    assert report["skipped_event_ids"] == _public_ids(first)
+    assert report["write_targets"] == []
+    assert "skipped_event_ids" not in report
     completed = [key for key, event in first.items() if event.event_type == "commerce_mvp_run_completed"]
     assert set(completed) <= set(report["conflicting_event_ids"])
     assert all(second[key] == event for key, event in first.items())
-    # Ranking events follow the conflicting run_completed event in the batch.
-    new_types = {event.event_type for key, event in second.items() if key not in first}
-    assert {"opportunity_scoring_started", "opportunity_ranked", "opportunity_scoring_completed"} <= new_types
+    assert second == first
 
 
 def test_second_workspace_observation_is_reported_as_conflict_not_skipped(monkeypatch, tmp_path):
@@ -211,7 +209,39 @@ def test_second_workspace_observation_is_reported_as_conflict_not_skipped(monkey
     assert report["status"] == "blocked"
     assert report["conflicting_event_ids"] == _public_ids(first)
     assert "skipped_event_ids" not in report
-    assert any(event.workspace_id == "workspace-b" for event in stored().values())
+    assert stored() == first
+
+
+def test_both_mode_validates_supabase_before_jsonl_write(monkeypatch, tmp_path):
+    _feed, run, _stored = _repeatable_public_run(monkeypatch, tmp_path)
+    journal = tmp_path / "events.jsonl"
+    monkeypatch.setattr(commerce_mvp, "explain_supabase_staging_readiness", lambda: {"configured": True})
+    monkeypatch.setattr(commerce_mvp, "build_supabase_staging_repository", lambda: InMemoryEventRepository())
+
+    def _reject_before_jsonl(events):
+        assert not journal.exists()
+        raise ValueError("synthetic Supabase validation failure")
+
+    monkeypatch.setattr(commerce_mvp, "validate_events_for_supabase", _reject_before_jsonl)
+    with pytest.raises(ValueError, match="synthetic Supabase validation failure"):
+        run(event_target="both")
+    assert not journal.exists()
+
+
+def test_both_mode_supabase_identity_conflict_blocks_jsonl_write(monkeypatch, tmp_path):
+    _feed, run, _stored = _repeatable_public_run(monkeypatch, tmp_path)
+    journal = tmp_path / "events.jsonl"
+    repository = InMemoryEventRepository()
+    monkeypatch.setattr(commerce_mvp, "explain_supabase_staging_readiness", lambda: {"configured": True})
+    monkeypatch.setattr(commerce_mvp, "build_supabase_staging_repository", lambda: repository)
+
+    run(event_target="supabase_staging", workspace_id="workspace-a")
+    report = run(event_target="both", workspace_id="workspace-b")
+
+    assert report["status"] == "blocked"
+    assert report["write_targets"] == []
+    assert "canonical_event_identity_conflict" in report["blockers"]
+    assert not journal.exists()
 
 
 def test_repeat_run_to_supabase_target_skips_stored_observations(monkeypatch, tmp_path):
@@ -251,5 +281,5 @@ def test_repeat_run_with_changed_content_is_reported_not_skipped(monkeypatch, tm
     assert report["status"] == "blocked"
     assert changed_id in report["conflicting_event_ids"]
     assert changed_id not in report.get("skipped_event_ids", [])
-    assert report["skipped_event_ids"] == [key for key in _public_ids(first) if key != changed_id]
+    assert "skipped_event_ids" not in report
     assert stored()[changed_id] == first[changed_id]
