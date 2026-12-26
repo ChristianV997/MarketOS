@@ -60,6 +60,8 @@ module.
     carries workspace/run lineage and an idempotency key, degrades each
     external operation independently, and only calls `handoff_to_human` when
     the existing qualification state already set `session.handed_off`.
+    This is a Python-only path: the HTTP route refuses `attempt_real_handoff`
+    (`403 live_action_not_approved`) because it is unauthenticated.
 
 ## Try it
 

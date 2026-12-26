@@ -81,3 +81,14 @@ def pytest_collection_modifyitems(config, items):
     expected = _LIVE_FILE.resolve()
     if not items or any(item.path.resolve() != expected or not item.get_closest_marker(_LIVE_MARK) for item in items):
         raise pytest.UsageError("MarketOS live integration requires the isolated marked live test file only")
+
+
+@pytest.fixture
+def live_approved(monkeypatch):
+    """Pretend a live action was approved, to test what happens after approval.
+
+    Nothing approves one today: backend.risk.gate.live_action_approved is False.
+    """
+    from backend.risk import gate
+
+    monkeypatch.setattr(gate, "live_action_approved", lambda: True)

@@ -93,13 +93,23 @@ if not readiness.ready:
 
 Real ad-spend scaling (`services.ecommerce_operator.scale_decision.
 make_kill_scale_decision`, when deciding `scale_approved` vs.
-`scale_cautiously`) calls the pre-existing `backend.risk.gate.check_spend()`
-— the *same* real-money choke point `backend/integrations/tiktok_ads.py`
-and `meta_ads_client.py` already call before any live campaign
-create/scale. This is read-only from the service-module side: nothing in
+`scale_cautiously`) calls `backend.risk.gate.check_caps()` — the same kill
+switch and caps as the live gate, without the approval step, because it only
+proposes. This is read-only from the service-module side: nothing in
 `services/` ever calls `record_spend()` — that only happens once a real
 platform call actually succeeds, which stays the integration layer's job,
 not the service module's.
+
+## Live launches and scale-ups are off
+
+`backend.risk.gate.live_action_approved()` returns `False`: no approval step
+exists yet. `check_spend()` and the TikTok, Meta and Adobe clients therefore
+refuse to create ads or raise a budget on a live account
+(`live_action_not_approved`), whatever the `*_DRY_RUN` flags say. Pausing and
+budget cuts still work. A TikTok or Meta cut goes through only if the budget
+read back from the platform is at least the new one, because the locally
+recorded budget can be stale. Turning this on means giving that function an approval
+to check, not adding a flag.
 
 ## What "live" actually means today, module by module
 

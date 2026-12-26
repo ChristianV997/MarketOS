@@ -160,11 +160,6 @@ _EVIDENCE_STRENGTH_RANK: dict[str, int] = {
     "unavailable": 0,
 }
 
-_NON_LIVE_EVIDENCE_CLASSES = frozenset(
-    {"fixture", "manual_import", "assumption", "simulated", "unavailable"}
-)
-
-
 def _build_operator_review_cues(row: Mapping[str, Any]) -> dict[str, Any]:
     """Derive additive, read-only triage cues for the operator pipeline scan.
 
@@ -214,14 +209,10 @@ def _build_operator_review_cues(row: Mapping[str, Any]) -> dict[str, Any]:
     if len(action_short) > 96:
         action_short = action_short[:93].rstrip() + "..."
 
-    # Fixture/manual/assumption/simulated (or mixed/empty) must never read as
-    # live validation in the operator scan. Pure live_validated sets keep the
-    # class label but the review_note still denies commercial authority here.
-    not_live_evidence = (
-        not classes
-        or any(item in _NON_LIVE_EVIDENCE_CLASSES for item in classes)
-        or strongest != "live_validated"
-    )
+    # Any class other than live_validated (or no evidence at all) must never
+    # read as live validation in the operator scan. Pure live_validated sets
+    # keep the class label but the review_note still denies commercial authority.
+    not_live_evidence = not classes or any(item != "live_validated" for item in classes)
 
     return {
         "nba_owner": owner,

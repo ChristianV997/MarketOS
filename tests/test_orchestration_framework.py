@@ -30,6 +30,14 @@ from backend.orchestration.adapter import PlatformAdapter
 from backend.patterns.errors import RetryableError
 
 
+@pytest.fixture(autouse=True)
+def _no_leftover_capital(monkeypatch):
+    """Other tests can leave a drawdown in the shared state; these are not about it."""
+    from backend.risk import gate
+
+    monkeypatch.setattr(gate, "_capital_context", lambda: (0.0, 0.0))
+
+
 @pytest.fixture()
 def store(tmp_path):
     return EventStore(path=str(tmp_path / "events.jsonl"))

@@ -6,5 +6,5 @@ def run_commercial_intelligence_cycle(workspace_id="default",category_name=None,
     try:
         if include_market: market=analyze_market_category(workspace_id,category_name,opportunity_id)
         if include_product and (product_name or opportunity_id or category_name): product=analyze_product_viability(workspace_id,product_name,category_name,opportunity_id)
-    except Exception as exc: warnings.append(f"commercial_intelligence_partial:{type(exc).__name__}:{exc}")
+    except Exception as exc: warnings.append(f"commercial_intelligence_partial:{type(exc).__name__}")
     return {"feature_set":None,"market_report":market.to_dict() if market else None,"product_report":product.to_dict() if product else None,"warnings":warnings,"status":"completed" if market or product else "partial"}
