@@ -32,3 +32,8 @@ class TestBuildFunnelPlan:
         funnel = build_funnel_plan(offer)
         assert funnel.sales_page_structure
         assert funnel.funnel_steps
+
+
+def test_offer_maps_non_finite_price_to_zero():
+    for price in (float("inf"), float("nan"), float("-inf")):
+        assert create_digital_offer("Thing", price=price).price == 0.0
