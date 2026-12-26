@@ -278,9 +278,9 @@ def test_signal_engine_preserves_other_sources_and_records_mercadolibre_failure(
     from core.signals import SignalEngine
 
     engine = SignalEngine()
-    engine.register_source("fixture-other", lambda: [{"product": "Synthetic", "source": "fixture-other"}])
+    engine.register_source("controlled-other", lambda: [{"product": "Synthetic", "source": "controlled-other"}])
     adapter.register(engine)
-    assert engine.get(force_refresh=True) == [{"product": "Synthetic", "source": "fixture-other"}]
+    assert engine.get(force_refresh=True) == [{"product": "Synthetic", "source": "controlled-other"}]
     assert engine.cache_stats()["source_failures"]["mercadolibre"] == 1
 
 
