@@ -7,8 +7,6 @@ from typing import Any
 from fastapi import APIRouter, Body
 from fastapi.responses import PlainTextResponse
 
-from backend import api as _core
-
 _log = logging.getLogger(__name__)
 
 router = APIRouter()
@@ -17,6 +15,7 @@ router = APIRouter()
 @router.get("/metrics/prometheus", response_class=PlainTextResponse)
 def prometheus_metrics():
     """Prometheus scrape endpoint — exposes all registered metrics."""
+    from backend import api as _core
     if not _core._PROMETHEUS_OK:
         return PlainTextResponse("# prometheus_client not installed\n", media_type="text/plain")
     from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
@@ -72,6 +71,7 @@ def bandit_status():
 def snapshot():
     """Full runtime snapshot — used by dashboard on initial load before WS connects."""
     try:
+        from backend import api as _core
         from backend.runtime.state import build_snapshot
         with _core._lock:
             snap = build_snapshot(_core._state)
@@ -117,6 +117,7 @@ def get_playbook(product: str = None):
 def runtime_state():
     """Return full canonical RuntimeState as JSON."""
     try:
+        from backend import api as _core
         from backend.runtime.state import build_runtime_state
         rs = build_runtime_state(_core._state)
         return rs.to_dict()
@@ -236,6 +237,7 @@ def runtime_sleep_run(workspace: str | None = None, window_hours: float | None =
         result = scheduler.run_now()
         if result is None:
             return {"error": "sleep cycle failed", "workspace": workspace or scheduler.workspace}
+        from backend import api as _core
         return _core._public_sleep_result(result)
     except Exception:
         _log.exception("runtime_sleep_run_failed")
