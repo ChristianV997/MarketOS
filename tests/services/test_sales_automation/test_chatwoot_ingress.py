@@ -267,6 +267,7 @@ def consent_for(event, *, ts, event_id):
     "unsubscribe all", "Remove me.", "¡No más mensajes!", "Cancelar suscripción",
     "please don't message me again", "Please don’t message me again!",
     "Do not message me", "Don't text me anymore", "Please do not send me any more messages",
+    "stop emailing me", "please stop emailing me", "do not send me any more emails",
 ])
 def test_signed_optout_command_suppresses_all_contact_conversations_and_regrant(message):
     first = normalize(*signed(payload(message_id=15)))
