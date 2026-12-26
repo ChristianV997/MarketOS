@@ -40,7 +40,7 @@ DECISION_REASONS = frozenset({
     "blocked_by_canonical_policy", "policy_mismatch", "approver_role_invalid", "approver_missing",
     "workspace_mismatch", "approval_record_missing", "approval_binding_mismatch",
     "provider_mismatch", "capability_missing", "capability_mismatch", "capability_not_read_only",
-    "credential_reference_missing", "credential_mismatch", "credential_not_active",
+    "credential_reference_missing", "credential_mismatch", "credential_not_active", "credential_expiry_invalid",
     "scope_not_in_credential", "scope_not_read_only", "scope_not_granted",
     "fields_required", "field_not_granted", "region_not_granted", "purpose_not_granted",
     "terms_review_missing", "privacy_review_missing", "retention_policy_invalid",
@@ -278,6 +278,13 @@ def evaluate_read_grant(request: ReadRequest, grant: ReadGrant, *, verified_work
             reasons.append("credential_mismatch")
         if credential.status != ACTIVE_CREDENTIAL_STATUS:
             reasons.append("credential_not_active")
+        else:
+            # An active reference alone does not establish a usable lifetime.
+            try:
+                if not isinstance(credential.expires_at, str) or _aware(_parse_time(credential.expires_at)) <= now:
+                    reasons.append("credential_expiry_invalid")
+            except (ValueError, OverflowError):
+                reasons.append("credential_expiry_invalid")
         if credential.linked_approval_policy != grant.policy_id:
             reasons.append("credential_policy_mismatch")
         limits = credential.rate_limit

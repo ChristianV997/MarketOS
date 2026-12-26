@@ -97,7 +97,8 @@ def _request(**overrides: Any) -> ReadRequest:
 
 def _credential_for(registry, *, active: bool = True):
     base = next(item for item in registry.credentials if item.credential_id == CREDENTIAL)
-    return replace(base, status="active_reference_only", linked_approval_policy=POLICY) if active else base
+    return replace(base, status="active_reference_only", linked_approval_policy=POLICY,
+                   expires_at=(NOW + timedelta(days=2)).isoformat()) if active else base
 
 
 def _capability_for(registry):
@@ -136,6 +137,22 @@ def _serialized(**extra: Any) -> dict[str, Any]:
         payload[field.name] = value
     payload.update(extra)
     return payload
+
+
+@pytest.mark.parametrize("expiry", [
+    "not_configured", "", "invalid-time", "2026-10-15T12:00:00",
+    NOW.isoformat(), (NOW - timedelta(seconds=1)).isoformat(),
+])
+def test_active_credential_requires_valid_future_expiry(registry, expiry):
+    credential = replace(_credential_for(registry), expires_at=expiry)
+    decision = evaluate_read_grant(
+        _request(), _grant(), verified_workspace_id=WORKSPACE, credential=credential,
+        capability=_capability_for(registry), now=NOW, authority=FakeAuthority(),
+    )
+    assert decision.status == "blocked"
+    assert "credential_expiry_invalid" in decision.reasons
+    assert decision.runtime_status == "not_wired"
+    assert decision.external_call_performed is False
 
 
 # Positive path and the not-wired boundary.
