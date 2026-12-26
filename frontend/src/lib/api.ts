@@ -104,7 +104,7 @@ export function useUnitEconomics() {
 }
 
 export interface EcommerceOperatorInput {
-  product: string; roas: number; category?: string; budget_ceiling?: number;
+  product: string; category?: string; budget_ceiling?: number;
   attribution_method?: string; proposed_scale_amount?: number;
   live_action?: boolean; workspace?: string;
   validation?: Record<string, unknown>; unit_economics?: Record<string, unknown>;

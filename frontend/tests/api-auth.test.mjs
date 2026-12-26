@@ -247,3 +247,13 @@ test("operator controls show the failure to the operator", async () => {
   assert.match(main, /isAccessRefusal/);
   assert.match(main, /networkMode: "always"/);
 });
+
+test("the ecommerce operator form neither asks for nor sends a ROAS the backend ignores", async () => {
+  const page = await readFile(new URL("../src/pages/Services.tsx", import.meta.url), "utf8");
+  const form = page.slice(page.indexOf("function EcommerceOperatorForm"), page.indexOf("function ProductAuditForm"));
+  assert.match(form, /mutation\.mutate\(\{ product \}\)/);
+  assert.doesNotMatch(form, /roas/i);
+  const client = await readFile(new URL("../src/lib/api.ts", import.meta.url), "utf8");
+  const input = client.slice(client.indexOf("interface EcommerceOperatorInput"), client.indexOf("function useEcommerceOperator"));
+  assert.doesNotMatch(input, /roas/i);
+});
