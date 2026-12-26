@@ -23,10 +23,15 @@ raw exceptions.
 
 The view preserves the local operator dashboard's useful read-side surfaces:
 KPI values, ROAS/error/uncertainty/cost SVG charts, regime/trend rows, causal
-edges, drift status, system metadata, latest events, and timed/manual refresh.
+edges, drift status/summary, regime counts, average absolute prediction error,
+ROAS moving average, bounded event-window selection, system metadata, latest
+events, and timed/manual refresh. Missing optional tables degrade independently
+so one unavailable panel does not hide the remaining read-side views.
 Values are HTML-escaped; no raw database error or arbitrary file content is
-reflected. It is not authentication, tenant isolation, launch authorization,
-or commercial validation. Use it only on the local operator machine.
+reflected. Host validation, a strict Content-Security-Policy, and a no-referrer
+response policy further constrain the local surface. It is not authentication,
+tenant isolation, launch authorization, or commercial validation. Use it only
+on the local operator machine.
 
 The former Streamlit dependency is no longer in any shipped Python manifest.
 The legacy Streamlit source remains untouched for the separate dashboard

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+import sys
+from types import SimpleNamespace
 from threading import Thread
 from urllib.error import HTTPError
 from urllib.request import HTTPCookieProcessor, build_opener, urlopen
@@ -8,6 +10,7 @@ from urllib.request import HTTPCookieProcessor, build_opener, urlopen
 import pytest
 
 from backend.monitoring.operator_dashboard import create_server, render_dashboard, resolve_trusted_state_path
+from backend.monitoring.operator_dashboard import load_dashboard_data
 
 
 def test_state_path_is_confined_to_trusted_repository_location(tmp_path: Path):
@@ -45,6 +48,10 @@ def test_rendered_dashboard_escapes_values_and_has_no_action_controls():
     assert "Cycle" not in rendered and "Pause" not in rendered and "Resume" not in rendered
     assert "opaque-token" not in rendered
     assert "history.replaceState" in rendered
+    assert "Avg |prediction error|" in rendered
+    assert "ROAS moving average" in rendered
+    assert "Environment regime counts" in rendered
+    assert "Drift summary" in rendered
 
 
 def test_server_requires_session_token_and_returns_empty_state(tmp_path: Path):
@@ -62,6 +69,7 @@ def test_server_requires_session_token_and_returns_empty_state(tmp_path: Path):
         assert "Live state is unavailable" in body
         assert response.headers["Set-Cookie"].startswith("marketos_dashboard_nonce=test-token;")
         assert response.headers["Referrer-Policy"] == "no-referrer"
+        assert "default-src 'none'" in response.headers["Content-Security-Policy"]
         opener = build_opener(HTTPCookieProcessor())
         with opener.open(f"http://{host}:{port}/?auth=test-token", timeout=2):
             pass
@@ -71,3 +79,55 @@ def test_server_requires_session_token_and_returns_empty_state(tmp_path: Path):
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def test_server_rejects_untrusted_host_header(tmp_path: Path):
+    server = create_server(repo_root=tmp_path, port=0, session_nonce="test-token")
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address
+    try:
+        request = __import__("urllib.request", fromlist=["Request"]).Request(
+            f"http://{host}:{port}/?auth=test-token", headers={"Host": "evil.example"}
+        )
+        with pytest.raises(HTTPError) as error:
+            urlopen(request, timeout=2)
+        assert error.value.code == 403
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def test_missing_optional_table_does_not_hide_event_rows(tmp_path: Path, monkeypatch):
+    state = tmp_path / "state" / "state.db"
+    state.parent.mkdir()
+    state.write_bytes(b"synthetic")
+
+    class Result:
+        def __init__(self, rows=(), row=None):
+            self.rows = rows
+            self.row = row
+
+        def fetchall(self):
+            return list(self.rows)
+
+        def fetchone(self):
+            return self.row
+
+    class Connection:
+        def execute(self, query, _params=None):
+            if "FROM event_log" in query:
+                return Result(rows=[(1, 1.2, 1.0, -0.2, None, None, 3.0, 4.0, "research", "up")])
+            if "FROM system_meta" in query:
+                raise RuntimeError("optional table unavailable")
+            return Result(rows=[])
+
+        def close(self):
+            return None
+
+    monkeypatch.setitem(sys.modules, "duckdb", SimpleNamespace(connect=lambda *_args, **_kwargs: Connection()))
+    data = load_dashboard_data(state)
+    assert data["available"] is True
+    assert len(data["rows"]) == 1
+    assert data["meta"] == {}

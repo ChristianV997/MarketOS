@@ -107,24 +107,33 @@ def load_dashboard_data(state_path: Path, *, limit: int = DEFAULT_EVENT_LIMIT) -
 
         connection = duckdb.connect(str(state_path), read_only=True)
         _assert_no_symlink_components(state_path, root=state_path.parent.parent)
-        rows = connection.execute(
-            """
-            SELECT id, roas, prediction, error, pred_width, interval_conf,
-                   cost, revenue, env_regime, env_trend
-            FROM event_log ORDER BY id DESC LIMIT ?
-            """,
-            [bounded_limit],
-        ).fetchall()
-        meta_row = connection.execute(
-            """
-            SELECT capital, regime, detected_regime, energy_fatigue,
-                   energy_load, total_cycles, env_trend, env_regime, saved_at
-            FROM system_meta ORDER BY saved_at DESC LIMIT 1
-            """
-        ).fetchone()
-        edges = connection.execute(
-            "SELECT parent, child, weight FROM graph_edges ORDER BY ABS(weight) DESC LIMIT 20"
-        ).fetchall()
+        try:
+            rows = connection.execute(
+                """
+                SELECT id, roas, prediction, error, pred_width, interval_conf,
+                       cost, revenue, env_regime, env_trend
+                FROM event_log ORDER BY id DESC LIMIT ?
+                """,
+                [bounded_limit],
+            ).fetchall()
+        except Exception:
+            rows = []
+        try:
+            meta_row = connection.execute(
+                """
+                SELECT capital, regime, detected_regime, energy_fatigue,
+                       energy_load, total_cycles, env_trend, env_regime, saved_at
+                FROM system_meta ORDER BY saved_at DESC LIMIT 1
+                """
+            ).fetchone()
+        except Exception:
+            meta_row = None
+        try:
+            edges = connection.execute(
+                "SELECT parent, child, weight FROM graph_edges ORDER BY ABS(weight) DESC LIMIT 20"
+            ).fetchall()
+        except Exception:
+            edges = []
         return {
             "available": True,
             "rows": [
@@ -162,6 +171,18 @@ def _number(value: Any, digits: int = 4) -> str:
     return "—" if number is None else _text(f"{number:.{digits}f}")
 
 
+def _moving_average(values: list[Any], window: int = 20) -> list[float]:
+    numbers = [_safe_float(value) for value in values]
+    result: list[float] = []
+    for index, value in enumerate(numbers):
+        if value is None:
+            continue
+        recent = [item for item in numbers[max(0, index - window + 1):index + 1] if item is not None]
+        if recent:
+            result.append(sum(recent) / len(recent))
+    return result
+
+
 def _chart(title: str, values: list[Any], *, width: int = 640, height: int = 160) -> str:
     points: list[float] = [number for value in values if (number := _safe_float(value)) is not None]
     if not points:
@@ -188,7 +209,9 @@ def _table(title: str, headers: list[str], rows: list[list[Any]]) -> str:
     return f'<section class="panel"><h3>{_text(title)}</h3><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></section>'
 
 
-def render_dashboard(data: dict[str, Any], *, nonce: str, refresh_seconds: int = DEFAULT_REFRESH_SECONDS) -> str:
+def render_dashboard(
+    data: dict[str, Any], *, nonce: str, window: int = DEFAULT_EVENT_LIMIT, refresh_seconds: int = DEFAULT_REFRESH_SECONDS
+) -> str:
     """Render all dashboard views using escaped values and no action controls."""
 
     rows = data.get("rows") if isinstance(data.get("rows"), list) else []
@@ -200,8 +223,17 @@ def render_dashboard(data: dict[str, Any], *, nonce: str, refresh_seconds: int =
     widths = [row.get("pred_width") for row in rows if isinstance(row, dict)]
     costs = [row.get("cost") for row in rows if isinstance(row, dict)]
     regime_rows = [[row.get("env_regime"), row.get("env_trend")] for row in rows[-20:] if isinstance(row, dict)]
+    regime_counts: dict[str, int] = {}
+    for row in rows:
+        if isinstance(row, dict):
+            regime = str(row.get("env_regime") or "unknown")
+            regime_counts[regime] = regime_counts.get(regime, 0) + 1
+    regime_count_rows = [[name, count] for name, count in sorted(regime_counts.items())]
     edge_rows = [[edge.get("parent"), edge.get("child"), _number(edge.get("weight"))] for edge in edges if isinstance(edge, dict)]
     event_rows = [[row.get("id"), _number(row.get("roas")), _number(row.get("prediction")), _number(row.get("error")), _number(row.get("cost")), _number(row.get("revenue"))] for row in rows[-20:] if isinstance(row, dict)]
+    valid_errors = [abs(number) for value in errors if (number := _safe_float(value)) is not None]
+    avg_abs_error = sum(valid_errors) / len(valid_errors) if valid_errors else None
+    roas_ma20 = _moving_average(roas)
     drift_rows = []
     for name, info in (drift.get("columns") or {}).items() if isinstance(drift.get("columns"), dict) else []:
         if isinstance(info, dict):
@@ -213,13 +245,16 @@ def render_dashboard(data: dict[str, Any], *, nonce: str, refresh_seconds: int =
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>MarketOS operator dashboard</title>
 <style>body{{background:#0b1020;color:#e5e7eb;font:14px system-ui;margin:0;padding:24px}}h1{{margin-top:0}}.grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px}}.panel{{background:#111827;border:1px solid #374151;border-radius:8px;padding:14px;overflow:auto}}.metric{{font-size:24px;color:#67e8f9}}.empty{{color:#9ca3af}}svg{{width:100%;height:160px;background:#0f172a}}table{{border-collapse:collapse;width:100%}}th,td{{border-bottom:1px solid #374151;padding:6px;text-align:left;white-space:nowrap}}a{{color:#67e8f9}}</style></head>
 <body><h1>MarketOS — Local Operator Dashboard</h1><p>Read-only loopback view. Auto-refreshes every {max(5, int(refresh_seconds))} seconds. <a href="{refresh_url}">Refresh now</a></p>
-<p class="empty">{_text(state_message)}</p><div class="grid">
+<p class="empty">{_text(state_message)}</p><label for="window">Event window: </label><select id="window" onchange="location.href='/?window='+this.value"><option value="50"{' selected' if window == 50 else ''}>50</option><option value="100"{' selected' if window == 100 else ''}>100</option><option value="200"{' selected' if window == 200 else ''}>200</option><option value="500"{' selected' if window == 500 else ''}>500</option></select><div class="grid">
 <section class="panel"><h3>Avg ROAS</h3><div class="metric">{_number(sum((_safe_float(value) or 0.0) for value in roas) / len([value for value in roas if _safe_float(value) is not None]) if any(_safe_float(value) is not None for value in roas) else None)}</div></section>
 <section class="panel"><h3>Total cycles</h3><div class="metric">{_text(meta.get("total_cycles"))}</div></section>
 <section class="panel"><h3>Capital</h3><div class="metric">{_number(meta.get("capital"), 2)}</div></section>
 <section class="panel"><h3>Detected regime</h3><div class="metric">{_text(meta.get("detected_regime"))}</div></section>
+<section class="panel"><h3>Avg |prediction error|</h3><div class="metric">{_number(avg_abs_error)}</div></section>
 </div><div class="grid">{_chart("ROAS over time", roas)}{_chart("Prediction error", errors)}{_chart("Prediction interval width", widths)}{_chart("Cost per decision", costs)}</div>
+<div class="grid">{_chart("ROAS moving average (20)", roas_ma20)}{_table("Environment regime counts", ["Regime", "Count"], regime_count_rows)}</div>
 <div class="grid">{_table("Environment regime and trend", ["Regime", "Trend"], regime_rows)}{_table("Causal graph — top edges", ["Feature", "Target", "Weight"], edge_rows)}</div>
+<section class="panel"><h3>Drift summary</h3><p>Status: {_text("drifted" if drift.get("any_drift") else "no drift" if drift else "unavailable")}; events: {_text(drift.get("total_events"))}; drifted features: {_text(drift.get("share_drifted"))}</p></section>
 {_table("Drift detection", ["Feature", "P-value", "Drifted"], drift_rows)}
 {_table("Latest 20 events", ["ID", "ROAS", "Prediction", "Error", "Cost", "Revenue"], event_rows)}
 <section class="panel"><h3>System metadata</h3><pre>{_text(json.dumps(meta, sort_keys=True, default=str, indent=2))}</pre></section>
@@ -230,7 +265,12 @@ class OperatorDashboardHandler(BaseHTTPRequestHandler):
     server: "OperatorDashboardServer"
 
     def do_GET(self) -> None:  # noqa: N802 - stdlib handler API
-        query = parse_qs(urlsplit(self.path).query)
+        parsed = urlsplit(self.path)
+        query = parse_qs(parsed.query)
+        host = (self.headers.get("Host") or "").split(":", 1)[0].lower()
+        if host not in {"127.0.0.1", "localhost"}:
+            self._send(HTTPStatus.FORBIDDEN, "forbidden")
+            return
         supplied = query.get("auth", [""])[0]
         cookie = SimpleCookie(self.headers.get("Cookie", ""))
         cookie_nonce = cookie.get("marketos_dashboard_nonce")
@@ -240,10 +280,17 @@ class OperatorDashboardHandler(BaseHTTPRequestHandler):
         if not authorized_by_query and not authorized_by_cookie:
             self._send(HTTPStatus.FORBIDDEN, "forbidden")
             return
-        if urlsplit(self.path).path not in {"/", "/index.html"}:
+        if parsed.path not in {"/", "/index.html"}:
             self._send(HTTPStatus.NOT_FOUND, "not found")
             return
-        body = render_dashboard(load_dashboard_data(self.server.state_path), nonce=self.server.session_nonce)
+        try:
+            window = int(query.get("window", [str(DEFAULT_EVENT_LIMIT)])[0])
+        except (TypeError, ValueError):
+            window = DEFAULT_EVENT_LIMIT
+        window = max(50, min(window, MAX_EVENT_LIMIT))
+        body = render_dashboard(
+            load_dashboard_data(self.server.state_path, limit=window), nonce=self.server.session_nonce, window=window
+        )
         headers = {}
         if authorized_by_query:
             headers["Set-Cookie"] = (
@@ -265,6 +312,10 @@ class OperatorDashboardHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(payload)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'self'",
+        )
         for name, value in (headers or {}).items():
             self.send_header(name, value)
         self.end_headers()
