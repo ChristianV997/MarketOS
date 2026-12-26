@@ -12,6 +12,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping
 
+from evaluation.secret_markers import CREDENTIAL_WORD_MARKERS, contains_secret_shaped
+
 from .consumer_attention import (
     ConsumerAttentionEvidence,
     ConsumerAttentionReport,
@@ -39,7 +41,6 @@ _UNSUPPORTED_MARKERS = (
     "guaranteed sales",
     "conversion rate",
 )
-_SECRET_MARKERS = ("ghp_", "github_pat_", "bearer ", "-----begin", "api_key", "password", "client_secret")
 _NOT_AUTHORITY = "not_purchase_intent_or_supplier_proof"
 _UNSUPPORTED_FLAG = "unsupported_claim_not_promoted"
 _WITHHELD = "[wording withheld: unsupported claim]"
@@ -49,7 +50,8 @@ _EVIDENCE_FIELDS = set(ConsumerAttentionEvidence.__dataclass_fields__)
 def _safe_phrase(value: Any, limit: int = 160) -> str:
     cleaned = text(value, limit)
     lowered = cleaned.casefold()
-    if any(marker in lowered for marker in _SECRET_MARKERS):
+    # The shape check reads the whole value so truncation cannot split a token.
+    if any(marker in lowered for marker in CREDENTIAL_WORD_MARKERS) or contains_secret_shaped(str(value or "")):
         return ""
     return cleaned
 
@@ -190,7 +192,11 @@ def _duplicate_note(records: list[ConsumerAttentionEvidence]) -> tuple[str, ...]
             record.content_title or record.hook or record.keyword or record.objection,
         )
         seen[key] = seen.get(key, 0) + 1
-    return tuple(sorted(f"duplicate_source:{source}:{platform}" for (_, source, platform, _), count in seen.items() if count > 1))
+    return tuple(sorted(
+        f"duplicate_source:{'withheld' if contains_secret_shaped(source) else source}:{platform}"
+        for (_, source, platform, _), count in seen.items()
+        if count > 1
+    ))
 
 
 def _conflicts(records: list[ConsumerAttentionEvidence]) -> tuple[str, ...]:
@@ -201,7 +207,11 @@ def _conflicts(records: list[ConsumerAttentionEvidence]) -> tuple[str, ...]:
             values.setdefault(record.observation_key, set()).add(record.observation_value)
         if record.sentiment_label and record.sentiment_label != "unknown":
             sentiments.setdefault(record.candidate_id, set()).add(record.sentiment_label)
-    notes = [f"conflicting_observation:{key}" for key, observed in values.items() if len(observed) > 1]
+    notes = [
+        f"conflicting_observation:{'withheld' if contains_secret_shaped(key) else key}"
+        for key, observed in values.items()
+        if len(observed) > 1
+    ]
     notes.extend(
         f"conflicting_sentiment:{candidate}"
         for candidate, labels in sentiments.items()
@@ -294,7 +304,7 @@ class ConsumerAttentionInsightReport:
 
 
 def _meta(records: list[ConsumerAttentionEvidence]) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
-    sources = tuple(sorted({record.source for record in records if record.source}))
+    sources = tuple(sorted({record.source for record in records if record.source and not contains_secret_shaped(record.source)}))
     platforms = tuple(sorted({record.platform for record in records if record.platform}))
     geographies = tuple(sorted({record.geography for record in records if record.geography}))
     languages = tuple(sorted({record.language for record in records if record.language}))

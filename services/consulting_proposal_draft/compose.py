@@ -17,6 +17,7 @@ from backend.workspaces.artifact_store import ArtifactStore
 from backend.workspaces.client_workspace import ClientWorkspace
 from backend.workspaces.registry import WorkspaceRegistry
 from evaluation.commerce.kernel_integration import replay_fingerprint
+from evaluation.secret_markers import CREDENTIAL_WORD_MARKERS, contains_secret_shaped
 from evaluation.trustos.client_workspace_isolation import export_client_evidence
 from services.consulting_economics import ConsultingEconomicsInputError, build_consulting_economics_report
 from services.consulting_engagement import ConsultingEngagementRequest, build_consulting_engagement
@@ -30,7 +31,6 @@ from services.consulting_offers.proposal import ConsultingOfferCatalogError
 from services.consulting_offers.schemas import SchemaValidationError
 
 _CODE = re.compile(r"^[a-z0-9_.:-]{1,80}$")
-_SECRET_MARKERS = ("ghp_", "github_pat_", "bearer ", "-----begin", "api_key", "password", "client_secret")
 
 
 class ConsultingProposalDraftError(ValueError):
@@ -40,7 +40,11 @@ class ConsultingProposalDraftError(ValueError):
 def _code(value: object, fallback: str) -> str:
     text = str(value or "")
     lowered = text.casefold()
-    if any(marker in lowered for marker in _SECRET_MARKERS) or _CODE.fullmatch(text) is None:
+    if (
+        any(marker in lowered for marker in CREDENTIAL_WORD_MARKERS)
+        or contains_secret_shaped(text)
+        or _CODE.fullmatch(text) is None
+    ):
         return fallback
     return text
 
