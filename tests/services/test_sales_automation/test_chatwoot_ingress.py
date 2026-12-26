@@ -75,6 +75,33 @@ def test_verified_body_normalizes_to_same_canonical_pilot_and_correlation():
     assert review["send_authorized"] is False
 
 
+def test_v418_contact_webhook_without_push_type_is_bound_and_signed():
+    # Chatwoot v4.18.0 Contact#webhook_data includes account, not type.
+    message = payload(content="What are your opening hours?")
+    sender = message["sender"]
+    del sender["type"]
+    sender["account"] = {"id": 11, "name": "Example Company"}
+    body, headers = signed(message)
+    event = normalize(body, headers)
+    assert replay([event])["reviews"][0]["draft"] == FAQ["What are your opening hours?"]
+    with pytest.raises(ChatwootIngressError, match="invalid_signature"):
+        normalize(body + b" ", headers)
+
+
+@pytest.mark.parametrize("sender", [
+    {"id": 14},  # Untyped without contact webhook account evidence.
+    {"id": 14, "account": {"id": 21}},
+    {"id": 21, "account": {"id": 11}},
+    {"id": 14, "account": {"id": 11}, "type": "user"},
+    {"id": 14, "account": {"id": 11}, "type": None},
+])
+def test_untyped_contact_shape_does_not_relax_sender_scope(sender):
+    message = payload()
+    message["sender"] = sender
+    with pytest.raises(ChatwootIngressError):
+        normalize(*signed(message))
+
+
 def test_signature_requires_exact_raw_bytes_freshness_and_nonduplicated_headers():
     body, headers = signed(payload(content="¿Cuál es el precio?"))
     assert normalize(body, headers).payload["message"] == "¿Cuál es el precio?"
@@ -238,6 +265,8 @@ def consent_for(event, *, ts, event_id):
 @pytest.mark.parametrize("message", [
     "STOP ALL", "stopall", "STOP ALL please!", "ＳＴＯＰ ＡＬＬ",
     "unsubscribe all", "Remove me.", "¡No más mensajes!", "Cancelar suscripción",
+    "please don't message me again", "Please don’t message me again!",
+    "Do not message me", "Don't text me anymore", "Please do not send me any more messages",
 ])
 def test_signed_optout_command_suppresses_all_contact_conversations_and_regrant(message):
     first = normalize(*signed(payload(message_id=15)))
@@ -262,6 +291,31 @@ def test_signed_noncommand_statement_preserves_ordinary_review():
     assert review["follow_up_blocker"] is None
     assert review["follow_up_draft"]
     assert not review["send_authorized"]
+
+
+@pytest.mark.parametrize("message", [
+    "please don't message me again", "please don't email me again",
+    "Please don’t email me again!", "STOP ALL, please!",
+])
+def test_reported_optout_revokes_prior_consent_and_blocks_followup(message):
+    first_payload = payload(message_id=15)
+    first_payload["created_at"] = NOW - 11
+    first = normalize(*signed(first_payload))
+    consent = consent_for(first, ts=NOW - 100, event_id="prior-consent")
+    assert replay([first, consent], as_of=NOW + 7200)["reviews"][0]["follow_up_draft"]
+    stopped = normalize(*signed(payload(content=message, message_id=16)))
+    later_payload = payload(content="What are your opening hours?", conversation_id=18, message_id=19)
+    later_payload["created_at"] = NOW - 1
+    later = normalize(*signed(later_payload))
+    regrant = consent_for(later, ts=NOW + 100, event_id="later-consent")
+    reviews = replay([stopped, consent, first, later, regrant], as_of=NOW + 7200)["reviews"]
+    assert len(reviews) == 2
+    for review in reviews:
+        assert review["follow_up_blocker"] == "opted_out"
+        assert review["consent_evidence_ref"] is None
+        assert review["draft"] is None and review["follow_up_draft"] is None
+        assert review["handoff"] is None
+        assert review["send_authorized"] is False
 
 
 @pytest.mark.parametrize("other_conversation", [13, 18])
