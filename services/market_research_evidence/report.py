@@ -274,7 +274,7 @@ def build_evidence_integrity_report(
         if item.provenance.freshness_status == "unknown":
             unknown_freshness_fields.append(item.field)
 
-    comparison_results = compare_field_observations(candidate_id, tuple(field_observations))
+    comparison_results = compare_field_observations(candidate_id, tuple(field_observations), workspace_id=workspace_id)
     deterministic_conflicts = tuple(
         replace(item, delta=_compat_delta(item.delta))
         for item in comparison_results

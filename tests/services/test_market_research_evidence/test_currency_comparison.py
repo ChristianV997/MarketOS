@@ -6,10 +6,12 @@ import pytest
 from backend.economics.kernel import Money
 from services.market_research_evidence import (
     MISSING,
+    InvalidBindingError,
     build_evidence_integrity_report,
     build_observation_identity,
     build_source_identity,
     compare_field_observations,
+    detect_field_conflicts,
 )
 from services.market_research_evidence.schemas import EvidenceProvenance, FieldObservation, json_evidence_value
 from services.market_research_evidence.conflict import comparison_has_issue
@@ -564,3 +566,84 @@ def test_typed_money_projection_has_the_same_key_order_as_its_mapping():
     mapping = json_evidence_value(dict(reversed(list(money.to_dict().items()))))
 
     assert json.dumps(typed) == json.dumps(mapping)
+
+
+def _bound_observation(candidate_id: str, workspace_id: str, source_ref: str, value: str = "10") -> FieldObservation:
+    return FieldObservation(
+        "shipping_cost",
+        value,
+        EvidenceProvenance(
+            pillar="supplier",
+            source=build_source_identity("supplier", source_ref),
+            observation=build_observation_identity(candidate_id, workspace_id, "shipping_cost"),
+            evidence_mode="manual",
+            observed_at="2026-09-01",
+            freshness_status="supplied",
+            capture_method="offline_report",
+        ),
+        currency="USD",
+        unit="shipment",
+    )
+
+
+@pytest.mark.parametrize(
+    "bindings",
+    [
+        (("cand-1", "ws-1"), ("other", "ws-1")),
+        (("other", "ws-1"), ("other", "ws-1")),
+        (("cand-1", "ws-1"), ("cand-1", "ws-2")),
+    ],
+    ids=["mixed-candidate", "wrong-candidate", "mixed-workspace"],
+)
+def test_mismatched_observation_binding_is_never_comparable(bindings):
+    observations = tuple(
+        _bound_observation(candidate_id, workspace_id, f"supplier-{index}")
+        for index, (candidate_id, workspace_id) in enumerate(bindings)
+    )
+
+    with pytest.raises(InvalidBindingError, match="binding mismatch"):
+        compare_field_observations("cand-1", observations)
+    with pytest.raises(InvalidBindingError, match="binding mismatch"):
+        compare_field_observations("cand-1", observations[::-1])
+
+
+def test_expected_workspace_is_enforced_even_when_observations_agree_with_each_other():
+    observations = (
+        _bound_observation("cand-1", "ws-2", "supplier-a"),
+        _bound_observation("cand-1", "ws-2", "supplier-b"),
+    )
+
+    with pytest.raises(InvalidBindingError, match="binding mismatch"):
+        compare_field_observations("cand-1", observations, workspace_id="ws-1")
+    assert compare_field_observations("cand-1", observations, workspace_id="ws-2")[0].status == "comparable"
+
+
+@pytest.mark.parametrize(
+    "first,second",
+    [("10", "12"), (10.0, 10.000001), ("10", 10.5), (" 10 ", "1_2"), ("0", "0.01"), ("-1", "1"), ("1e3", "1001")],
+)
+@pytest.mark.parametrize(
+    "currencies,units,freshness",
+    [
+        (("USD", "USD"), ("shipment", "shipment"), "supplied"),
+        ((None, None), (None, None), "supplied"),
+        (("USD", None), ("shipment", "shipment"), "supplied"),
+        (("USD", "EUR"), ("shipment", "shipment"), "supplied"),
+        (("USD", "USD"), (None, None), "supplied"),
+        (("USD", "USD"), ("shipment", "kg"), "supplied"),
+        (("USD", "USD"), ("shipment", "shipment"), "stale"),
+    ],
+)
+def test_every_price_conflict_the_legacy_detector_flags_stays_flagged(first, second, currencies, units, freshness):
+    observations = tuple(
+        _observation(
+            value, f"supplier-{index}", field="price", currency=currencies[index], unit=units[index],
+            freshness_status=freshness,
+        )
+        for index, value in enumerate((first, second))
+    )
+
+    assert detect_field_conflicts("cand-1", observations)
+    result = _status(*observations)
+    assert result.status != "comparable"
+    assert comparison_has_issue(result)

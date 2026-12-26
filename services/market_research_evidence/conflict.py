@@ -22,6 +22,7 @@ from typing import Any, Mapping
 
 from backend.economics.kernel import SUPPORTED_CURRENCIES, EconomicsError, Money
 
+from .identity import InvalidBindingError
 from .schemas import ConflictFinding, FieldObservation, bounded_evidence_value, json_evidence_value
 
 DEFAULT_TOLERANCE = 1e-9
@@ -340,6 +341,7 @@ def compare_field_observations(
     observations: tuple[FieldObservation, ...],
     *,
     tolerance: Decimal | int | str | float = DEFAULT_DECIMAL_TOLERANCE,
+    workspace_id: str | None = None,
 ) -> tuple[ConflictFinding, ...]:
     """Compare evidence values without guessing currency, units, or freshness.
 
@@ -348,10 +350,25 @@ def compare_field_observations(
     unless both currency and unit metadata agree and every observation is
     current. The existing ``detect_field_conflicts`` function remains the
     legacy dimensionless float path for callers that have not migrated.
+
+    Every observation must be bound to ``candidate_id`` and to one workspace
+    (``workspace_id`` when given, otherwise the one they all share). Any other
+    binding raises ``InvalidBindingError``: no result is produced, so another
+    candidate's or client's evidence can never be reported as comparable.
     """
     decimal_tolerance = _bounded_decimal(tolerance)
     if decimal_tolerance is None or decimal_tolerance < 0:
         raise ValueError("invalid comparison tolerance")
+
+    expected_workspace = workspace_id
+    for item in observations:
+        binding = item.provenance.observation
+        if binding.candidate_id != candidate_id:
+            raise InvalidBindingError("observation candidate binding mismatch")
+        if expected_workspace is None:
+            expected_workspace = binding.workspace_id
+        if binding.workspace_id != expected_workspace:
+            raise InvalidBindingError("observation workspace binding mismatch")
 
     by_field: dict[str, list[FieldObservation]] = {}
     for item in observations:

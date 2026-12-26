@@ -31,6 +31,11 @@ legacy dimensionless numeric callers. New report consumers must use the strict
 `compare_field_observations` result and inspect its state before treating a
 value as reconciled.
 
+`compare_field_observations` requires every observation's provenance to carry
+the requested `candidate_id` and a single `workspace_id` (the caller's
+`workspace_id` when supplied). Any other binding raises `InvalidBindingError`
+and produces no results.
+
 Serialized Money is validated through the canonical Money contract, including
 its evidence state and any evidence reference. Conflicting outer and nested
 currency/unit aliases fail closed. Monetary names include `unit_price`.
