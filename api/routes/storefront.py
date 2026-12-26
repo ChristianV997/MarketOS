@@ -127,10 +127,12 @@ def _safe_dry_run_checkout_target(value: object, *, brand_id: str, product_id: s
     if not netloc or any(ch in netloc for ch in "\\@ "):
         return None
     base = _public_base()
-    expected_path = f"/s/{brand_id}/{product_id}"
+    if base is None:
+        return None
+    # PUBLIC_BASE_URL may carry a path prefix; checkout builds its URLs under it.
+    expected_path = f"{base.path.rstrip('/')}/s/{brand_id}/{product_id}"
     if (
-        base is None
-        or parts.scheme != base.scheme
+        parts.scheme != base.scheme
         or netloc.lower() != base.netloc.lower()
         or parts.path != expected_path
         or parts.query != "purchased=1"
