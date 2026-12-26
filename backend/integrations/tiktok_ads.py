@@ -463,6 +463,14 @@ def check_and_act(
 
 # ── playbook → campaign launcher ──────────────────────────────────────────────
 
+def usable_video_ids(raw: object) -> list[str]:
+    """Uploaded creative ids from a list or tuple; anything else gives none."""
+    return [
+        v.strip() for v in (raw if isinstance(raw, (list, tuple)) else [])
+        if isinstance(v, str) and v.strip()
+    ]
+
+
 def launch_from_playbook(playbook: dict, phase: str = "EXPLORE") -> dict:
     """Create a full campaign from a playbook dict. Safe in dry-run mode.
 
@@ -475,11 +483,7 @@ def launch_from_playbook(playbook: dict, phase: str = "EXPLORE") -> dict:
     hooks   = playbook.get("top_hooks", ["This changed everything…"])
     angles  = playbook.get("top_angles", ["Problem-solution"])
     budget  = playbook.get("estimated_roas", 1.0) * _BUDGET_DAILY
-    raw_ids = playbook.get("video_ids")
-    video_ids = [
-        v.strip() for v in (raw_ids if isinstance(raw_ids, (list, tuple)) else [])
-        if isinstance(v, str) and v.strip()
-    ]
+    video_ids = usable_video_ids(playbook.get("video_ids"))
 
     if not _DRY_RUN:
         from backend.risk.gate import check_spend

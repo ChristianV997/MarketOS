@@ -11,6 +11,7 @@ const status = {
   max_daily_spend: 500,
   today_spend: 120,
   daily_spend_remaining: 380,
+  spend_blocked: false,
 };
 
 test("an active kill switch shows as blocked with its reason", () => {
@@ -32,6 +33,10 @@ test("unknown status is never shown as open or as zero spend", () => {
   assert.deepEqual([view.blocked, view.spentToday, view.dailyCeiling], [undefined, undefined, undefined]);
 });
 
-test("an exhausted daily cap shows as blocked", () => {
-  assert.equal(riskView({ ...status, daily_spend_remaining: 0 }, undefined).blocked, true);
+test("the engine's own refusal (cap or drawdown) shows as blocked", () => {
+  assert.equal(riskView({ ...status, spend_blocked: true }, undefined).blocked, true);
+});
+
+test("an undetermined verdict is not shown as open", () => {
+  assert.equal(riskView({ ...status, spend_blocked: null }, undefined).blocked, undefined);
 });

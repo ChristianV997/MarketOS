@@ -56,7 +56,21 @@ def agent_performance():
 @router.get("/risk/status")
 def risk_engine_status():
     """Global risk engine status: kill-switch, daily spend, drawdown caps."""
-    return _core._global_risk_engine.status()
+    engine = _core._global_risk_engine
+    status = engine.status()
+    status["spend_blocked"] = _spend_blocked(engine, status)
+    return status
+
+
+def _spend_blocked(engine, status: dict) -> bool | None:
+    """Whether the engine refuses all new spend now; None when it cannot tell."""
+    if status["kill_switch_active"] or status["daily_spend_remaining"] <= 0:
+        return True
+    from backend.risk.gate import _capital_context
+    current, peak = _capital_context()
+    if peak <= 0:
+        return None
+    return engine.drawdown_exceeded(current, peak)
 
 
 async def _body_reason(request: Request) -> str | None:

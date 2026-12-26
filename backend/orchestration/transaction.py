@@ -175,6 +175,7 @@ class LaunchTransaction:
             # ── Settle ───────────────────────────────────────────────────
             if failed and self.atomic and live:
                 compensated = self._compensate(wid, live)
+                self._record_live_spend(live, paused=compensated)
                 event_store.append(wid, "workflow_failed", workflow="launch_tx",
                                    data={"reason": "partial_failure_rolled_back",
                                          "failed": [r.get("platform") for r in failed]})
@@ -188,6 +189,7 @@ class LaunchTransaction:
                 return TransactionResult(wid, "failed", campaigns=campaigns,
                                          skipped_platforms=skipped)
 
+            self._record_live_spend(live)
             status = "ok" if not failed and not skipped else "partial"
             event_store.append(wid, "workflow_completed", workflow="launch_tx",
                                data={"status": status,
@@ -197,6 +199,17 @@ class LaunchTransaction:
                 total_budget=round(sum(r.get("budget", 0.0) for r in live), 2))
 
     # ── helpers ──────────────────────────────────────────────────────────
+
+    @staticmethod
+    def _record_live_spend(live: list[dict], *, paused: list[str] | None = None) -> None:
+        """Count real launches still running against the daily cap."""
+        from backend.launch.orchestrator import _platform_is_live
+        from backend.risk.gate import record_spend
+        for res in live:
+            if res.get("campaign_id") in (paused or []):
+                continue
+            if _platform_is_live(res.get("platform", "")):
+                record_spend(res.get("budget", 0.0))
 
     @staticmethod
     def _allocate(budget_daily: float, platforms: list[str], brand: Any = None) -> dict[str, float]:

@@ -126,8 +126,7 @@ def _launch_tiktok(product: str, page_url: str, budget: float,
                    copy: dict[str, Any]) -> dict[str, Any]:
     from backend.integrations import tiktok_ads
 
-    video_ids = [v.strip() for v in (copy.get("video_ids") or [])
-                 if isinstance(v, str) and v.strip()]
+    video_ids = tiktok_ads.usable_video_ids(copy.get("video_ids"))
     # Never create a paid campaign around placeholder creative ids.
     if not tiktok_ads._DRY_RUN and not video_ids:
         return {"platform": "tiktok", "status": "error", "error": "video_ids_required"}

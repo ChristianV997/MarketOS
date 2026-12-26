@@ -24,6 +24,15 @@ def test_live_launch_without_video_ids_creates_nothing(monkeypatch):
     assert calls == []
 
 
+def test_a_bare_string_is_not_a_list_of_video_ids(monkeypatch):
+    calls = _spy(monkeypatch, ads=["a1"])
+
+    result = orchestrator._launch_tiktok("widget", "https://x", 20.0, {"video_ids": "v123"})
+
+    assert result["error"] == "video_ids_required"
+    assert calls == []
+
+
 def test_campaign_left_without_ads_is_paused(monkeypatch):
     calls = _spy(monkeypatch, ads=[])
 

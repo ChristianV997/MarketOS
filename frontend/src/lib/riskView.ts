@@ -16,10 +16,11 @@ export function riskView(
   risk: Record<string, unknown> | undefined,
 ): RiskView {
   const killed = status?.kill_switch_active;
-  const remaining = num(status?.daily_spend_remaining);
+  // spend_blocked is the engine's own verdict, drawdown included.
+  const verdict = status?.spend_blocked;
   let blocked: boolean | undefined;
-  if (killed === true || (remaining !== undefined && remaining <= 0)) blocked = true;
-  else if (killed === false && remaining !== undefined) blocked = false;
+  if (killed === true || verdict === true) blocked = true;
+  else if (killed === false && verdict === false) blocked = false;
 
   // /risk reports drawdown as a fraction (0.3 means 30%).
   const fraction = num(risk?.drawdown_pct);

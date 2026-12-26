@@ -123,6 +123,10 @@ def scale_campaign(campaign_id: str, budget_multiplier: float = 1.5) -> dict:
     Returns a result dict with ``status``, ``campaign_id``, and
     ``budget_multiplier`` keys.  Falls back to stub when credentials absent.
     """
+    # Raising a budget is new spend, so the kill switch applies. Pausing stays open.
+    from core.risk.global_risk_engine import global_risk_engine
+    if global_risk_engine.kill_switch_active:
+        return {"status": "blocked", "error": "kill_switch_active", "campaign_id": campaign_id}
     if not _is_configured():
         return {
             "status": "scaled_mock",
