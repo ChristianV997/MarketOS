@@ -49,7 +49,10 @@ The offline safety assertion `credentials_present: false` is projected as
 `access_material_present: false` to avoid a forbidden TrustOS key. TrustOS
 free-text rules are deliberately fail-closed for the metadata envelope;
 ordinary display names containing words such as “cookie” or “token” remain
-valid in the returned report but are not copied into that envelope. Slash-
+valid in the returned report but are not copied into that envelope. Candidate
+IDs that collide with the canonical word-level filter remain unchanged in the
+report and use a deterministic opaque `candidate_ref` in the envelope instead
+of being rejected solely for that collision. Slash-
 separated labels and SK-prefixed names can still be blocked by the local
 path/key rules. An additional narrow check rejects underscore-form
 provider keys. The projection excludes raw reports,

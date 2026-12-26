@@ -43,11 +43,29 @@ _INTERNAL_VALUE = re.compile(
     r"|source[_ ]code|raw(?:[_ ]provider)?[_ ]payload|provider[_ ]response"
     r"|cross[_ -]client|other[_ -]client|professional packet|unredacted)"
 )
+_CODE_SHAPED_VALUE = re.compile(
+    r"(?im)^\s*(?:(?:async\s+)?def|class|import|from|"
+    r"(?:export\s+)?(?:async\s+)?function)\s+\w+"
+    r"|^\s*(?:export\s+)?(?:const|let|var)\s+\w+\s*="
+)
 _SENSITIVE_KEY = re.compile(
     r"(?i)(?:internal[_ -](?:prompt|scoring|formula|heuristic|strategy|pricing|upsell|instruction)"
     r"|source[_ ]code|raw(?:[_ ]provider)?[_ ]payload|provider[_ ](?:response|payload)"
     r"|cross[_ -]client|other[_ -]client|credential|secret|password|api[_ -]key"
     r"|access[_ -]token|refresh[_ -]token|authorization|cookie|token)"
+)
+_SAFE_CANDIDATE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_TRUSTOS_ID_COLLISION_MARKERS = (
+    "cookie",
+    "token",
+    "prompt",
+    "formula",
+    "heuristic",
+    "strategy",
+    "credential",
+    "source_code",
+    "provider_response",
+    "raw_payload",
 )
 
 _PILLAR_AREAS = {
@@ -116,6 +134,7 @@ def _reject_leaked_values(value: Any, other_workspace_ids: frozenset[str]) -> No
     elif isinstance(value, str) and (
         _LEAKED_VALUE.search(value)
         or _INTERNAL_VALUE.search(value)
+        or _CODE_SHAPED_VALUE.search(value)
         or any(workspace_id in value.lower() for workspace_id in other_workspace_ids)
     ):
         raise ClientSafeProductOpportunityReportError("sensitive_value_rejected")
@@ -279,9 +298,21 @@ def _safe_export_payload(report: Mapping[str, Any]) -> dict[str, Any]:
     """Pass only bounded evidence metadata through the canonical TrustOS boundary."""
     evidence_required = []
     for candidate in report["candidates"]:
+        candidate_id = candidate.get("candidate_id")
+        if (
+            isinstance(candidate_id, str)
+            and _SAFE_CANDIDATE_ID.fullmatch(candidate_id)
+            and not any(marker in candidate_id.casefold() for marker in _TRUSTOS_ID_COLLISION_MARKERS)
+        ):
+            candidate_identity = {"candidate_id": candidate_id}
+        else:
+            candidate_identity = {
+                "candidate_ref": _fingerprint({"candidate_id": candidate_id}),
+                "candidate_id_redacted": True,
+            }
         evidence_required.append(
             {
-                "candidate_id": candidate["candidate_id"],
+                **candidate_identity,
                 "evidence_by_pillar": candidate["evidence_by_pillar"],
                 "evidence_coverage": candidate["evidence_coverage"],
                 "evidence_classes": candidate["evidence_classes"],
@@ -423,6 +454,14 @@ def build_client_safe_product_opportunity_report(
     }
     report_body["fingerprint"] = _fingerprint(report_body)
     _reject_secret_shaped_values(report_body)
+    _reject_leaked_values(
+        report_body,
+        frozenset(
+            item.workspace_id.lower()
+            for item in registry.list_all()
+            if item.workspace_id != workspace.workspace_id
+        ),
+    )
     if len(_canonical(report_body).encode("utf-8")) > MAX_REPORT_BYTES:
         raise ClientSafeProductOpportunityReportError("output_size_exceeded")
     try:
@@ -438,14 +477,6 @@ def build_client_safe_product_opportunity_report(
         raise ClientSafeProductOpportunityReportError(code) from None
     except Exception:
         raise ClientSafeProductOpportunityReportError("export_rejected") from None
-    _reject_leaked_values(
-        report_body,
-        frozenset(
-            item.workspace_id.lower()
-            for item in registry.list_all()
-            if item.workspace_id != workspace.workspace_id
-        ),
-    )
     return ClientSafeProductOpportunityReport(
         _canonical(report_body), copy.deepcopy(exported), render_markdown(report_body)
     )
