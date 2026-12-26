@@ -292,6 +292,107 @@ def test_manual_disposition_requires_exact_receipt_and_one_semantic_slot(request
     assert len(repo.replay(event_type="operator.review_disposition_recorded")) == 1
 
 
+def test_newer_campaign_budget_blocks_old_disposition_after_cold_replay(request, tmp_path):
+    from backend.events.repository import JsonlEventRepository
+
+    campaign, access = _manual_campaign(request)
+    path = tmp_path / "superseded-budget.jsonl"
+    repo = JsonlEventRepository(path)
+    original = intake.prepare_campaign_budget_review(campaign, access=access, repository=repo)
+    captured = campaign.as_of + timedelta(minutes=1)
+    newer = replace(campaign, budget=_post_budget(campaign, captured, amount=105),
+                    as_of=captured + timedelta(minutes=1))
+    replacement = intake.prepare_campaign_budget_review(newer, access=access, repository=repo)
+    # Re-preparing old evidence later must not make its snapshot current again.
+    stale_again = replace(campaign, as_of=newer.as_of + timedelta(seconds=1))
+    stale = intake.prepare_campaign_budget_review(stale_again, access=access, repository=repo)
+    decision_at = newer.as_of + timedelta(minutes=1)
+    before = path.read_bytes()
+    for current_repo in (repo, JsonlEventRepository(path)):
+        for source, review in ((campaign, original), (stale_again, stale)):
+            with pytest.raises(intake.ReviewUnavailable, match="review_disposition_superseded"):
+                intake.record_campaign_review_disposition(
+                    source, access=access, expected_review_id=review.event.event_id,
+                    disposition="selected_for_manual_review", decided_at=decision_at,
+                    repository=current_repo,
+                )
+        assert path.read_bytes() == before
+
+    selected = intake.record_campaign_review_disposition(
+        newer, access=access, expected_review_id=replacement.event.event_id,
+        disposition="selected_for_manual_review", decided_at=decision_at,
+        repository=JsonlEventRepository(path),
+    )
+    assert selected.event.payload["execution_authorized"] is False
+    assert selected.event.payload["approval_status"] == "blocked_by_policy"
+    retry = intake.record_campaign_review_disposition(
+        newer, access=access, expected_review_id=replacement.event.event_id,
+        disposition="selected_for_manual_review", decided_at=decision_at,
+        repository=JsonlEventRepository(path),
+    )
+    assert retry.receipt.idempotent
+
+
+def test_observed_budget_supersedes_selection_but_exact_historical_retry_is_idempotent(request, tmp_path):
+    from backend.events.repository import JsonlEventRepository
+
+    campaign, access = _manual_campaign(request)
+    path = tmp_path / "observed-supersedes.jsonl"
+    repo = JsonlEventRepository(path)
+    original = intake.prepare_campaign_budget_review(campaign, access=access, repository=repo)
+    kwargs = dict(access=access, expected_review_id=original.event.event_id,
+                  disposition="selected_for_manual_review", decided_at=campaign.as_of + timedelta(minutes=1))
+    selected = intake.record_campaign_review_disposition(campaign, **kwargs, repository=repo)
+    observed_at = campaign.as_of + timedelta(minutes=3)
+    observed = _post_budget(campaign, campaign.as_of + timedelta(minutes=2), amount=105)
+    intake.record_campaign_budget_observation(
+        campaign, access=access, expected_review_id=original.event.event_id,
+        expected_disposition_id=selected.event.event_id, observed_budget=observed,
+        observed_at=observed_at, repository=repo,
+    )
+    before = path.read_bytes()
+    cold = JsonlEventRepository(path)
+    with pytest.raises(intake.ReviewUnavailable, match="review_disposition_superseded"):
+        intake.record_campaign_review_disposition(
+            campaign, **{**kwargs, "decided_at": observed_at + timedelta(minutes=1)}, repository=cold,
+        )
+    assert intake.record_campaign_review_disposition(campaign, **kwargs, repository=cold).receipt.idempotent
+    assert path.read_bytes() == before
+
+
+def test_same_snapshot_different_policy_cannot_open_another_disposition_slot(request):
+    from backend.economics.kernel import Money
+
+    campaign, access = _manual_campaign(request)
+    repo = InMemoryEventRepository()
+    first = intake.prepare_campaign_budget_review(campaign, access=access, repository=repo)
+    changed = replace(campaign, policy=replace(campaign.policy, daily_budget_cap=Money(105, campaign.scope.currency)))
+    second = intake.prepare_campaign_budget_review(changed, access=access, repository=repo)
+    assert first.event.payload["details"]["proposed"] != second.event.payload["details"]["proposed"]
+    kwargs = dict(access=access, disposition="selected_for_manual_review",
+                  decided_at=campaign.as_of + timedelta(minutes=1), repository=repo)
+    intake.record_campaign_review_disposition(campaign, expected_review_id=first.event.event_id, **kwargs)
+    with pytest.raises(intake.ReviewUnavailable, match="review_receipt_conflict"):
+        intake.record_campaign_review_disposition(changed, expected_review_id=second.event.event_id, **kwargs)
+
+
+def test_conflicting_budget_commitments_at_same_capture_time_fail_closed(request):
+    campaign, access = _manual_campaign(request)
+    repo = InMemoryEventRepository()
+    original = intake.prepare_campaign_budget_review(campaign, access=access, repository=repo)
+    captured = datetime.fromisoformat(campaign.budget.reference.captured_at.replace("Z", "+00:00"))
+    conflicting = replace(campaign, budget=_post_budget(campaign, captured, amount=105))
+    other = intake.prepare_campaign_budget_review(conflicting, access=access, repository=repo)
+    for source, review in ((campaign, original), (conflicting, other)):
+        with pytest.raises(intake.ReviewUnavailable, match="review_disposition_superseded"):
+            intake.record_campaign_review_disposition(
+                source, access=access, expected_review_id=review.event.event_id,
+                disposition="selected_for_manual_review", decided_at=campaign.as_of + timedelta(minutes=1),
+                repository=repo,
+            )
+    assert not repo.replay(event_type="operator.review_disposition_recorded")
+
+
 @pytest.mark.parametrize("amount,classification", [(110, "matching_proposal"), (105, "different_observed_budget")])
 def test_campaign_budget_observation_requires_independent_evidence_and_cold_replay(request, tmp_path, amount, classification):
     from backend.events.repository import JsonlEventRepository

@@ -216,6 +216,8 @@ def prepare_campaign_budget_review(
         "campaign_id": request.scope.campaign_id,
         "currency": currency, "current": str(current),
         "proposed": str(proposed),
+        "budget_snapshot_hash": request.budget.reference.snapshot_hash,
+        "budget_captured_at": budget_captured_at.isoformat(),
         "daily_cap": str(request.policy.daily_budget_cap.amount),
         "max_change_fraction": str(request.policy.max_change_fraction),
         "minimum_spend": str(request.policy.minimum_observed_spend.amount),
@@ -319,6 +321,59 @@ def _receipt_time(value: str) -> datetime:
         raise ReviewUnavailable("review_time_invalid") from None
 
 
+def _require_latest_campaign_budget(original: Event, disposition: Event,
+                                    repository: EventRepository) -> None:
+    """Check the local append history, not the proposal-specific receipt slot.
+
+    Capture time, not review creation time, orders evidence. A later review
+    of an old snapshot cannot revive it. Equal-time distinct commitments are
+    ambiguous and fail closed. Exact historical retries use the prefix before
+    the existing disposition, so replay never creates a new selection.
+    """
+    details = original.payload["details"]
+    keys = ("platform", "ad_account_ref", "campaign_id")
+    campaign_key = tuple(details[key] for key in keys)
+    captured = _receipt_time(details["budget_captured_at"])
+    snapshot_hash = details["budget_snapshot_hash"]
+    existing = repository.get(disposition.event_id)
+    retry = existing is not None and existing.replay_hash() == disposition.replay_hash()
+
+    for event in repository.replay():
+        if retry and event.event_id == disposition.event_id:
+            return
+        if event.workspace_id != original.workspace_id or event.source != _VERSION:
+            continue
+        if event.event_type == "operator.review_requested":
+            if event.payload.get("request_type") != "ad_budget_change":
+                continue
+            evidence = event.payload.get("details")
+        elif event.event_type == "operator.review_outcome_observed":
+            parent = repository.get(event.payload.get("review_id"))
+            if (parent is None or parent.workspace_id != original.workspace_id
+                    or parent.event_type != "operator.review_requested"
+                    or parent.payload.get("request_type") != "ad_budget_change"):
+                raise ReviewUnavailable("review_disposition_evidence_unverifiable")
+            evidence = parent.payload.get("details")
+        else:
+            continue
+        if not isinstance(evidence, dict) or any(not evidence.get(key) for key in keys):
+            raise ReviewUnavailable("review_disposition_evidence_unverifiable")
+        if tuple(evidence[key] for key in keys) != campaign_key:
+            continue
+        if event.event_type == "operator.review_requested":
+            at, commitment = evidence.get("budget_captured_at"), evidence.get("budget_snapshot_hash")
+        else:
+            at, commitment = event.payload.get("budget_captured_at"), event.payload.get("budget_snapshot_hash")
+        if not isinstance(at, str) or not isinstance(commitment, str) or len(commitment) != 64:
+            raise ReviewUnavailable("review_disposition_evidence_unverifiable")
+        observed = _receipt_time(at)
+        if observed > captured or (observed == captured and commitment != snapshot_hash):
+            raise ReviewUnavailable("review_disposition_superseded")
+    if retry:
+        # A get() without a matching replay entry cannot establish history.
+        raise ReviewUnavailable("review_disposition_evidence_unverifiable")
+
+
 def _campaign_disposition_event(
     request: CampaignBudgetReviewRequest, *, access: WorkspaceAccess,
     expected_review_id: str, disposition: str, decided_at: datetime,
@@ -345,18 +400,16 @@ def _campaign_disposition_event(
             raise ReviewUnavailable("review_disposition_superseded")
     details = original_payload["details"]
     # Do not use the review ID alone: it changes with as_of and actor. The
-    # same budget observation and exact proposal have one disposition slot.
-    # A new observation needs new reviewed evidence; this is not a global lock
-    # or authority over a provider account.
+    # same budget observation has one disposition slot even if policy changes
+    # the proposal. Freshness across observations is checked separately below;
+    # this is not a provider lock or execution authority.
     intent = _digest({
         "workspace_id": access.workspace_id,
         "platform": details["platform"], "ad_account_ref": details["ad_account_ref"],
-        "campaign_id": details["campaign_id"], "currency": details["currency"],
-        "current": details["current"], "proposed": details["proposed"],
-        "action": original_payload["action"],
+        "campaign_id": details["campaign_id"],
         "budget_observation_hash": request.budget.reference.snapshot_hash,
     })
-    return Event(
+    event = Event(
         event_id="managed-disposition:" + intent, workspace_id=access.workspace_id,
         aggregate_type="operator_review", aggregate_id=expected_review_id,
         event_type="operator.review_disposition_recorded", schema_version=1,
@@ -372,6 +425,8 @@ def _campaign_disposition_event(
             "review_only": True, "provider_mutations": False,
         },
     )
+    _require_latest_campaign_budget(original.event, event, repository)
+    return event
 
 
 def record_campaign_review_disposition(
@@ -484,6 +539,7 @@ def record_campaign_budget_observation(
             "budget_evidence_hash": _digest(budget_ref.to_dict()),
             "coverage_evidence_hash": _digest(coverage_ref.to_dict()),
             "budget_captured_at": _receipt_time(budget_ref.captured_at).isoformat(),
+            "budget_snapshot_hash": budget_ref.snapshot_hash,
             "observed_at": observed_at.isoformat(), "operator_action_verified": False,
             "incremental_lift": None, "approval_status": "blocked_by_policy",
             "execution_authorized": False, "review_only": True, "provider_mutations": False,

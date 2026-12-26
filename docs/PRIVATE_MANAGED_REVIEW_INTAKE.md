@@ -44,12 +44,18 @@ reviewed post-disposition state observation (`record_campaign_budget_observation
 They require the exact persisted original review, same verified internal actor,
 current typed source recomputation and unexpired review. The disposition is
 only `selected_for_manual_review` or `declined`, never an approval. The canonical
-receipt slot is keyed by workspace, campaign aliases, currency, original
-budget snapshot commitment and exact current/proposed amounts, rather than
-the time-specific review ID. A later review of the same observation/proposal
-cannot create a second disposition. Exact retries are idempotent; competing
+receipt slot is keyed by workspace, campaign aliases and original budget
+snapshot commitment, rather than the time-specific review ID or proposal.
+A later review of the same observation cannot create a second disposition
+by changing policy or proposed amount. Selection also checks the local replay
+for newer reviewed budget snapshots or observed-state receipts for the same
+campaign. Capture time, not review time, determines freshness; conflicting
+equal-time commitments fail closed. A later review of old evidence cannot
+revive it. Exact historical retries use the prefix before the existing
+disposition and are idempotent; competing
 choices, actor, review or other content are conflicts. This is a local single
 writer, not a provider lock, multi-writer CAS, or an external execution queue.
+Unrecorded external evidence is not visible to this local check.
 
 A separately authorized human may perform work in their provider console
 outside this system. No MarketOS receipt grants that authority. To record
