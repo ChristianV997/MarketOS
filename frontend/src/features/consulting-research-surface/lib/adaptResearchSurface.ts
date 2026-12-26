@@ -20,7 +20,7 @@ export interface AdaptResult {
   model: ResearchSurfaceModel;
 }
 
-function record(value: unknown): Record<string, unknown> | null {
+export function record(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   return value as Record<string, unknown>;
 }
@@ -42,7 +42,7 @@ export function normalizeClass(value: unknown): EvidenceClass {
   return "unavailable";
 }
 
-function strings(value: unknown): string[] {
+export function strings(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   return value.map((item) => String(item)).filter(Boolean);
 }

@@ -1,24 +1,15 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 
-import { joinApiPath, resolveApiBaseUrl } from "./apiBase";
+import { apiJson } from "./apiRequest.ts";
 
-const BASE = resolveApiBaseUrl();
+const get = <T>(path: string) => apiJson<T>(path);
 
-async function get<T>(path: string): Promise<T> {
-  const r = await fetch(joinApiPath(BASE, path));
-  if (!r.ok) throw new Error(`${r.status} ${path}`);
-  return r.json() as T;
-}
-
-async function post<T>(path: string, body?: unknown): Promise<T> {
-  const r = await fetch(joinApiPath(BASE, path), {
+const post = <T>(path: string, body?: unknown) =>
+  apiJson<T>(path, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: body != null ? JSON.stringify(body) : undefined,
   });
-  if (!r.ok) throw new Error(`${r.status} ${path}`);
-  return r.json() as T;
-}
 
 // api/routes/services.py's scalar params (product, category, price, ...)
 // are plain FastAPI function args, which bind from the query string, not a
@@ -34,14 +25,7 @@ async function postServiceCall<T>(
   Object.entries(query).forEach(([k, v]) => {
     if (v !== undefined) qs.set(k, String(v));
   });
-  const url = joinApiPath(BASE, `${path}${qs.toString() ? `?${qs}` : ""}`);
-  const r = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: body != null ? JSON.stringify(body) : undefined,
-  });
-  if (!r.ok) throw new Error(`${r.status} ${path}`);
-  return r.json() as T;
+  return post<T>(`${path}${qs.toString() ? `?${qs}` : ""}`, body);
 }
 
 const FAST = 5_000;
@@ -120,7 +104,7 @@ export function useUnitEconomics() {
 }
 
 export interface EcommerceOperatorInput {
-  product: string; roas: number; category?: string; budget_ceiling?: number;
+  product: string; category?: string; budget_ceiling?: number;
   attribution_method?: string; proposed_scale_amount?: number;
   live_action?: boolean; workspace?: string;
   validation?: Record<string, unknown>; unit_economics?: Record<string, unknown>;
