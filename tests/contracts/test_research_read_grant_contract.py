@@ -63,7 +63,7 @@ class FakeAuthority:
     def usage(self, grant: ReadGrant, *, now: datetime) -> rrg.GrantUsage:
         if self.fail:
             raise RuntimeError("fixture authority failure")
-        return rrg.GrantUsage(self.spent_this_month, self.calls_in_window)
+        return rrg.GrantUsage(self.spent_this_month, self.calls_in_window, self.calls_in_window, self.calls_in_window)
 
 
 @pytest.fixture(scope="module")
@@ -97,7 +97,7 @@ def _request(**overrides: Any) -> ReadRequest:
 
 def _credential_for(registry, *, active: bool = True):
     base = next(item for item in registry.credentials if item.credential_id == CREDENTIAL)
-    return replace(base, status="active_reference_only") if active else base
+    return replace(base, status="active_reference_only", linked_approval_policy=POLICY) if active else base
 
 
 def _capability_for(registry):
@@ -208,6 +208,100 @@ def test_authority_failure_is_fail_closed(registry):
 
     assert decision.status == "blocked"
     assert "grant_authority_unavailable" in decision.reasons
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf"), -1, True, "0"])
+@pytest.mark.parametrize("field", ["max_cost_per_run", "max_monthly_cost"])
+def test_grant_rejects_invalid_cost_caps(field, value):
+    with pytest.raises(ValueError):
+        _grant(**{field: value})
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), -1, True, "0"])
+def test_request_and_usage_reject_invalid_costs(value):
+    with pytest.raises(ValueError):
+        _request(estimated_cost=value)
+    with pytest.raises(ValueError):
+        rrg.GrantUsage(value, 0)
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), -1, True, "1", 1.5])
+def test_counts_must_be_nonnegative_integers(value):
+    with pytest.raises(ValueError):
+        _request(requested_calls=value)
+    with pytest.raises(ValueError):
+        _grant(max_requests_per_window=value)
+    with pytest.raises(ValueError):
+        rrg.GrantUsage(0, value)
+
+
+@pytest.mark.parametrize("claim", [1, "true", "approved", object()])
+def test_truthy_verifier_result_is_not_a_boolean_approval(registry, claim):
+    decision = _decide(registry, authority=FakeAuthority(verified=claim))
+    assert decision.status == "blocked"
+    assert "grant_not_server_verified" in decision.reasons
+
+
+def test_credential_policy_and_rate_limits_are_reconciled(registry):
+    credential = _credential_for(registry)
+    decision = evaluate_read_grant(
+        _request(), _grant(), verified_workspace_id=WORKSPACE,
+        credential=replace(credential, linked_approval_policy="other-policy"),
+        capability=_capability_for(registry), now=NOW, authority=FakeAuthority(),
+    )
+    assert "credential_policy_mismatch" in decision.reasons
+    for limit in (replace(credential.rate_limit, provider_id="other"),
+                  replace(credential.rate_limit, requests_per_minute=-1)):
+        decision = evaluate_read_grant(
+            _request(), _grant(), verified_workspace_id=WORKSPACE,
+            credential=replace(credential, rate_limit=limit), capability=_capability_for(registry),
+            now=NOW, authority=FakeAuthority(),
+        )
+        assert "credential_limits_invalid" in decision.reasons
+    decision = evaluate_read_grant(
+        _request(), _grant(), verified_workspace_id=WORKSPACE,
+        credential=replace(credential, rate_limit=replace(credential.rate_limit, requests_per_minute=2)),
+        capability=_capability_for(registry), now=NOW, authority=FakeAuthority(calls_in_window=2),
+    )
+    assert "credential_rate_exceeded" in decision.reasons
+
+
+def test_invalid_authority_usage_is_blocked(registry):
+    class InvalidUsage(FakeAuthority):
+        def usage(self, grant, *, now):
+            return {"spent_this_month": 0, "calls_in_window": 0}
+
+    decision = _decide(registry, authority=InvalidUsage())
+    assert decision.status == "blocked"
+    assert "grant_usage_invalid" in decision.reasons
+
+
+def test_missing_credential_rate_counters_block(registry):
+    class MissingCounters(FakeAuthority):
+        def usage(self, grant, *, now):
+            return rrg.GrantUsage(0, 0)
+
+    decision = _decide(registry, authority=MissingCounters())
+    assert decision.status == "blocked"
+    assert "grant_usage_invalid" in decision.reasons
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), True])
+def test_invalid_credential_budget_metadata_blocks(registry, value):
+    credential = _credential_for(registry)
+    decision = evaluate_read_grant(
+        _request(), _grant(), verified_workspace_id=WORKSPACE,
+        credential=replace(credential, per_run_budget_cap=value), capability=_capability_for(registry),
+        now=NOW, authority=FakeAuthority(),
+    )
+    assert decision.status == "blocked"
+    assert "credential_limits_invalid" in decision.reasons
+
+
+def test_grant_cannot_expand_credential_budget_caps(registry):
+    decision = _decide(registry, grant={"max_cost_per_run": 1, "max_monthly_cost": 1})
+    assert decision.status == "blocked"
+    assert "credential_limits_exceeded" in decision.reasons
 
 
 def test_canonical_gate_still_refuses_approved_transition():

@@ -15,6 +15,7 @@ one, every decision is ``not_wired`` or ``blocked``; nothing here can reach
 from __future__ import annotations
 
 import dataclasses
+import math
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -47,12 +48,25 @@ DECISION_REASONS = frozenset({
     "budget_per_run_exceeded", "rate_per_request_exceeded", "grant_authority_not_wired",
     "grant_authority_unavailable", "grant_not_server_verified", "budget_monthly_exceeded",
     "rate_window_exceeded",
+    "credential_policy_mismatch", "credential_limits_invalid", "credential_limits_exceeded", "credential_rate_exceeded",
+    "grant_usage_invalid",
 })
 _TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}")
 
 
 def _token_ok(value: Any) -> bool:
     return isinstance(value, str) and _TOKEN.fullmatch(value) is not None
+
+
+def _amount_ok(value: Any) -> bool:
+    try:
+        return type(value) in (int, float) and math.isfinite(value) and value >= 0
+    except OverflowError:
+        return False
+
+
+def _count_ok(value: Any) -> bool:
+    return type(value) is int and value >= 0
 
 
 def _check_inputs(values: Mapping[str, Any]) -> None:
@@ -133,7 +147,9 @@ class ReadGrant:
             _aware(self.revoked_at)
         if self.expires_at <= self.issued_at:
             raise ValueError("grant expiry must follow issue time")
-        if min(self.max_cost_per_run, self.max_monthly_cost) < 0 or self.max_requests_per_window < 0 or self.window_seconds <= 0:
+        if (not all(_amount_ok(v) for v in (self.max_cost_per_run, self.max_monthly_cost))
+                or not _count_ok(self.max_requests_per_window) or not _count_ok(self.window_seconds)
+                or self.window_seconds == 0 or not _count_ok(self.retention_days)):
             raise ValueError("grant budget and rate bounds must be non-negative")
 
 
@@ -163,7 +179,7 @@ class ReadRequest:
         })
         if not isinstance(self.fields, tuple):
             raise ValueError("request fields must be a tuple")
-        if self.estimated_cost < 0 or self.requested_calls < 0:
+        if not _amount_ok(self.estimated_cost) or not _count_ok(self.requested_calls):
             raise ValueError("request cost and call counts must be non-negative")
 
 
@@ -173,6 +189,14 @@ class GrantUsage:
 
     spent_this_month: float
     calls_in_window: int
+    calls_in_last_minute: int | None = None
+    calls_in_last_day: int | None = None
+
+    def __post_init__(self) -> None:
+        if (not _amount_ok(self.spent_this_month) or not _count_ok(self.calls_in_window)
+                or any(v is not None and not _count_ok(v) for v in
+                       (self.calls_in_last_minute, self.calls_in_last_day))):
+            raise ValueError("usage must be finite and non-negative")
 
 
 class GrantAuthority(Protocol):
@@ -254,6 +278,16 @@ def evaluate_read_grant(request: ReadRequest, grant: ReadGrant, *, verified_work
             reasons.append("credential_mismatch")
         if credential.status != ACTIVE_CREDENTIAL_STATUS:
             reasons.append("credential_not_active")
+        if credential.linked_approval_policy != grant.policy_id:
+            reasons.append("credential_policy_mismatch")
+        limits = credential.rate_limit
+        if (not all(_amount_ok(v) for v in (credential.per_run_budget_cap, credential.monthly_budget_cap))
+                or limits.provider_id != credential.provider_id
+                or not _count_ok(limits.requests_per_minute) or not _count_ok(limits.requests_per_day)):
+            reasons.append("credential_limits_invalid")
+        elif (grant.max_cost_per_run > credential.per_run_budget_cap
+              or grant.max_monthly_cost > credential.monthly_budget_cap):
+            reasons.append("credential_limits_exceeded")
         scope = next((item for item in credential.permission_scopes if item.scope_id == request.scope_id), None)
         if scope is None:
             reasons.append("scope_not_in_credential")
@@ -290,6 +324,9 @@ def evaluate_read_grant(request: ReadRequest, grant: ReadGrant, *, verified_work
     # Canonical caps are ceilings. A zero policy cap means zero spend, regardless of the grant.
     per_run_cap = min(grant.max_cost_per_run, policy.budget_cap.per_run) if policy else 0.0
     monthly_cap = min(grant.max_monthly_cost, policy.budget_cap.monthly) if policy else 0.0
+    if credential is not None and "credential_limits_invalid" not in reasons:
+        per_run_cap = min(per_run_cap, credential.per_run_budget_cap)
+        monthly_cap = min(monthly_cap, credential.monthly_budget_cap)
     if request.estimated_cost > per_run_cap:
         reasons.append("budget_per_run_exceeded")
     if request.requested_calls > grant.max_requests_per_window:
@@ -304,12 +341,21 @@ def evaluate_read_grant(request: ReadRequest, grant: ReadGrant, *, verified_work
         except Exception:  # fail closed; the reason code is the only report
             reasons.append("grant_authority_unavailable")
         else:
-            if not verified_grant:
+            if verified_grant is not True:
                 reasons.append("grant_not_server_verified")
-            if usage.spent_this_month + request.estimated_cost > monthly_cap:
-                reasons.append("budget_monthly_exceeded")
-            if usage.calls_in_window + request.requested_calls > grant.max_requests_per_window:
-                reasons.append("rate_window_exceeded")
+            if (not isinstance(usage, GrantUsage) or not _amount_ok(usage.spent_this_month)
+                    or not _count_ok(usage.calls_in_window)
+                    or not _count_ok(usage.calls_in_last_minute) or not _count_ok(usage.calls_in_last_day)):
+                reasons.append("grant_usage_invalid")
+            else:
+                if usage.spent_this_month + request.estimated_cost > monthly_cap:
+                    reasons.append("budget_monthly_exceeded")
+                if usage.calls_in_window + request.requested_calls > grant.max_requests_per_window:
+                    reasons.append("rate_window_exceeded")
+                if credential is not None and "credential_limits_invalid" not in reasons:
+                    if (usage.calls_in_last_minute + request.requested_calls > credential.rate_limit.requests_per_minute
+                            or usage.calls_in_last_day + request.requested_calls > credential.rate_limit.requests_per_day):
+                        reasons.append("credential_rate_exceeded")
 
     unique = tuple(dict.fromkeys(reasons))
     if unique == ("grant_authority_not_wired",):

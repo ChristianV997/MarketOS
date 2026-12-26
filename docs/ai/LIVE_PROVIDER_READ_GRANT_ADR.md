@@ -34,6 +34,7 @@
 4. Authority is a caller-supplied `GrantAuthority` protocol with `verify` and `usage`. Without one, the status is `not_wired`. An authority that raises produces `blocked`. This repository has no production implementation.
 5. Serialized input is data. `read_grant_from_mapping` rejects unknown keys, so `status`, `approved`, `approval_status`, `authority`, and `server_verified` claims cannot enter. A payload cannot approve itself.
 6. Reporting is sanitized. Reasons come from a fixed vocabulary (`DECISION_REASONS`). Validation errors never echo input values, and secret-like values are rejected by the registry's own `_secret_like` check.
+7. Cost caps and estimates must be finite nonnegative numbers, and counts must be nonnegative integers. Verification must return the boolean `True`. The credential's linked policy must match the grant, and its budget and rate limits also apply. A trusted usage result must include the requested window and the preceding minute and day counts; missing counters block the decision.
 
 ## Status Vocabulary
 
