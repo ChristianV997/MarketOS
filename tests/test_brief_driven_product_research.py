@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -13,7 +14,9 @@ from evaluation.commerce.brief_driven_research import (
     FakeMarketplaceClient,
     FakeSupplierClient,
     ResearchBrief,
+    SourceCollectResult,
     StatusOnlyClient,
+    _call_with_timeout,
     choose_next_research_step,
     derive_queries,
     evaluate_authority_gates,
@@ -297,6 +300,55 @@ def test_timeout_handling():
     assert report.source_outcomes["marketplace"].status == "timed_out"
     assert report.source_outcomes["supplier"].status == "collected"
     assert report.source_outcomes["consumer_attention"].status == "collected"
+
+
+def test_arbitrary_injected_client_is_rejected_before_collect():
+    class ArbitraryClient:
+        def __init__(self):
+            self.called = False
+
+        def collect(self, query, *, brief, timeout_s):
+            self.called = True
+            raise AssertionError("untrusted client must not execute")
+
+    client = ArbitraryClient()
+    with pytest.raises(ValueError, match="untrusted_offline_source_client"):
+        run_brief_driven_research(
+            _brief(),
+            marketplace_client=client,
+            supplier_client=StatusOnlyClient("not_configured", "supplier"),
+            attention_client=StatusOnlyClient("not_configured", "attention"),
+        )
+    assert client.called is False
+
+
+def test_timeout_returns_without_waiting_for_trusted_worker(monkeypatch):
+    started = threading.Event()
+    release = threading.Event()
+    done = threading.Event()
+    result = []
+
+    def slow_collect(self, query, *, brief, timeout_s):
+        started.set()
+        release.wait(5)
+        return SourceCollectResult(status="collected")
+
+    monkeypatch.setattr(FakeMarketplaceClient, "collect", slow_collect)
+
+    def invoke():
+        result.append(_call_with_timeout(FakeMarketplaceClient(), "q", _brief(), 0.02))
+        done.set()
+
+    worker = threading.Thread(target=invoke)
+    worker.start()
+    try:
+        assert started.wait(1)
+        assert done.wait(0.5)
+        assert result[0].status == "timed_out"
+    finally:
+        release.set()
+        worker.join(2)
+    assert not worker.is_alive()
 
 
 def test_provenance_and_freshness_preserved():
