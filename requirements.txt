@@ -8,7 +8,8 @@ uvicorn[standard]
 requests
 httpx
 duckdb
-supabase
+# Stable synchronous SDK contract used by canonical and legacy Supabase adapters.
+supabase==2.34.3
 
 # ── ML / prediction ───────────────────────────────────────────────────────────
 mapie

@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from backend.ecommerce.shopify_readonly.events import shopify_batch_events
 from backend.ecommerce.shopify_readonly.importer import import_shopify_readonly
 from backend.events.adapters.supabase_staging import build_supabase_staging_repository, explain_supabase_staging_readiness
-from backend.events.repository import JsonlEventRepository
+from backend.events.repository import EventIdentityConflict, EventRepository, JsonlEventRepository
 from backend.events.supabase_event_validation import validate_events_for_supabase
 from backend.mvp_commerce.public_run import run_commerce_mvp_from_public_rss
 from backend.security.rate_limit import check_rate_limit, public_run_policy
@@ -70,6 +70,34 @@ def _server_jsonl_path() -> Path | None:
         return None
     path = Path(configured).resolve()
     return path if ARTIFACTS in path.parents else None
+
+
+def _stable_observation(event) -> dict:
+    """Return event content without the fields that legitimately vary between runs."""
+    data = event.to_dict()
+    data["payload"] = {key: value for key, value in data["payload"].items() if key not in {"rank", "score"}}
+    data["metadata"] = {key: value for key, value in data["metadata"].items() if key != "cache_status"}
+    return data
+
+
+def _append_public_run_events(repository: EventRepository, events: list, skipped: set[str], conflicts: set[str]) -> None:
+    """Attempt every event so one repeated or conflicting ID cannot drop the rest.
+
+    A stored public observation that differs only in rank, score or cache status
+    keeps its first version. Any other difference under the same ID is collected
+    for the caller; stored rows are never overwritten.
+    """
+    for event in events:
+        if event.event_type == "public_signal_observed":
+            stored = repository.get(event.event_id)
+            if stored is not None:
+                unchanged = _stable_observation(stored) == _stable_observation(event)
+                (skipped if unchanged else conflicts).add(event.event_id)
+                continue
+        try:
+            repository.append(event)
+        except EventIdentityConflict:
+            conflicts.add(event.event_id)
 
 
 @router.post("/public-run")
@@ -144,11 +172,15 @@ def public_run(request: PublicCommerceRunRequest, http_request: Request = None) 
     if batch is not None:
         events = shopify_batch_events(batch, context) + events
     written: list[str] = []
+    skipped: set[str] = set()
+    conflicts: set[str] = set()
     if jsonl_path is not None:
-        JsonlEventRepository(jsonl_path).append_many(events)
+        _append_public_run_events(JsonlEventRepository(jsonl_path), events, skipped, conflicts)
         written.append("jsonl")
     if target in {"supabase_staging", "both"}:
-        build_supabase_staging_repository().append_many(events)
+        repository = build_supabase_staging_repository()
+        validate_events_for_supabase(events)  # reject the whole batch before any write
+        _append_public_run_events(repository, events, skipped, conflicts)
         written.append("supabase_staging")
     report = result.to_dict()
     report.update({
@@ -167,6 +199,12 @@ def public_run(request: PublicCommerceRunRequest, http_request: Request = None) 
     })
     if target in {"supabase_staging", "both"}:
         report["supabase_validation"] = validate_events_for_supabase(events)
+    if skipped:
+        report["skipped_event_ids"] = sorted(skipped)
+    if conflicts:
+        report["status"] = "blocked"
+        report["blockers"] = [*report.get("blockers", []), "canonical_event_identity_conflict"]
+        report["conflicting_event_ids"] = sorted(conflicts)
     return report
 
 

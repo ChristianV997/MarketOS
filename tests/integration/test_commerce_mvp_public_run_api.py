@@ -1,6 +1,9 @@
 from types import SimpleNamespace
 
+import pytest
+
 from api.routes import commerce_mvp
+from backend.events.repository import InMemoryEventRepository, JsonlEventRepository
 
 
 def test_public_api_requires_server_network_gate(monkeypatch):
@@ -121,3 +124,132 @@ def test_competition_evidence_flag_propagates_when_server_gate_and_request_both_
     assert captured["attempt_competition_evidence"] is True
     assert captured["competitor_urls"] == ["https://example.com/product/x"]
     assert report["competition_evidence_attempted"] is True
+
+
+def _rss(*names):
+    items = "".join(
+        f"<item><title>{name} espresso maker</title><link>https://news.example/{name}</link>"
+        "<pubDate>Mon, 05 Jan 2026 10:00:00 GMT</pubDate></item>"
+        for name in names
+    )
+    return f"<rss><channel>{items}</channel></rss>"
+
+
+def _repeatable_public_run(monkeypatch, tmp_path):
+    """Drive the route twice against one local journal without any network."""
+    journal = tmp_path / "events.jsonl"
+    feed = {"xml": _rss("alpha", "beta")}
+    real_run = commerce_mvp.run_commerce_mvp_from_public_rss
+
+    def _fetch(_url, _timeout):
+        if feed["xml"] is None:
+            raise OSError("offline")
+        return feed["xml"]
+
+    monkeypatch.setenv("MARKETOS_PUBLIC_COMMERCE_RUNS", "1")
+    monkeypatch.setenv("MARKETOS_EVENT_WRITE_JSONL_PATH", str(journal))
+    monkeypatch.setenv("MARKETOS_PUBLIC_SIGNAL_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(commerce_mvp, "ARTIFACTS", tmp_path.resolve())
+    monkeypatch.setattr(commerce_mvp, "check_rate_limit", lambda *_args: SimpleNamespace(allowed=True))
+    monkeypatch.setattr(commerce_mvp, "run_commerce_mvp_from_public_rss", lambda **kwargs: real_run(fetcher=_fetch, **kwargs))
+
+    def _run(**overrides):
+        return commerce_mvp.public_run(commerce_mvp.PublicCommerceRunRequest(
+            query="portable espresso maker", allow_public_network=True, **{"event_target": "jsonl", **overrides}))
+
+    return feed, _run, lambda: {event.event_id: event for event in JsonlEventRepository(journal).stream()}
+
+
+def _public_ids(events):
+    return sorted(key for key, event in events.items() if event.event_type == "public_signal_observed")
+
+
+def test_repeat_run_after_feed_reorder_keeps_first_observation_and_writes_new_run(monkeypatch, tmp_path):
+    feed, run, stored = _repeatable_public_run(monkeypatch, tmp_path)
+    run()
+    first = stored()
+
+    feed["xml"] = _rss("beta", "alpha")
+    report = run()
+    second = stored()
+
+    assert report["status"] == "succeeded"
+    assert report["skipped_event_ids"] == _public_ids(first)
+    assert "conflicting_event_ids" not in report
+    assert all(second[key] == event for key, event in first.items())
+    assert len(second) - len(first) == report["event_count"] - len(report["skipped_event_ids"])
+
+
+def test_repeat_run_from_stale_cache_is_blocked_and_still_writes_the_other_events(monkeypatch, tmp_path):
+    feed, run, stored = _repeatable_public_run(monkeypatch, tmp_path)
+    run()
+    first = stored()
+
+    feed["xml"] = None
+    report = run(use_opportunity_ranking=True)
+    second = stored()
+
+    assert report["status"] == "blocked"
+    assert "canonical_event_identity_conflict" in report["blockers"]
+    assert report["write_targets"] == ["jsonl"]
+    assert report["skipped_event_ids"] == _public_ids(first)
+    completed = [key for key, event in first.items() if event.event_type == "commerce_mvp_run_completed"]
+    assert set(completed) <= set(report["conflicting_event_ids"])
+    assert all(second[key] == event for key, event in first.items())
+    # Ranking events follow the conflicting run_completed event in the batch.
+    new_types = {event.event_type for key, event in second.items() if key not in first}
+    assert {"opportunity_scoring_started", "opportunity_ranked", "opportunity_scoring_completed"} <= new_types
+
+
+def test_second_workspace_observation_is_reported_as_conflict_not_skipped(monkeypatch, tmp_path):
+    _feed, run, stored = _repeatable_public_run(monkeypatch, tmp_path)
+    run(workspace_id="workspace-a")
+    first = stored()
+
+    report = run(workspace_id="workspace-b")
+
+    assert report["status"] == "blocked"
+    assert report["conflicting_event_ids"] == _public_ids(first)
+    assert "skipped_event_ids" not in report
+    assert any(event.workspace_id == "workspace-b" for event in stored().values())
+
+
+def test_repeat_run_to_supabase_target_skips_stored_observations(monkeypatch, tmp_path):
+    feed, run, _stored = _repeatable_public_run(monkeypatch, tmp_path)
+    repository = InMemoryEventRepository()
+    monkeypatch.setattr(commerce_mvp, "explain_supabase_staging_readiness", lambda: {"configured": True})
+    monkeypatch.setattr(commerce_mvp, "build_supabase_staging_repository", lambda: repository)
+    run(event_target="supabase_staging")
+
+    feed["xml"] = _rss("beta", "alpha")
+    report = run(event_target="supabase_staging")
+
+    assert report["status"] == "succeeded"
+    assert report["write_targets"] == ["supabase_staging"]
+    assert len(report["skipped_event_ids"]) == 2
+
+
+@pytest.mark.parametrize("changed", [
+    "<description>Updated summary</description>",
+    "<pubDate>Tue, 06 Jan 2026 10:00:00 GMT</pubDate>",
+    "<source>Another Publisher</source>",
+])
+def test_repeat_run_with_changed_content_is_reported_not_skipped(monkeypatch, tmp_path, changed):
+    feed, run, stored = _repeatable_public_run(monkeypatch, tmp_path)
+    run()
+    first = stored()
+    changed_id = next(key for key, event in first.items()
+                      if event.event_type == "public_signal_observed" and event.payload["title"].startswith("alpha"))
+
+    # Same title and link, so the same event ID, but different observed content.
+    original = feed["xml"]
+    pub_date = "<pubDate>Mon, 05 Jan 2026 10:00:00 GMT</pubDate>"
+    feed["xml"] = original.replace(pub_date, changed if changed.startswith("<pubDate>") else pub_date + changed, 1)
+    assert feed["xml"] != original
+    report = run()
+
+    assert report["status"] == "blocked"
+    assert changed_id in report["conflicting_event_ids"]
+    assert changed_id not in report.get("skipped_event_ids", [])
+    assert report["skipped_event_ids"] == [key for key in _public_ids(first) if key != changed_id]
+    assert stored()[changed_id] == first[changed_id]
