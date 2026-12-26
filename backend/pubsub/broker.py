@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import queue
 import threading
 import time
 import uuid
@@ -11,6 +12,7 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from backend.identity.workspaces import WorkspaceAccess, server_workspace_id
 from backend.events.schemas import (
     LEGACY_SNAPSHOT,
     LEGACY_TICK,
@@ -42,6 +44,8 @@ class EventEnvelope:
     correlation_id: str | None = None
     sequence_id: int | None = None
     replay_hash: str | None = None
+    # Separate from the caller-controlled payload; set only by scoped publish.
+    workspace_id: str | None = None
 
     def payload_json(self) -> str:
         return json.dumps(self.payload, default=str)
@@ -75,6 +79,13 @@ class EventEnvelope:
 
 def _new_id() -> str:
     return uuid.uuid4().hex[:12]
+
+
+@dataclass
+class WorkspaceSubscription:
+    workspace_id: str
+    pending: queue.Queue[EventEnvelope]
+    overflow: threading.Event
 
 
 def deterministic_replay_hash(
@@ -128,9 +139,29 @@ class PubSubBroker:
     def __init__(self, replay_size: int = 200):
         self.replay = ReplayBuffer(max_size=replay_size)
         self._lock = threading.Lock()
-        self._live: deque[EventEnvelope] = deque()
+        # Legacy consume() remains available, but websocket subscriptions no
+        # longer drain it. Bound the idle compatibility buffer.
+        self._live: deque[EventEnvelope] = deque(maxlen=1000)
         self._sequence = 0
         self._subscribers: dict[str, Callable[[dict[str, Any]], None]] = {}
+        self._workspace_subscriptions: dict[str, WorkspaceSubscription] = {}
+
+    def subscribe_workspace(
+        self, access: WorkspaceAccess, *, capacity: int = 256
+    ) -> tuple[str, WorkspaceSubscription]:
+        """Create an independent live-only queue for server-resolved access."""
+        workspace_id = server_workspace_id(access)
+        if workspace_id is None or capacity < 1:
+            raise ValueError("valid workspace access and positive capacity required")
+        subscription = WorkspaceSubscription(workspace_id, queue.Queue(capacity), threading.Event())
+        subscription_id = _new_id()
+        with self._lock:
+            self._workspace_subscriptions[subscription_id] = subscription
+        return subscription_id, subscription
+
+    def unsubscribe_workspace(self, subscription_id: str) -> None:
+        with self._lock:
+            self._workspace_subscriptions.pop(subscription_id, None)
 
     def _next_sequence(self) -> int:
         with self._lock:
@@ -166,9 +197,17 @@ class PubSubBroker:
         payload: dict[str, Any],
         source: str = "system",
         correlation_id: str | None = None,
+        *,
+        workspace_access: WorkspaceAccess | None = None,
     ) -> str:
-
+        # Only trusted server code may pass a resolved access object. A workspace
+        # value in the payload is never an authorization source.
+        workspace_id = server_workspace_id(workspace_access)
+        if workspace_access is not None and workspace_id is None:
+            raise ValueError("invalid workspace access")
         payload_data = dict(payload)
+        if workspace_id is not None:
+            payload_data["workspace_id"] = workspace_id
         sequence_id = payload_data.get("sequence_id")
         if sequence_id is None:
             sequence_id = self._next_sequence()
@@ -198,6 +237,7 @@ class PubSubBroker:
             correlation_id=correlation_id or payload_data.get("correlation_id"),
             sequence_id=sequence_id,
             replay_hash=replay_hash,
+            workspace_id=workspace_id,
         )
 
         try:
@@ -213,6 +253,14 @@ class PubSubBroker:
         with self._lock:
             self._live.append(env)
             subscribers = list(self._subscribers.values())
+            for subscription in self._workspace_subscriptions.values():
+                if workspace_id is None or subscription.workspace_id != workspace_id:
+                    continue
+                try:
+                    subscription.pending.put_nowait(env)
+                except queue.Full:
+                    # The stream must disconnect rather than silently lose events.
+                    subscription.overflow.set()
 
         self.replay.record(env)
 

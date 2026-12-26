@@ -30,6 +30,14 @@ class WorkspaceAccess:
     role: str | None = None
 
 
+def server_workspace_id(access: object) -> str | None:
+    """Validate a server-resolved access object, never a payload or selector."""
+    if not isinstance(access, WorkspaceAccess):
+        return None
+    value = access.workspace_id
+    return value if isinstance(value, str) and WORKSPACE_ID_PATTERN.fullmatch(value) else None
+
+
 class WorkspaceRepository(Protocol):
     def memberships_for(self, principal: VerifiedPrincipal) -> Sequence[WorkspaceAccess]:
         """Return only the given principal's memberships."""

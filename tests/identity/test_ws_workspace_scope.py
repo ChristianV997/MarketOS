@@ -11,6 +11,8 @@ from __future__ import annotations
 import asyncio
 import importlib
 import json
+import queue
+import threading
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
@@ -94,6 +96,7 @@ class FakeRepository:
 @dataclass(frozen=True)
 class FakeEnvelope:
     payload: dict
+    workspace_id: str | None
 
     def envelope_json(self) -> str:
         return json.dumps(self.payload, sort_keys=True)
@@ -103,7 +106,7 @@ def _event(event_id: str, workspace_id: str | None = None) -> FakeEnvelope:
     payload: dict[str, Any] = {"event_id": event_id, "type": "runtime.snapshot"}
     if workspace_id is not None:
         payload["workspace_id"] = workspace_id
-    return FakeEnvelope(payload)
+    return FakeEnvelope(payload, workspace_id)
 
 
 class FakeReplay:
@@ -119,12 +122,18 @@ class FakeReplay:
 class FakeBroker:
     def __init__(self, batches: list[list[FakeEnvelope]]):
         self._batches = [list(batch) for batch in batches]
-        self.consume_calls = 0
+        self.subscribe_calls = 0
         self.replay = FakeReplay()
 
-    def consume(self, topic: str = "ws", consumer_name: str = "ws_consumer", limit: int = 1000) -> list[FakeEnvelope]:
-        self.consume_calls += 1
-        return self._batches.pop(0) if self._batches else []
+    def subscribe_workspace(self, access):
+        self.subscribe_calls += 1
+        pending = queue.Queue()
+        for env in self._batches.pop(0) if self._batches else []:
+            pending.put(env)
+        return "fixture", SimpleNamespace(pending=pending, overflow=threading.Event())
+
+    def unsubscribe_workspace(self, subscription_id):
+        pass
 
 
 class FakeWebSocket:
@@ -153,6 +162,9 @@ class FakeWebSocket:
 
     async def close(self, code: int = 1000) -> None:
         self.close_codes.append(code)
+
+    async def receive(self):
+        await asyncio.Future()
 
     async def send_text(self, text: str) -> None:
         self.sent.append(text)
@@ -203,7 +215,7 @@ def _assert_refused_before_accept(ws: FakeWebSocket, broker: FakeBroker, runtime
     assert ws.accept_calls == 0
     assert ws.close_codes == [POLICY_VIOLATION]
     assert ws.sent == []
-    assert broker.consume_calls == 0
+    assert broker.subscribe_calls == 0
     assert runtime_store.recent_calls == 0
     assert broker.replay.recent_calls == 0
 
@@ -309,7 +321,7 @@ def test_verified_operator_is_scoped_to_its_own_workspace(install, fast_stream):
     assert ws.accepted_subprotocol == EVENTS_PROTOCOL
     assert _event_ids(ws) == ["a1"]
     assert "b1" not in "".join(ws.sent)
-    assert broker.consume_calls >= 1
+    assert broker.subscribe_calls >= 1
     assert runtime_store.recent_calls == 0
     assert broker.replay.recent_calls == 0
 
