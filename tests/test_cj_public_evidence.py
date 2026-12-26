@@ -82,13 +82,17 @@ def _public_dns(*_args, **_kwargs):
 
 @pytest.fixture(autouse=True)
 def _block_live_sockets(monkeypatch):
+    attempts = []
     def _blocked(*_args, **_kwargs):
+        attempts.append(True)
         raise AssertionError("live sockets are disabled in CJ public-evidence tests")
 
     monkeypatch.setattr(socket, "getaddrinfo", _public_dns)
     monkeypatch.setattr(socket, "create_connection", _blocked)
     monkeypatch.setattr(socket.socket, "connect", _blocked)
     monkeypatch.setattr(socket.socket, "connect_ex", _blocked)
+    yield
+    assert attempts == []
 
 
 class TestRequestTargetIsExact:
@@ -168,11 +172,23 @@ class TestRequestTargetIsExact:
 
 
 class TestDryRunGate:
-    def test_dry_run_never_performs_network_io(self):
-        with patch.object(mod, "_bounded_get", side_effect=AssertionError("must not be called in dry-run")):
-            evidence = mod.fetch_product_evidence("https://www.cjdropshipping.com/product/x.html", context=SidecarContext(dry_run=True))
+    def test_dry_run_never_performs_network_io(self, monkeypatch):
+        monkeypatch.setenv("MARKETOS_PHASE1_JS_RENDER", "1")
+        monkeypatch.setenv("CRAWL4AI_ALLOWED_DOMAINS", "www.cjdropshipping.com")
+        with patch.object(mod.socket, "getaddrinfo", side_effect=AssertionError("DNS forbidden")) as dns:
+            with patch.object(mod, "_bounded_get", side_effect=AssertionError("HTTP forbidden")) as fetch:
+                with patch.object(mod, "_check_robots", side_effect=AssertionError("robots forbidden")) as robots:
+                    with patch.object(mod.Crawl4AIResearchAdapter, "discover_sync") as render:
+                        evidence = mod.fetch_product_evidence("https://www.cjdropshipping.com/product/x.html", context=SidecarContext(dry_run=True))
+        dns.assert_not_called()
+        fetch.assert_not_called()
+        robots.assert_not_called()
+        render.assert_not_called()
         assert evidence.warnings == ("dry_run_simulated",)
         assert evidence.extraction_method == "simulated"
+        assert evidence.confidence == 0.0
+        assert evidence.observed_at is None
+        assert all(status == "unavailable" for status in evidence.field_status.values())
 
 
 class TestJsonLdExtraction:
@@ -649,7 +665,15 @@ def test_supplier_public_evidence_events_have_no_external_authority():
 
 class TestDiscovery:
     def test_discovery_dry_run_returns_empty(self):
-        urls = mod.discover_candidate_urls("espresso maker", context=SidecarContext(dry_run=True))
+        with patch.object(mod.socket, "getaddrinfo", side_effect=AssertionError("DNS forbidden")) as dns:
+            with patch.object(mod, "_bounded_get") as fetch:
+                with patch.object(mod, "_check_robots") as robots:
+                    with patch.object(mod.Crawl4AIResearchAdapter, "discover_sync") as render:
+                        urls = mod.discover_candidate_urls("espresso maker", context=SidecarContext(dry_run=True))
+        dns.assert_not_called()
+        fetch.assert_not_called()
+        robots.assert_not_called()
+        render.assert_not_called()
         assert urls == []
 
     def test_discovery_disallowed_domain_query_still_bounded(self):
@@ -732,3 +756,46 @@ class TestRobotsEnforcement:
         monkeypatch.setattr(mod.robotparser, "RobotFileParser", _StubRobots)
         with pytest.raises(PermissionError):
             _real_check_robots("www.cjdropshipping.com", "https://www.cjdropshipping.com/product/x.html")
+
+
+@pytest.mark.parametrize("url", [
+    "http://www.cjdropshipping.com/product/x",
+    "https://user:pass@www.cjdropshipping.com/product/x",
+    "https://www.cjdropshipping.com:8443/product/x",
+    "https://evil.cjdropshipping.com/product/x",
+    "https://www.cjdropshipping.com//product/x",
+    "https://www.cjdropshipping.com/product/evil\\x",
+])
+def test_dry_run_preserves_exact_supplier_target_checks_without_dns(url):
+    with patch.object(mod.socket, "getaddrinfo", side_effect=AssertionError("DNS forbidden")) as dns:
+        with patch.object(mod, "_bounded_get") as fetch:
+            evidence = mod.fetch_product_evidence(url, context=SidecarContext(dry_run=True))
+    dns.assert_not_called()
+    fetch.assert_not_called()
+    assert evidence.warnings[0].startswith("rejected:")
+    assert evidence.confidence == 0.0
+
+
+@pytest.mark.parametrize("dns_response", [
+    [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("1.1.1.1", 443)),
+     (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))],
+    [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("1.1.1.1", 443)),
+     (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("fe80::1", 443, 0, 0))],
+    [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("100.64.0.1", 443))],
+    [],
+    socket.gaierror(socket.EAI_NONAME, "fixture lookup failure"),
+])
+def test_live_fetch_and_discovery_fail_closed_before_robots_or_http(dns_response):
+    options = {"side_effect": dns_response} if isinstance(dns_response, Exception) else {"return_value": dns_response}
+    with patch.object(mod.socket, "getaddrinfo", **options) as dns:
+        with patch.object(mod, "_bounded_get", return_value=NO_PRODUCT_HTML) as fetch:
+            with patch.object(mod, "_check_robots") as robots:
+                evidence = mod.fetch_product_evidence("https://cjdropshipping.com/product/x", context=SidecarContext(dry_run=False))
+                candidates = mod.discover_candidate_urls("synthetic fixture", context=SidecarContext(dry_run=False))
+    assert dns.call_count == 2
+    assert all(call.args == ("www.cjdropshipping.com", 443) for call in dns.call_args_list)
+    fetch.assert_not_called()
+    robots.assert_not_called()
+    assert evidence.warnings[0].startswith("rejected:")
+    assert evidence.confidence == 0.0
+    assert candidates == []

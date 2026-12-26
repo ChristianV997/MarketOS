@@ -91,7 +91,7 @@ def test_run_cycle_v3_creative_variants_generated():
     assert results[0]["creative_variants"] >= 0  # may be 0 if no registered winners yet
 
 
-def test_run_cycle_v3_no_signals_uses_mock():
-    # Should not raise even when no signals are passed (uses mock signal engine)
+def test_run_cycle_v3_no_signals_produces_no_opportunities():
+    # No configured signals means no automatic fixture-based pod creation.
     results = run_cycle_v3()
-    assert isinstance(results, list)
+    assert results == []

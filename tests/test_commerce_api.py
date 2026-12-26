@@ -6,36 +6,36 @@ from pathlib import Path
 import pytest
 
 
-def test_live_commerce_api_requires_explicit_confirmation():
+def test_live_commerce_cycle_is_refused_before_dispatch():
     from backend.api import commerce_cycle
 
     with patch("backend.commerce.run_commerce_cycle") as run:
         response = commerce_cycle({"dry_run": False})
 
-    assert response["launchable"] is False
-    assert "live_execution_requires_confirm_live" in response["reasons"]
+    assert response == {"launchable": False, "approval_state": "not_granted", "reasons": ["live_approval_unavailable"]}
     run.assert_not_called()
 
 
-def test_commerce_api_passes_confirmed_live_mode_to_loop():
+def test_confirm_live_flag_alone_never_reaches_the_loop():
     from backend.api import commerce_cycle
 
     report = MagicMock()
-    report.to_dict.return_value = {"cycle": "confirmed"}
+    report.to_dict.return_value = {"cycle": "must-not-run"}
     with patch("backend.commerce.run_commerce_cycle", return_value=report) as run:
-        response = commerce_cycle({"dry_run": False, "confirm_live": True})
+        response = commerce_cycle({"dry_run": False, "confirm_live": True, "approval_state": "approved"})
 
-    assert response == {"cycle": "confirmed"}
-    assert run.call_args.kwargs["dry_run"] is False
+    assert response["launchable"] is False
+    assert response["reasons"] == ["live_approval_unavailable"]
+    run.assert_not_called()
 
 
-def test_string_false_is_parsed_as_live_and_still_requires_confirmation():
+def test_string_false_is_malformed_and_never_dispatches():
     from backend.api import commerce_cycle
 
     with patch("backend.commerce.run_commerce_cycle") as run:
         response = commerce_cycle({"dry_run": "false"})
 
-    assert "live_execution_requires_confirm_live" in response["reasons"]
+    assert response == {"launchable": False, "reasons": ["invalid_dry_run_flag"]}
     run.assert_not_called()
 
 
@@ -146,34 +146,60 @@ def test_signal_metrics_endpoint_exposes_cache_telemetry():
     assert "source_failures" in result
 
 
-def test_provider_cycle_endpoint_requires_urls_and_live_confirmation():
+def test_provider_cycle_endpoint_requires_urls_and_refuses_live_before_dispatch():
     from backend.api import commerce_provider_cycle
     assert commerce_provider_cycle({})["reasons"] == ["provider_cycle_requires_1_to_20_urls"]
-    assert commerce_provider_cycle({"urls": ["https://example.com"], "dry_run": False})["reasons"] == ["live_execution_requires_confirm_live"]
+    assert commerce_provider_cycle({"urls": ["https://example.com"], "dry_run": False})["reasons"] == ["live_approval_unavailable"]
+
+
+def _signed_integration(secret: str, payload: dict) -> str:
+    import hashlib
+    import hmac
+    import json
+
+    body = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return "sha256=" + hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
 
 
 def test_integration_webhook_deduplicates_and_publishes_to_broker(monkeypatch):
     from backend.api import integration_webhook
     from backend.integrations.medusa import commerce_provider
+    monkeypatch.setenv("MEDUSA_WEBHOOK_SECRET", "synthetic-medusa-secret")
     commerce_provider.webhook_events.clear()
-    first = integration_webhook("medusa", {"id": "evt-api-1", "type": "order.created"})
-    second = integration_webhook("medusa", {"id": "evt-api-1", "type": "order.created"})
+    payload = {"id": "evt-api-1", "type": "order.created"}
+    signature = _signed_integration("synthetic-medusa-secret", payload)
+    first = integration_webhook("medusa", payload, x_webhook_signature=signature)
+    second = integration_webhook("medusa", payload, x_webhook_signature=signature)
     assert first["accepted"] is True
     assert first["broker_event_id"]
     assert second == {"accepted": False, "duplicate": True, "event_id": "evt-api-1"}
 
 
-def test_integration_webhook_rejects_unsupported_or_unidentified_events():
+def test_integration_webhook_rejects_unsupported_or_unidentified_events(monkeypatch):
     from backend.api import integration_webhook
+    monkeypatch.setenv("MEDUSA_WEBHOOK_SECRET", "synthetic-medusa-secret")
+    payload = {"type": "order.created"}
     assert integration_webhook("unknown", {"id": "evt"}).status_code == 404
-    assert integration_webhook("medusa", {"type": "order.created"}).status_code == 400
+    assert integration_webhook("medusa", payload, x_webhook_signature=_signed_integration("synthetic-medusa-secret", payload)).status_code == 400
 
 
-def test_commerce_publish_requires_explicit_live_confirmation():
+def test_integration_webhook_without_a_configured_secret_publishes_nothing(monkeypatch):
+    from backend.api import integration_webhook
+    from backend.integrations.medusa import commerce_provider
+    monkeypatch.delenv("MEDUSA_WEBHOOK_SECRET", raising=False)
+    commerce_provider.webhook_events.clear()
+    payload = {"id": "evt-api-unsigned", "type": "order.created"}
+    response = integration_webhook("medusa", payload)
+    assert response.status_code == 503
+    assert b"webhook_secret_unconfigured" in response.body
+    assert "evt-api-unsigned" not in str(commerce_provider.webhook_events)
+
+
+def test_commerce_publish_refuses_live_before_publishing():
     from backend.api import commerce_publish
     bundle = {"artifact_id": "bundle-api", "product_id": "p", "creative_id": "c", "primary_text": "Try it"}
     assert commerce_publish({"bundle": bundle, "dry_run": True})["published"] is True
-    assert commerce_publish({"bundle": bundle, "dry_run": False})["reasons"] == ["live_publishing_requires_confirm_live"]
+    assert commerce_publish({"bundle": bundle, "dry_run": False})["reasons"] == ["live_approval_unavailable"]
 
 
 def test_postiz_analytics_reconcile_translates_and_records_feedback(monkeypatch):
@@ -344,6 +370,13 @@ def test_api_deployment_smoke_runs_dry_commerce_cycle(monkeypatch):
     monkeypatch.setattr("backend.core.serializer.save", lambda *_args: None)
     monkeypatch.setattr(api, "_start_runtime_services", lambda: None)
     monkeypatch.setattr(api, "_stop_runtime_services", lambda: None)
+    # Commerce execution is operator-only. This test covers the dry-run contract for an authorized caller;
+    # refusal of anonymous and non-operator callers is covered in tests/identity/test_runtime_control_gates.py.
+    from backend.identity.operator_gates import commerce_execution_gate
+    from backend.identity.workspaces import WorkspaceAccess
+
+    operator = WorkspaceAccess("https://issuer.test", "synthetic-operator", "ws_synthetic", "internal", "synthetic", "internal_operator")
+    monkeypatch.setitem(api.app.dependency_overrides, commerce_execution_gate, lambda: operator)
 
     with TestClient(api.app) as client:
         health = client.get("/health")
