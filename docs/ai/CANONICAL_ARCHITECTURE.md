@@ -50,22 +50,20 @@ simulation and fail-closed approval policy for external mutations
 `/commerce/cycle`, `/commerce/provider-cycle` and `/commerce/publish`, and the
 TikTok routes refuse when `TIKTOK_DRY_RUN` is off.
 
-That check covers API routes only. The orchestrator worker launch paths
-(`orchestrator/main.py`: the playbook relaunch, and the commerce cycle) and
-`backend.launch.orchestrator` do not call the live-approval check. Live execution
-there depends on platform dry-run flags, credentials and, for the commerce cycle,
-`COMMERCE_LOOP_LIVE=true`. Leaving `COMMERCE_LOOP_LIVE` unset does not stop the
-playbook relaunch: with `TIKTOK_DRY_RUN=false` it can create a live campaign. The
-Adobe AJO calls (the worker's scale step and `POST /ajo/apply`) check no
-approval; scale-ups stop under the kill switch but are not counted against the
-daily cap.
+Below the routes, `backend.risk.gate.live_action_approved()` returns `False`
+because no approval step exists. The spend gate and the TikTok, Meta and Adobe
+clients therefore refuse to create ads or raise a budget on a live account,
+including from the orchestrator worker and `backend.launch.orchestrator`. Pausing
+and budget cuts stay open (`docs/LIVE_MODE_SAFETY.md`). Other live writes, such as
+publishing, are not covered by this check.
 
 Kill switch: `core/risk/global_risk_engine.py`. The operator-gated
 `/risk/killswitch/activate` and `/deactivate` routes set and clear a process-local
 flag. `MARKETOS_KILL_SWITCH`, or the file `state/KILL_SWITCH`
 (`MARKETOS_KILL_SWITCH_FILE` overrides the path), is a second, halt-only switch: it
 needs no API or identity provider, it can only stop spend, and no API call clears
-it. Both act only where a caller asks `backend.risk.gate.check_spend` (the launch
+it. Both act only where a caller asks `backend.risk.gate.check_spend` or
+`check_caps` (the launch
 paths, including the commerce cycle's launcher) or reads the switch (Adobe AJO
 scale-ups). Live TikTok launches are refused on every path until uploaded video
 ids can be supplied.
