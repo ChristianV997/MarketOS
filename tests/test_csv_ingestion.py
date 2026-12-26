@@ -1,3 +1,4 @@
+import math
 import csv
 from pathlib import Path
 
@@ -223,3 +224,48 @@ def test_generic_import_pipeline_preserves_value_and_manual_provenance(tmp_path,
     assert all(record.provenance["evidence_class"] == "manual" for record in records.values())
     assert result.import_job.status == "completed"
     assert result.import_job.records_imported == 3
+
+
+@pytest.mark.parametrize("raw_value", ["abc", "$12.50", "1,200"])
+def test_generic_import_rejects_non_numeric_values_for_numeric_signals(raw_value):
+    records = PARSERS["generic_market_csv"](
+        [{"entity_type": "category", "entity_name": "Synthetic", "signal_type": "price_signal", "value": raw_value}],
+        {"source_name": "synthetic_manual_import"},
+    )
+    assert records == []
+
+
+@pytest.mark.parametrize("raw_price", ["abc", "$12.50", "", "nan", "inf"])
+def test_marketplace_import_does_not_invent_price_evidence(raw_price):
+    records = PARSERS["mercadolibre_snapshot_csv"](
+        [{"category": "Synthetic", "price": raw_price}], {"source_name": "synthetic_manual_import"}
+    )
+    assert "price_signal" not in {record.signal_type for record in records}
+
+
+@pytest.mark.parametrize(
+    ("parser", "row"),
+    [
+        ("amazon_bestsellers_csv", {"category": "Synthetic", "price": "inf"}),
+        ("shopify_orders_csv", {"product": "Synthetic", "net_sales": "nan"}),
+        ("stripe_payments_csv", {"product": "Synthetic", "amount": "inf"}),
+    ],
+)
+def test_source_parsers_reject_non_finite_price_evidence(parser, row):
+    records = PARSERS[parser]([row], {"source_name": "synthetic_manual_import"})
+    assert "price_signal" not in {record.signal_type for record in records}
+    assert all(not isinstance(record.value, float) or math.isfinite(record.value) for record in records)
+
+
+def test_marketplace_import_keeps_an_explicit_zero_price():
+    records = PARSERS["mercadolibre_snapshot_csv"](
+        [{"category": "Synthetic", "price": "0"}], {"source_name": "synthetic_manual_import"}
+    )
+    assert [record.value for record in records if record.signal_type == "price_signal"] == [0.0]
+
+
+def test_non_finite_supplier_terms_still_raise_risk_flags():
+    records = PARSERS["supplier_catalog_csv"](
+        [{"category": "Synthetic", "moq": "inf", "lead_time_days": "inf"}], {"source_name": "synthetic_manual_import"}
+    )
+    assert {record.metadata["risk"] for record in records if record.signal_type == "risk_proxy"} == {"high_moq", "long_lead_time"}
