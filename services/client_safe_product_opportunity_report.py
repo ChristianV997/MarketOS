@@ -14,11 +14,14 @@ from dataclasses import dataclass
 from typing import Any, Mapping
 
 from backend.commerce.owner_opportunity_read_model import (
+    PILLAR_AREAS,
     OwnerOpportunityReadModelError,
     build_owner_opportunity_read_model,
+    reference_text,
 )
 from backend.workspaces.client_workspace import ClientWorkspace
 from backend.workspaces.registry import WorkspaceRegistry
+from evaluation.secret_markers import contains_secret_shaped
 from evaluation.trustos.client_workspace_isolation import (
     _FORBIDDEN_VALUE_MARKERS,
     ClientWorkspaceEvidenceExport,
@@ -31,11 +34,6 @@ REPORT_VERSION = "client-safe-product-opportunity-report-v1"
 REPORT_PROVENANCE = "derived://client-safe-product-opportunity"
 MAX_REPORT_BYTES = 64_000
 
-_PILLAR_AREAS = {
-    "marketplace": frozenset({"market", "marketplace", "demand"}),
-    "supplier": frozenset({"supplier", "supply"}),
-    "consumer_attention": frozenset({"consumer", "attention", "consumer_attention"}),
-}
 _SECRET_SHAPED_VALUE = re.compile(r"(?i)(?:sk[_-](?:live|test|proj)[_-][A-Za-z0-9_-]{4,})")
 # Secret-shaped or absolute-path text. Deliberately narrower than the TrustOS
 # free-text rules, whose generic words ("cookie", "token", "strategy", ...)
@@ -71,7 +69,6 @@ _COVERAGE_FIELDS = (
     "evidence_refs",
 )
 _MAX_COVERAGE_REFERENCES = 32
-_MAX_COVERAGE_REFERENCE_BYTES = 512
 
 
 class ClientSafeProductOpportunityReportError(ValueError):
@@ -99,7 +96,7 @@ def _reject_secret_shaped_values(value: Any) -> None:
     elif isinstance(value, (list, tuple)):
         for child in value:
             _reject_secret_shaped_values(child)
-    elif isinstance(value, str) and _SECRET_SHAPED_VALUE.search(value):
+    elif isinstance(value, str) and (_SECRET_SHAPED_VALUE.search(value) or contains_secret_shaped(value)):
         raise ClientSafeProductOpportunityReportError("sensitive_value_rejected")
 
 
@@ -133,21 +130,13 @@ def _evidence_view(item: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _bounded_coverage_text(value: Any) -> str | None:
-    if not isinstance(value, str) or not value.isprintable():
-        return None
-    if len(value.encode("utf-8")) > _MAX_COVERAGE_REFERENCE_BYTES:
-        return None
-    return value
-
-
 def _bounded_coverage_strings(value: Any) -> list[str]:
     if not isinstance(value, (list, tuple, set)):
         return []
     values = {
         text
         for item in value
-        if (text := _bounded_coverage_text(item)) is not None
+        if (text := reference_text(item)) is not None
     }
     return sorted(values)
 
@@ -158,11 +147,11 @@ def _coverage_reference_view(value: Any) -> dict[str, Any] | None:
         return None
     projected: dict[str, Any] = {}
     for field in ("evidence_id", "source_type", "source_ref", "status"):
-        text = _bounded_coverage_text(value.get(field))
+        text = reference_text(value.get(field))
         if text is not None:
             projected[field] = text
     for field in ("evidence_class", "freshness"):
-        text = _bounded_coverage_text(value.get(field))
+        text = reference_text(value.get(field))
         projected[field] = text if text is not None else "unknown"
     conflicting = value.get("conflicting")
     if isinstance(conflicting, bool):
@@ -177,7 +166,7 @@ def _evidence_coverage_view(value: Any) -> dict[str, dict[str, Any]]:
     if not isinstance(value, Mapping):
         return {}
     projected: dict[str, dict[str, Any]] = {}
-    for pillar in _PILLAR_AREAS:
+    for pillar in PILLAR_AREAS:
         raw = value.get(pillar)
         if not isinstance(raw, Mapping):
             continue
@@ -187,7 +176,7 @@ def _evidence_coverage_view(value: Any) -> dict[str, dict[str, Any]]:
                 continue
             raw_value = raw[field]
             if field in {"status", "evidence_mode"}:
-                item[field] = _bounded_coverage_text(raw_value) or "unknown"
+                item[field] = reference_text(raw_value) or "unknown"
             elif field in {"evidence_classes", "freshness_statuses"}:
                 item[field] = _bounded_coverage_strings(raw_value)
             elif field in {"missing", "incomplete", "stale", "conflicting", "fixture_only", "manual_imported"}:
@@ -230,7 +219,7 @@ def _candidate_view(candidate: Mapping[str, Any]) -> dict[str, Any]:
     evidence = [_evidence_view(item) for item in candidate.get("evidence", ()) if isinstance(item, Mapping)]
     by_pillar = {
         pillar: [item for item in evidence if item["area"] in areas]
-        for pillar, areas in _PILLAR_AREAS.items()
+        for pillar, areas in PILLAR_AREAS.items()
     }
     economics = candidate.get("economics", {})
     if not isinstance(economics, Mapping):
