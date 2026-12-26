@@ -70,8 +70,17 @@ def bounded_evidence_value(value: Any) -> tuple[bool, Any]:
             return [visit(child, depth + 1) for child in item]
         raise ValueError
 
+    def canonicalize(projected: Any) -> Any:
+        # Sort only the already-bounded projection, including typed Money
+        # and EvidenceRef dictionaries. Preserve sequence order.
+        if isinstance(projected, dict):
+            return {key: canonicalize(projected[key]) for key in sorted(projected)}
+        if isinstance(projected, list):
+            return [canonicalize(child) for child in projected]
+        return projected
+
     try:
-        return True, visit(value, 0)
+        return True, canonicalize(visit(value, 0))
     except (ValueError, DecimalException, OverflowError):
         return False, "invalid-evidence-value"
 

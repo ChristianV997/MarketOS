@@ -11,7 +11,7 @@ from services.market_research_evidence import (
     build_source_identity,
     compare_field_observations,
 )
-from services.market_research_evidence.schemas import EvidenceProvenance, FieldObservation
+from services.market_research_evidence.schemas import EvidenceProvenance, FieldObservation, json_evidence_value
 from services.market_research_evidence.conflict import comparison_has_issue
 
 
@@ -543,3 +543,24 @@ def test_unbounded_or_malformed_values_are_rejected_without_repr():
         assert result.status == "insufficient-evidence"
         assert result.delta is None
         assert result.observations[0]["value"] == "invalid-evidence-value"
+
+
+def test_projected_mapping_order_is_stable_in_ordinary_json():
+    value = {
+        "amount": "10", "currency": "USD", "evidence_state": "observed",
+        "unit": "shipment", "details": [{"z": 2, "a": 1}],
+    }
+    reversed_value = dict(reversed(list(value.items())))
+    reversed_value["details"] = [{"a": 1, "z": 2}]
+    first = _observation(value, "same")
+    second = _observation(reversed_value, "same")
+
+    assert json.dumps(_status(first, second).to_dict()) == json.dumps(_status(second, first).to_dict())
+
+
+def test_typed_money_projection_has_the_same_key_order_as_its_mapping():
+    money = Money("10", "USD", source="test", provenance="test", evidence_state="observed")
+    typed = json_evidence_value(money)
+    mapping = json_evidence_value(dict(reversed(list(money.to_dict().items()))))
+
+    assert json.dumps(typed) == json.dumps(mapping)
