@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Any, Mapping
 
@@ -495,6 +496,17 @@ def _contains_forbidden_value(value: str) -> bool:
 def _contains_filesystem_path(value: str) -> bool:
     """Detect the boundary's path forms in one pass, without backtracking regex."""
     boundary_punctuation = "=([{,:"
+    folded = (
+        unicodedata.normalize("NFKC", value)
+        .casefold()
+        .replace("\u0131", "i")
+        .replace("\u0307", "")
+    )
+    for index in range(max(0, len(folded) - 6)):
+        previous_is_boundary = index == 0 or folded[index - 1].isspace() or folded[index - 1] in boundary_punctuation
+        if previous_is_boundary and folded[index:index + 7] == "file://":
+            return True
+
     segment_start = 0
     last_boundary = -1
     previous_boundary = -1
@@ -503,8 +515,6 @@ def _contains_filesystem_path(value: str) -> bool:
     for index, char in enumerate(value):
         previous_is_boundary = index == 0 or value[index - 1].isspace() or value[index - 1] in boundary_punctuation
         if previous_is_boundary:
-            if value[index:index + 7].casefold() == "file://":
-                return True
             if (
                 index + 2 < len(value)
                 and char.isascii()
