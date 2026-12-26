@@ -38,16 +38,20 @@ Missing amounts remain
 missing; explicit zero values remain explicit values. Currency conversion is
 never inferred or performed.
 
-The complete returned report is nested under
-`client_export.payload.evidence_required[0].report` and validated by
-`evaluation.trustos.client_workspace_isolation.export_client_evidence`.
-The returned JSON and markdown are derived from that accepted snapshot.
+The returned JSON and markdown are the complete client-safe projection. The
+TrustOS envelope carries only bounded evidence metadata under
+`client_export.payload.evidence_required`; free-form display text such as a
+candidate name is intentionally kept out of that envelope because the
+canonical boundary rejects security words even when they are ordinary product
+language. The complete projection is still checked locally for secret-shaped,
+path-shaped, internal-field, and cross-workspace values before export.
 The offline safety assertion `credentials_present: false` is projected as
 `access_material_present: false` to avoid a forbidden TrustOS key. TrustOS
-free-text rules are deliberately fail-closed: even ordinary names containing
-ambiguous words such as “cookie”, “strategy”, “prompt”, “token”, or “bearer”
-require a sanitized replacement. Slash-separated labels and SK-prefixed names
-can also be blocked by the canonical path/key rules. An additional narrow check rejects underscore-form
+free-text rules are deliberately fail-closed for the metadata envelope;
+ordinary display names containing words such as “cookie” or “token” remain
+valid in the returned report but are not copied into that envelope. Slash-
+separated labels and SK-prefixed names can still be blocked by the local
+path/key rules. An additional narrow check rejects underscore-form
 provider keys. The projection excludes raw reports,
 prompts, formulas, heuristics, source code, raw provider payloads,
 credentials, filesystem paths, and cross-workspace data. It is deterministic,

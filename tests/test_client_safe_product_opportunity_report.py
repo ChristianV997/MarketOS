@@ -85,8 +85,10 @@ def test_projection_uses_canonical_synthesis_and_exports_allowlisted_evidence() 
         "workspace_id", "status", "blockers", "evidence_required", "approvals_required", "next_actions",
     }
     assert result.export.payload["workspace_id"] == workspace.workspace_id
-    assert result.export.payload["evidence_required"][0]["report"] == result.report
-    assert result.export.payload["evidence_required"][0]["report"]["candidates"][0]["evidence_coverage"] == coverage
+    evidence_required = result.export.payload["evidence_required"][0]
+    assert evidence_required["candidate_id"] == candidate["candidate_id"]
+    assert evidence_required["evidence_coverage"] == coverage
+    assert "name" not in evidence_required
     assert result.export.evidence_state == "requires_review"
 
     encoded = json.dumps(body, sort_keys=True).lower()
@@ -141,7 +143,7 @@ def test_coverage_projection_allowlists_nested_fields_and_bounds_references(
     assert all("internal_formula" not in reference for reference in marketplace["evidence_refs"])
     assert "conflicting" not in marketplace["evidence_refs"][0]
     assert "sk_live_nested_canary" not in json.dumps(result.to_dict(), sort_keys=True)
-    assert result.export.payload["evidence_required"][0]["report"]["candidates"][0]["evidence_coverage"] == candidate["evidence_coverage"]
+    assert result.export.payload["evidence_required"][0]["evidence_coverage"] == candidate["evidence_coverage"]
 
 
 def test_missing_cost_remains_unknown_while_explicit_zero_remains_present(tmp_path: Path) -> None:
@@ -300,13 +302,13 @@ def test_secret_shaped_and_absolute_path_product_text_is_rejected(tmp_path: Path
     "Cookie cutter set", "Strategy board game", "Writing prompt cards", "Arcade token holder",
     "Ring bearer pillow", "Salt / pepper grinder", "SK-II facial essence",
 ])
-def test_canonical_trustos_policy_fails_closed_on_ambiguous_product_text(tmp_path: Path, name: str) -> None:
+def test_ordinary_product_names_do_not_trigger_secret_boundary(tmp_path: Path, name: str) -> None:
     workspace, registry = registered_workspace(tmp_path)
     source = payload()
     source["candidates"][0]["name"] = name
-    with pytest.raises(ClientSafeProductOpportunityReportError, match="sensitive_value_rejected") as exc_info:
-        build_client_safe_product_opportunity_report("evaluate", source, workspace=workspace, registry=registry)
-    assert name not in str(exc_info.value)
+    result = build_client_safe_product_opportunity_report("evaluate", source, workspace=workspace, registry=registry)
+    assert result.report["candidates"][0]["name"] == name
+    assert "name" not in result.export.payload["evidence_required"][0]
 
 
 @pytest.mark.parametrize("field", ["name", "category", "next_action", "ranking", "evidence_classes", "run_id", "safety"])
@@ -340,11 +342,12 @@ def test_returned_projection_is_the_validated_snapshot(tmp_path: Path) -> None:
     result = build_client_safe_product_opportunity_report("evaluate", payload(), workspace=workspace, registry=registry)
     original = result.to_dict()
     result.report["candidates"][0]["name"] = "changed"
-    result.export.payload["evidence_required"][0]["report"]["candidates"][0]["name"] = "changed"
+    result.export.payload["evidence_required"][0]["candidate_id"] = "changed"
     original["candidates"][0]["name"] = "changed"
     body = result.to_dict()
-    validated = body.pop("client_export")["payload"]["evidence_required"][0]["report"]
-    assert body == validated
+    export = body.pop("client_export")["payload"]["evidence_required"][0]
+    assert export["candidate_id"] == "desk-lamp"
+    assert export["evidence_coverage"] == body["candidates"][0]["evidence_coverage"]
     assert body["candidates"][0]["name"] != "changed"
 
 

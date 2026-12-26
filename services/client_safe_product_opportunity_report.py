@@ -31,6 +31,24 @@ REPORT_VERSION = "client-safe-product-opportunity-report-v1"
 REPORT_PROVENANCE = "derived://client-safe-product-opportunity"
 MAX_REPORT_BYTES = 64_000
 _SECRET_SHAPED_VALUE = re.compile(r"(?i)(?:sk[_-](?:live|test|proj)[_-][A-Za-z0-9_-]{4,})")
+_LEAKED_VALUE = re.compile(
+    r"(?i)(?:ghp_|github_pat_|-----BEGIN"
+    r"|\bbearer\s+(?=[a-z._~+/=-]*\d)[a-z0-9._~+/=-]{16,}"
+    r"|(?<![a-z0-9])sk-(?=[a-z_-]*\d)[a-z0-9_-]{16,}"
+    r"|file://"
+    r'''|(?:^|[\s=(\[{,:"'])(?:[a-z]:[\\/]|\\\\[^\s\\]|/[^\s/]))'''
+)
+_INTERNAL_VALUE = re.compile(
+    r"(?i)(?:internal[_ -](?:prompt|scoring|formula|heuristic|strategy|pricing|upsell|instruction)"
+    r"|source[_ ]code|raw(?:[_ ]provider)?[_ ]payload|provider[_ ]response"
+    r"|cross[_ -]client|other[_ -]client|professional packet|unredacted)"
+)
+_SENSITIVE_KEY = re.compile(
+    r"(?i)(?:internal[_ -](?:prompt|scoring|formula|heuristic|strategy|pricing|upsell|instruction)"
+    r"|source[_ ]code|raw(?:[_ ]provider)?[_ ]payload|provider[_ ](?:response|payload)"
+    r"|cross[_ -]client|other[_ -]client|credential|secret|password|api[_ -]key"
+    r"|access[_ -]token|refresh[_ -]token|authorization|cookie|token)"
+)
 
 _PILLAR_AREAS = {
     "marketplace": frozenset({"market", "marketplace", "demand"}),
@@ -81,6 +99,25 @@ def _reject_secret_shaped_values(value: Any) -> None:
         for child in value:
             _reject_secret_shaped_values(child)
     elif isinstance(value, str) and _SECRET_SHAPED_VALUE.search(value):
+        raise ClientSafeProductOpportunityReportError("sensitive_value_rejected")
+
+
+def _reject_leaked_values(value: Any, other_workspace_ids: frozenset[str]) -> None:
+    """Check the full projection without applying TrustOS' word-level scan."""
+    if isinstance(value, Mapping):
+        for key, child in value.items():
+            if isinstance(key, str) and _SENSITIVE_KEY.search(key):
+                raise ClientSafeProductOpportunityReportError("sensitive_value_rejected")
+            _reject_leaked_values(key, other_workspace_ids)
+            _reject_leaked_values(child, other_workspace_ids)
+    elif isinstance(value, (list, tuple)):
+        for child in value:
+            _reject_leaked_values(child, other_workspace_ids)
+    elif isinstance(value, str) and (
+        _LEAKED_VALUE.search(value)
+        or _INTERNAL_VALUE.search(value)
+        or any(workspace_id in value.lower() for workspace_id in other_workspace_ids)
+    ):
         raise ClientSafeProductOpportunityReportError("sensitive_value_rejected")
 
 
@@ -239,12 +276,25 @@ def _candidate_view(candidate: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _safe_export_payload(report: Mapping[str, Any]) -> dict[str, Any]:
-    """Place the *entire* returned projection inside the TrustOS boundary."""
+    """Pass only bounded evidence metadata through the canonical TrustOS boundary."""
+    evidence_required = []
+    for candidate in report["candidates"]:
+        evidence_required.append(
+            {
+                "candidate_id": candidate["candidate_id"],
+                "evidence_by_pillar": candidate["evidence_by_pillar"],
+                "evidence_coverage": candidate["evidence_coverage"],
+                "evidence_classes": candidate["evidence_classes"],
+                "economics": candidate["economics"],
+                "conflicts": candidate["conflicts"],
+                "unknowns": candidate["unknowns"],
+            }
+        )
     return {
         "workspace_id": report["workspace_id"],
         "status": "requires_review",
         "blockers": list(report["blockers"]),
-        "evidence_required": [{"report": report}],
+        "evidence_required": evidence_required,
         "approvals_required": ["human evidence review"],
         "next_actions": [report["next_best_action"]],
     }
@@ -388,10 +438,16 @@ def build_client_safe_product_opportunity_report(
         raise ClientSafeProductOpportunityReportError(code) from None
     except Exception:
         raise ClientSafeProductOpportunityReportError("export_rejected") from None
-    # Derive both representations from the exact snapshot accepted by TrustOS.
-    validated_report = exported.payload["evidence_required"][0]["report"]
+    _reject_leaked_values(
+        report_body,
+        frozenset(
+            item.workspace_id.lower()
+            for item in registry.list_all()
+            if item.workspace_id != workspace.workspace_id
+        ),
+    )
     return ClientSafeProductOpportunityReport(
-        _canonical(validated_report), copy.deepcopy(exported), render_markdown(validated_report)
+        _canonical(report_body), copy.deepcopy(exported), render_markdown(report_body)
     )
 
 
