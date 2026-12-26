@@ -46,7 +46,6 @@ def _declared_requirements() -> list[dict[str, str]]:
         "requirements.txt",
         "requirements-oss-agents.txt",
         "requirements-security.txt",
-        "requirements-dashboard.txt",
     ):
         path = root / filename
         if not path.exists():

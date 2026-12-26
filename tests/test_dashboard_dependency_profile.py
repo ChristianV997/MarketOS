@@ -5,8 +5,7 @@ import yaml
 
 ROOT = Path(__file__).parents[1]
 CORE = ROOT / "requirements.txt"
-DASHBOARD = ROOT / "requirements-dashboard.txt"
-DOC = ROOT / "docs" / "ai" / "STREAMLIT_DASHBOARD_DEPENDENCY_PROFILE.md"
+DOC = ROOT / "docs" / "ai" / "OPERATOR_DASHBOARD.md"
 
 
 def _requirement_lines(path: Path) -> set[str]:
@@ -17,30 +16,27 @@ def _requirement_lines(path: Path) -> set[str]:
     }
 
 
-def test_dashboard_is_opt_in_and_core_profile_stays_free_of_streamlit():
+def test_dashboard_runtime_stays_out_of_python_dependency_profiles():
     core_lines = _requirement_lines(CORE)
-    dashboard_lines = _requirement_lines(DASHBOARD)
 
     assert not any(line.lower().startswith("streamlit") for line in core_lines)
-    assert "-r requirements.txt" in dashboard_lines
-    assert "streamlit==1.69.0" in dashboard_lines
+    assert not any(line.lower().startswith("streamlit") for line in _requirement_lines(ROOT / "requirements-dev.txt"))
 
 
-def test_dashboard_profile_is_explicitly_blocked_until_strict_audit_is_clean():
+def test_dashboard_documentation_states_loopback_and_read_only_boundaries():
     documentation = DOC.read_text(encoding="utf-8")
 
-    assert "blocked" in documentation.lower()
-    assert "pip-audit" in documentation
-    assert "13.1.0" in documentation
-    assert "not" in documentation.lower() and "available" in documentation.lower()
+    assert "127.0.0.1" in documentation
+    assert "read-only" in documentation.lower()
+    assert "session token" in documentation.lower()
 
 
-def test_dependency_audit_covers_dashboard_profile_without_waiver():
+def test_dependency_audit_covers_shipped_python_profiles_without_waiver():
     workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
     audit_job = workflow["jobs"]["dependency-audit"]
     run_text = "\n".join(step.get("run", "") for step in audit_job["steps"])
 
-    assert "requirements-dashboard.txt" in run_text
-    assert run_text.count("pip-audit --local --strict") == 3
+    assert "requirements-dashboard.txt" not in run_text
+    assert run_text.count("pip-audit --local --strict") == 2
     assert 'exit "$audit_status"' in run_text
     assert "continue-on-error" not in audit_job

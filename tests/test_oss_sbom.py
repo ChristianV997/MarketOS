@@ -15,7 +15,3 @@ def test_sbom_is_network_free_and_contains_reviewed_inventory():
     expected_name, expected_version = expected.split("==", maxsplit=1)
     declared = next(item for item in report["declared_requirements"] if item["name"] == expected_name)
     assert declared["specifier"] == f"=={expected_version}"
-    assert any(
-        item["source"] == "requirements-dashboard.txt" and item["name"] == "streamlit"
-        for item in report["declared_requirements"]
-    )

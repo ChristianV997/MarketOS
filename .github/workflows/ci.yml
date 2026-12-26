@@ -79,10 +79,7 @@ jobs:
           echo "Auditing optional agent profile"
           if ! python -m pip install -r requirements-oss-agents.txt; then audit_status=1; fi
           if ! pip-audit --local --strict; then audit_status=1; fi
-          echo "Auditing optional dashboard profile"
-          if ! python -m pip install -r requirements-dashboard.txt; then audit_status=1; fi
-          if ! pip-audit --local --strict; then audit_status=1; fi
-          # Every shipped profile is audited; any finding remains blocking.
+          # Every shipped Python profile is audited; any finding remains blocking.
           exit "$audit_status"
 
   test:

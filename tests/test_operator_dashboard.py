@@ -1,0 +1,56 @@
+from __future__ import annotations
+
+from pathlib import Path
+from threading import Thread
+from urllib.error import HTTPError
+from urllib.request import urlopen
+
+import pytest
+
+from backend.monitoring.operator_dashboard import create_server, render_dashboard, resolve_trusted_state_path
+
+
+def test_state_path_is_confined_to_trusted_repository_location(tmp_path: Path):
+    state = tmp_path / "state" / "state.db"
+    assert resolve_trusted_state_path("state/state.db", repo_root=tmp_path) == state.resolve()
+
+    with pytest.raises(ValueError):
+        resolve_trusted_state_path("../outside.db", repo_root=tmp_path)
+    with pytest.raises(ValueError):
+        resolve_trusted_state_path("state/other.db", repo_root=tmp_path)
+
+
+def test_rendered_dashboard_escapes_values_and_has_no_action_controls():
+    rendered = render_dashboard(
+        {
+            "available": True,
+            "rows": [{"id": "<script>", "roas": 1.2, "error": "</td><script>alert(1)</script>"}],
+            "meta": {"detected_regime": "<unsafe>"},
+            "edges": [],
+            "drift": {},
+        },
+        nonce="opaque-token",
+    )
+    assert "&lt;script&gt;" in rendered
+    assert "<script>alert(1)</script>" not in rendered
+    assert "Cycle" not in rendered and "Pause" not in rendered and "Resume" not in rendered
+    assert "opaque-token" in rendered
+
+
+def test_server_requires_session_token_and_returns_empty_state(tmp_path: Path):
+    server = create_server(repo_root=tmp_path, port=0, session_nonce="test-token")
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address
+    try:
+        with pytest.raises(HTTPError) as error:
+            urlopen(f"http://{host}:{port}/", timeout=2)
+        assert error.value.code == 403
+        with urlopen(f"http://{host}:{port}/?auth=test-token", timeout=2) as response:
+            body = response.read().decode("utf-8")
+        assert response.status == 200
+        assert "Live state is unavailable" in body
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
