@@ -242,7 +242,14 @@ def normalize_signed_chatwoot_inbound(
         raise ChatwootIngressError("channel_scope_mismatch")
     if "channel_type" in provider_inbox and provider_inbox["channel_type"] != channel:
         raise ChatwootIngressError("channel_scope_mismatch")
-    if sender.get("type") != "contact" or _provider_id(sender.get("id")) != _provider_id(contact_inbox.get("contact_id")):
+    # Contact#webhook_data in Chatwoot v4.18.0 has an account but no
+    # push-event type. Require that account evidence for the untyped form;
+    # explicit non-contact types and mismatched contact-inbox IDs still fail.
+    if (
+        ("type" in sender and sender["type"] != "contact")
+        or ("type" not in sender and "account" not in sender)
+        or _provider_id(sender.get("id")) != _provider_id(contact_inbox.get("contact_id"))
+    ):
         raise ChatwootIngressError("sender_scope_mismatch")
 
     contact_ref = binding.contact_alias(sender["id"], identity_material=identity_material)
