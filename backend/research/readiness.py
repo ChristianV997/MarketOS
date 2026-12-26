@@ -82,7 +82,7 @@ def source_readiness(
         status, reason = "unavailable", "no_approved_live_source"
     elif missing:
         status, reason = "missing_credentials", "required_credentials_missing"
-    elif credentials is not None and credentials.configured and not credentials.loaded:
+    elif spec.credential_env and credentials is not None and credentials.configured and not credentials.loaded:
         status, reason = "degraded", "credential_store_unavailable"
     item: dict[str, Any] = {
         "name": name,

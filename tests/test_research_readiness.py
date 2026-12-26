@@ -138,3 +138,14 @@ def test_historical_tiktok_runs_cannot_promote_unavailable_source():
         now=now,
     )
     assert result["reliable"] is False
+
+
+def test_unavailable_credential_store_does_not_degrade_public_sources(monkeypatch):
+    monkeypatch.setenv("MARKETOS_RESEARCH_SECRET_ID", "synthetic-secret-name")
+    monkeypatch.setenv("FF_PILLAR_A_INGESTION", "true")
+    monkeypatch.setenv("FF_RESEARCH_SOURCE_REDDIT", "true")
+
+    readiness = source_readiness("reddit", credentials=load_research_credentials(force=True))
+
+    assert readiness["status"] == "ready"
+    assert readiness["reason"] == "configured"
