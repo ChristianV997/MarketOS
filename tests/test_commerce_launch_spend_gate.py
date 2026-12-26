@@ -73,3 +73,41 @@ def test_default_backend_refuses_placeholder_creatives_when_live(monkeypatch, en
 
     assert posted == []
     assert engine.today_spend() == 0
+
+
+def _fails_first_ad_group(budgets: list) -> LaunchExecutor:
+    def ad_group(*, campaign_id, name, budget):
+        budgets.append(budget)
+        return {"adgroup_id": "" if len(budgets) == 1 else "g1"}
+
+    executor = _executor([])
+    executor.create_ad_group = ad_group
+    return executor
+
+
+def test_a_resumed_launch_keeps_the_capped_budget(engine):
+    budgets: list = []
+    executor = _fails_first_ad_group(budgets)
+    bundle = _bundle()
+
+    with pytest.raises(RuntimeError, match="ad group"):
+        executor.execute(bundle, budget=80.0, dry_run=False)
+    plan, _ = executor.execute(bundle, budget=80.0, dry_run=False)
+
+    assert budgets == [50.0, 50.0]
+    assert plan.budget == 50.0
+    assert engine.today_spend() == 50.0
+
+
+def test_kill_switch_stops_a_resume(monkeypatch, engine):
+    budgets: list = []
+    executor = _fails_first_ad_group(budgets)
+    bundle = _bundle()
+    with pytest.raises(RuntimeError, match="ad group"):
+        executor.execute(bundle, budget=20.0, dry_run=False)
+    monkeypatch.setenv("MARKETOS_KILL_SWITCH", "1")
+
+    with pytest.raises(RuntimeError, match="risk_gate_blocked"):
+        executor.execute(bundle, budget=20.0, dry_run=False)
+
+    assert budgets == [20.0]
