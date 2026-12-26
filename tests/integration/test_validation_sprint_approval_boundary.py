@@ -48,3 +48,31 @@ def test_api_cannot_supply_execution_authority(monkeypatch):
     })
     assert result["status"] == "blocked"
     assert result["execution_authorized"] is False
+
+
+def test_cockpit_does_not_report_a_blocked_sprint_as_completed(monkeypatch, tmp_path):
+    """An approved cockpit action cannot turn the blocked runner into a success."""
+    from backend.execution_cockpit import approval, executor
+    from backend.execution_cockpit.cockpit_models import CockpitAction
+    from backend.execution_cockpit.cockpit_registry import CockpitRegistry
+    from backend.operations import operations_runner
+
+    registry = CockpitRegistry(tmp_path / "cockpit.json")
+    monkeypatch.setattr(executor, "get_cockpit_registry", lambda: registry)
+    monkeypatch.setattr(approval, "get_cockpit_registry", lambda: registry)
+    task_updates = []
+    monkeypatch.setattr(operations_runner, "update_task_status", lambda *a, **k: task_updates.append(a))
+    action = CockpitAction(
+        "sprint-action", "workspace-test", "run_validation_sprint", "Sprint", "dry run",
+        source_task_id="task-test", safe_payload={"workspace_id": "workspace-test"},
+    )
+    registry.register_action(action)
+    pending = approval.create_pending_approval(action)
+    approval.decide_approval(pending.approval_id, "approved", "ok")
+
+    result = executor.execute_cockpit_action("sprint-action", pending.approval_id)
+
+    assert result["status"] == "blocked"
+    assert result["execution"]["blocked_reasons"] == ["execution_not_authorized"]
+    assert result["action"]["status"] == "blocked"
+    assert task_updates == []

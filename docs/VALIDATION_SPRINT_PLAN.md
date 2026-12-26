@@ -3,8 +3,22 @@
 `plan_validation_sprint` and `build_validation_sprint_plan` in
 `backend/discovery/validation_sprint_runner.py` produce a deterministic,
 explainable preflight for a dry-run validation sprint. They plan; they do not
-execute. Execution remains the separate `run_validation_sprint` entry point,
-which this work does not change.
+execute. Execution is the separate `run_validation_sprint` entry point, which
+is **turned off**: see the next section.
+
+## Execution is currently blocked
+
+`run_validation_sprint` returns `status: "blocked"` with
+`blocked_reasons: ["execution_not_authorized"]` for every caller, including the
+`/api/discovery/validation-sprints` routes, the `validation_sprint` workflow
+stage (the workflow ends `partial`), and the cockpit `run_validation_sprint`
+action. The legacy `authorized` keyword is ignored. It returns before reading or
+writing any execution registry. No setting turns it on. It stays off until a
+reviewed verifier binds a human decision to the exact workspace and
+opportunities.
+
+The sections below that describe what a run does apply only once execution is
+enabled again.
 
 Status: implemented; unit- and integration-tested with synthetic data and
 fixture-backed learning events. Not live-validated. No provider, network,

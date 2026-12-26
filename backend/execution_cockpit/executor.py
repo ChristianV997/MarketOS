@@ -77,6 +77,14 @@ def _refs(value: Any) -> list[dict[str, Any]]:
     return refs
 
 
+def _record_refusal(registry, action: CockpitAction, execution: CockpitExecution, output: dict[str, Any]) -> dict[str, Any]:
+    reasons = list(output.get("blocked_reasons") or ["execution_not_authorized"])
+    execution.status = "blocked"; execution.blocked_reasons = reasons; execution.output_summary = output; execution.finished_at = time.time()
+    action.status = "blocked"; action.blocked_reasons = reasons; action.updated_at = time.time(); registry.update_action(action)
+    _checkpoint(execution, action, "blocked"); registry.update_execution(execution)
+    return {"status": "blocked", "execution": execution.to_dict(), "action": action.to_dict(), "blocked_reasons": reasons}
+
+
 def execute_cockpit_action(action_id: str, approval_id: str | None = None, dry_run: bool = False) -> dict[str, Any]:
     registry = get_cockpit_registry(); action = registry.get_action(action_id)
     if action is None: return {"status": "not_found", "action_id": action_id}
@@ -94,7 +102,11 @@ def execute_cockpit_action(action_id: str, approval_id: str | None = None, dry_r
         return {"status": "completed", "dry_run": True, "execution": execution.to_dict(), "warnings": ["Dry-run preview; target callable was not invoked."]}
     action.status = "running"; action.updated_at = time.time(); registry.update_action(action); execution.status = "running"; execution.started_at = time.time(); registry.update_execution(execution)
     try:
-        output = _dispatch(action, guard["sanitized_payload"]); refs = _refs(output); execution.status = "completed"; execution.output_summary = output.to_dict() if hasattr(output, "to_dict") else (output if isinstance(output, dict) else {"result": str(output)}); execution.produced_object_ids = refs; execution.finished_at = time.time(); action.status = "completed"; action.updated_at = time.time(); registry.update_action(action); _checkpoint(execution, action, "after_execution", refs)
+        output = _dispatch(action, guard["sanitized_payload"])
+        if isinstance(output, dict) and output.get("status") == "blocked" and output.get("execution_authorized") is False:
+            # The target refused to run; do not record success or complete the source task.
+            return _record_refusal(registry, action, execution, output)
+        refs = _refs(output); execution.status = "completed"; execution.output_summary = output.to_dict() if hasattr(output, "to_dict") else (output if isinstance(output, dict) else {"result": str(output)}); execution.produced_object_ids = refs; execution.finished_at = time.time(); action.status = "completed"; action.updated_at = time.time(); registry.update_action(action); _checkpoint(execution, action, "after_execution", refs)
         if action.source_task_id:
             try:
                 from backend.operations.operations_runner import update_task_status
