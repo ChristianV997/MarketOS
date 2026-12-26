@@ -1,4 +1,4 @@
-"""Staging-safe research credential loading from AWS Secrets Manager.
+"""Staging research credential status; live secret loading is disabled.
 
 Only explicitly allowlisted research keys are imported into the process. The
 module never returns secret values in status payloads or logs.
@@ -58,26 +58,27 @@ def load_research_credentials(
     force: bool = False,
     client_factory: Callable[[], Any] | None = None,
 ) -> CredentialLoadStatus:
-    """Load allowlisted research keys using the standard AWS credential chain."""
+    """Report unavailable live research credentials; injected clients are test seams."""
     global _status
     secret_id = os.getenv("MARKETOS_RESEARCH_SECRET_ID", "").strip()
     if not secret_id:
         with _lock:
             _status = CredentialLoadStatus(configured=False, loaded=False)
             return _status
+    # The only research credential keys belong to the unavailable TikTok
+    # organic source. Readiness and scheduler calls must not invoke AWS for
+    # an ineligible source; preserve the explicit fake-client test seam.
+    if client_factory is None:
+        with _lock:
+            _status = CredentialLoadStatus(
+                configured=True, loaded=False, error_type="no_approved_live_source"
+            )
+            return _status
     with _lock:
         if _status.configured and not force:
             return _status
     try:
-        if client_factory is None:
-            import boto3
-
-            client = boto3.client(
-                "secretsmanager",
-                region_name=os.getenv("AWS_REGION") or os.getenv("AWS_DEFAULT_REGION"),
-            )
-        else:
-            client = client_factory()
+        client = client_factory()
         payload = _parse_secret(client.get_secret_value(SecretId=secret_id))
         loaded_keys: list[str] = []
         for key in sorted(RESEARCH_CREDENTIAL_KEYS):
