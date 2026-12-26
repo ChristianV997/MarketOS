@@ -199,8 +199,8 @@ def plan_validation_sprint(candidates,*,workspace_id="default",requested_ids=Non
             if t.learning.get("previous_learning_required") and not t.learning.get("learning_acknowledged") and not t.learning.get("trustos_hold"): steps.add(f"review_prior_learning_then_acknowledge:{t.opportunity_id}")
     for row in approvals: steps.add(f"request_approval:{row['approver_role']}:{row['opportunity_id']}")
     ready=sorted(t.opportunity_id for t in targets if t.status in {"planned","partial"})
-    if ready: steps.add("human_review_then_explicit_run_validation_sprint")
-    handoff={"callable":PLAN_CALLABLE,"authorized":False,"requires_explicit_invocation":True,"requires_human_approval":bool(approvals),"payload":None if not ready else {"workspace_id":workspace_id,"opportunity_ids":ready,"title":title,"apply_transitions":False,"limit":len(ready)},"side_effects_disclosed":list(_SIDE_EFFECTS_DISCLOSED)}
+    if ready: steps.add("resolve_execution_authorization_before_running")
+    handoff={"callable":PLAN_CALLABLE,"authorized":False,"requires_explicit_invocation":True,"requires_human_approval":True,"payload":None if not ready else {"workspace_id":workspace_id,"opportunity_ids":ready,"title":title,"apply_transitions":False,"limit":len(ready)},"side_effects_disclosed":list(_SIDE_EFFECTS_DISCLOSED)}
     safety={"planning_only":True,"read_only":True,"execution_authorized":False,"service_executor_invocations":0,"registry_writes":0,"opportunity_stage_transitions":0,"obsidian_writes":0,"network_calls":False,"provider_calls":False,"external_mutations":False,"approval_authority":"CompanyOS Approval Ledger (not granted by this plan)","governor_authority":"evaluation.companyos.resource_execution_governor","learning_source":"caller-supplied fixture-backed events","scorecard_mode":"preview_unregistered","trustos_gate":"not_evaluated_by_plan","workspace_isolation_gate":"not_evaluated_by_plan","launch_authority":"none","run_binding":"not_bound_run_validation_sprint_does_not_read_this_plan"}
     summary={"action_type":DEEP_VALIDATION_ACTION,"resource_type":SPRINT_RESOURCE,"outcomes":dict(sorted(outcome_counts.items())),"consumed_actions":consumed_actions,"consumed_amount":round(consumed_amount,4)}
     body={"status":plan_status,"targets":[asdict(t) for t in targets],"reasons":plan_reasons,"governor_summary":summary,"approvals_required":approvals,"next_safe_steps":sorted(steps),"execution_handoff":handoff,"safety":safety,"warnings":warnings}
@@ -226,15 +226,22 @@ def build_validation_sprint_plan(workspace_id="default",opportunity_ids=None,lim
     if len(evidence)>=EVIDENCE_PAGE_CAP: warnings.append("evidence_pool_may_be_truncated")
     return plan_validation_sprint(candidates,workspace_id=workspace_id,requested_ids=requested,title=title,objective=objective,limit=limit,evidence_records=evidence,learning_context=learning_context,acknowledged_learning_for=acknowledged_learning_for,budgets=budgets,portfolio=portfolio,runaway=runaway,warnings=warnings)
 
-def run_validation_sprint(workspace_id="default",opportunity_ids=None,title="Opportunity Validation Sprint",objective="Validate planning-ready opportunities with dry-run governed services",limit=10,apply_transitions=True,*,authorized=False):
-    """Execute a validation sprint only after an explicit execution authorization.
+def _validation_execution_authorized():
+    """No workspace-bound execution verifier exists in the offline ledger."""
+    # Approval Ledger reports and simulations cannot grant execution. Keep this
+    # closed until a reviewed verifier binds a human decision to the exact scope.
+    return False
 
-    The planning seam is advisory and must not accidentally become an execution
-    path merely because a caller invokes this function with its default values.
-    Unauthorized calls return a bounded non-mutating response before reading or
-    writing any execution registry.
+
+def run_validation_sprint(workspace_id="default",opportunity_ids=None,title="Opportunity Validation Sprint",objective="Validate planning-ready opportunities with dry-run governed services",limit=10,apply_transitions=True,*,authorized=False):
+    """Return blocked until a workspace-bound execution verifier is available.
+
+    The legacy authorized keyword is ignored. Planning and offline ledger
+    simulations cannot authorize the stateful execution below. Blocked calls
+    return before accessing execution registries or invoking services.
     """
-    if authorized is not True:
+    # Keep the legacy keyword bindable, but it can never grant permission.
+    if not _validation_execution_authorized():
         return {
             "status": "blocked",
             "sprint": None,
