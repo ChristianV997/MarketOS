@@ -217,6 +217,27 @@ def test_malformed_report_evidence_metadata_fails_closed_without_losing_identity
     assert coverage["stale"] is False
 
 
+@pytest.mark.parametrize("report_mode", ["observed", "manual_csv_import"])
+def test_unrecognised_report_mode_without_classes_still_projects(report_mode: str) -> None:
+    payload = product_payload()
+    candidate = payload["candidates"][0]
+    candidate["evidence"] = [
+        item
+        for item in candidate["evidence"]
+        if item["area"] not in {"attention", "consumer", "consumer_attention", "creative", "engagement"}
+    ]
+    consumer = candidate["reports"]["consumer"]
+    consumer["evidence_mode"] = report_mode
+    consumer["candidates"][0].pop("evidence", None)
+
+    result = build_owner_opportunity_read_model("evaluate", payload).to_dict()
+    coverage = result["opportunities"][0]["evidence_coverage"]["consumer_attention"]
+
+    assert coverage["status"] == "supplied"
+    assert coverage["evidence_mode"] == "unknown"
+    assert coverage["fixture_only"] is False
+
+
 def test_partial_and_missing_evidence_remain_visible() -> None:
     payload = product_payload()
     payload["candidates"][0]["reports"].pop("consumer")

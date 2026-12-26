@@ -346,9 +346,12 @@ def _evidence_coverage(candidate: OpportunityCandidate) -> dict[str, dict[str, A
             evidence_mode = sorted(modes)[0]
         else:
             evidence_mode = "unknown" if supplied else "missing"
-        fixture_only = supplied and (
-            (classes and classes <= {"fixture"})
-            or (not classes and modes and modes <= {"fixture", "fixture_demo"})
+        fixture_only = bool(
+            supplied
+            and (
+                (classes and classes <= {"fixture"})
+                or (not classes and modes and modes <= {"fixture", "fixture_demo"})
+            )
         )
         coverage[pillar] = {
             "status": "supplied" if supplied else "missing",
