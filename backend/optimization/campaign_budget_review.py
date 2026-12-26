@@ -172,9 +172,13 @@ def _campaign_reviewable_source_type(source_type: str) -> bool:
     if not _reviewable_source_type(source_type):
         return False
     # The canonical classifier tokenizes delimiters and camel case, but
-    # lowercase concatenations such as fixtureexport remain one token.
-    # Veto these known non-evidence markers even inside a compound label.
-    return not any(marker in source_type.casefold() for marker in ("fixture", "synthetic"))
+    # lowercase concatenations remain one token. Conservatively veto its
+    # non-evidence vocabulary inside compound labels until it handles these
+    # forms centrally. This is a label check, not source authentication.
+    markers = ("unknown", "fixture", "synthetic", "simulated", "simulation",
+               "mock", "fake", "demo", "test", "assumed", "modeled",
+               "modelled", "estimated")
+    return not any(marker in source_type.casefold() for marker in markers)
 
 
 def _valid_reference(ref: EvidenceRef, as_of: datetime, *, earliest: datetime,

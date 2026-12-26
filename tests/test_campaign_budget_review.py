@@ -473,6 +473,8 @@ def test_whole_campaign_coverage_requires_exact_independent_review(campaign_revi
 @pytest.mark.parametrize("source_type", [
     "fixture_export", "synthetic_review", "FixtureExport", "SYNTHETIC-REVIEW",
     "fixtureexport", "syntheticdata", "partnerfixtureexport", "syntheticreview",
+    "simulateddata", "simulationexport", "mockexport", "fakeexport", "demoexport",
+    "testdata", "assumeddata", "modeleddata", "modelleddata", "estimateddata", "unknowndata",
     "simulated_export", "demo_export", "test_review", "assumed_export",
 ])
 @pytest.mark.parametrize("reference_kind", ["budget", "coverage"])
