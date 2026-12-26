@@ -9,6 +9,9 @@ from __future__ import annotations
 
 import importlib
 import json
+import queue
+import threading
+from types import SimpleNamespace
 
 import pytest
 from fastapi import status
@@ -55,18 +58,24 @@ class BrokenRepository:
 class RecorderBroker:
     def __init__(self, *live: object) -> None:
         self._pending = list(live)
-        self.consume_calls = 0
+        self.subscribe_calls = 0
 
-    def consume(self, topic: str = "ws", consumer_name: str = "ws_consumer", limit: int = 1000) -> list[object]:
-        self.consume_calls += 1
-        pending, self._pending = self._pending, []
-        return pending
+    def subscribe_workspace(self, access):
+        self.subscribe_calls += 1
+        pending = queue.Queue()
+        for env in self._pending:
+            pending.put(env)
+        return "fixture", SimpleNamespace(pending=pending, overflow=threading.Event())
+
+    def unsubscribe_workspace(self, subscription_id):
+        pass
 
 
 class SyntheticEnvelope:
     def __init__(self, body: dict) -> None:
         self._text = json.dumps(body)
         self.payload = body  # mirrors EventEnvelope.payload, which carries the server-set scope
+        self.workspace_id = body.get("workspace_id")  # separate trusted fixture attribute
 
     def envelope_json(self) -> str:
         return self._text
@@ -143,7 +152,7 @@ def assert_refused(app, broker_and_replay, **connect) -> None:
         with _connect(app, **connect) as ws:
             ws.receive_text()
     assert refusal.value.code == status.WS_1008_POLICY_VIOLATION
-    assert broker.consume_calls == 0
+    assert broker.subscribe_calls == 0
     assert replay.recent_calls == 0
 
 
@@ -192,4 +201,4 @@ def test_operator_receives_its_workspace_live_envelope_without_replay(app, wired
         assert ws.accepted_subprotocol == EVENTS_PROTOCOL
         assert ws.receive_text() == json.dumps(LIVE)
     assert replay.recent_calls == 0
-    assert broker.consume_calls >= 1
+    assert broker.subscribe_calls >= 1
