@@ -1,13 +1,13 @@
 # Canonical Architecture
 
-Updated: 2026-09-16
+Updated: 2026-12-26
 Scope: MarketOS agent-assisted development context.
 
 Source of truth: executable code, tests, and current deployment configuration. This file is a compact index, not a second architecture document.
 
 Inspect first: `orchestrator/`, `backend/`, `core/`, `signals/`, `evaluation/`, and `tests/`.
 
-Current shape: signals and research feed normalized commerce/evaluation contracts; decision and validation logic applies economics and safety gates; commerce and launch adapters perform approved external actions; metrics and signal-cache telemetry feed feedback and learning.
+Current shape: signals and research feed normalized commerce/evaluation contracts; decision and validation logic applies economics and safety gates; commerce and launch adapters perform external actions (see the mutation gates below for which paths check approval); metrics and signal-cache telemetry feed feedback and learning.
 
 Avoid duplicating orchestration, provider clients, risk gates, commerce contracts, or telemetry. Search callers before adding a subsystem.
 
@@ -27,6 +27,13 @@ temporary adapters pending `EventRepository`. The live `/ws` stream is
 operator-gated in `api/ws.py` before `accept()`: identity comes only from the
 `bearer.` subprotocol, never from a query string or `Authorization` header.
 
+Route authorization: operator, event, intelligence and commerce-execution gates
+come from `backend.identity.http.require_workspace_permission`. This repository
+wires no token verifier or workspace repository, so every gated route answers 503
+until deployment wiring supplies both. Not every mutating route depends on a gate
+(for example the POSTs under `/api/governance` and `/api/operations`), so check the
+route before assuming it does.
+
 Export & isolation contract: `evaluation.trustos.client_workspace_isolation` is
 the canonical export boundary for client-facing artifacts (`check_workspace_leakage`).
 Internal prompts, scoring formulas, raw heuristics, source code, and cross-client data
@@ -37,10 +44,29 @@ is the canonical offline authority for deterministic budget, quota, portfolio,
 model spend, runaway guard, and cross-department decisions.
 
 Pre-integration & mutation gates: `evaluation.companyos.approval_ledger` governs
-simulation and fail-closed approval policy for all external mutations. Real world
-actions (publishing, live ads, customer outreach, payment execution) in
-`LIVE_ACTION_TYPES` remain default-off and require explicit human-approved
-metadata (`approval_id`, `approved_by`, `policy_id`).
+simulation and fail-closed approval policy for external mutations
+(`LIVE_ACTION_TYPES`). The ledger is offline and cannot grant live approval, so
+`backend/commerce/live_authority.py` refuses every non-dry-run request to
+`/commerce/cycle`, `/commerce/provider-cycle` and `/commerce/publish`, and the
+TikTok routes refuse when `TIKTOK_DRY_RUN` is off.
+
+That check covers API routes only. The orchestrator worker launch paths
+(`orchestrator/main.py`: the playbook relaunch, and the commerce cycle) and
+`backend.launch.orchestrator` do not call the live-approval check. Live execution
+there depends on platform dry-run flags, credentials and, for the commerce cycle,
+`COMMERCE_LOOP_LIVE=true`. Leaving `COMMERCE_LOOP_LIVE` unset does not stop the
+playbook relaunch: with `TIKTOK_DRY_RUN=false` it can create a live campaign. The
+Adobe AJO calls (the worker's scale step and `POST /ajo/apply`) check neither
+approval nor the risk gate.
+
+Kill switch: `core/risk/global_risk_engine.py`. The operator-gated
+`/risk/killswitch/activate` and `/deactivate` routes set and clear a process-local
+flag. `MARKETOS_KILL_SWITCH`, or the file `state/KILL_SWITCH`
+(`MARKETOS_KILL_SWITCH_FILE` overrides the path), is a second, halt-only switch: it
+needs no API or identity provider, it can only stop spend, and no API call clears
+it. Both act only where a caller asks `backend.risk.gate.check_spend`. The
+commerce cycle's launcher (`backend/commerce/launch.py`) does not, so neither
+switch stops a live commerce-cycle launch.
 
 Research-to-decision & service projections:
 `evaluation.commerce.opportunity_synthesis` is the canonical three-pillar fusion

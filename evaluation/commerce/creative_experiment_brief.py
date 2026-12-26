@@ -14,6 +14,7 @@ from typing import Any, Mapping, Sequence
 
 from evaluation.commerce.consumer_attention import normalize_geography, normalize_language
 from evaluation.commerce.launch_draft_pack import build_launch_draft_pack
+from evaluation.secret_markers import contains_secret_shaped
 
 SCHEMA = "MarketOS.CreativeExperimentBrief.v1"
 REF_SCHEMA = "MarketOS.CreativeEvidenceRef.v1"
@@ -67,7 +68,7 @@ def _require_safe(*values: Any) -> None:
     for value in values:
         if isinstance(value, Mapping):
             for key, item in value.items():
-                if _secret_key(key):
+                if _secret_key(key) or contains_secret_shaped(key):
                     raise ValueError("unsafe creative brief input")
                 _require_safe(item)
             continue
@@ -76,7 +77,10 @@ def _require_safe(*values: Any) -> None:
                 _require_safe(item)
             continue
         if isinstance(value, str) and (
-            _CONTROL.search(value) or _SECRET_VALUE.search(value) or _PERSONAL.search(value)
+            _CONTROL.search(value)
+            or _SECRET_VALUE.search(value)
+            or _PERSONAL.search(value)
+            or contains_secret_shaped(value)
         ):
             raise ValueError("unsafe creative brief input")
 
