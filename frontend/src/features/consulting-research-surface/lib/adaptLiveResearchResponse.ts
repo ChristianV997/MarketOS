@@ -11,7 +11,7 @@
  * - A structurally valid response is not source verification.
  */
 
-import { adaptResearchSurface } from "./adaptResearchSurface.ts";
+import { adaptResearchSurface, record } from "./adaptResearchSurface.ts";
 import { ingestLocalResearchReportJson } from "./loadLocalResearchReport.ts";
 import type { LiveResearchSourceObservation, LiveResearchSourceStatus } from "../contracts/liveResearchReport.ts";
 import {
@@ -44,11 +44,6 @@ const ACCEPTED_CLASS_ALIASES = new Set([
 ]);
 const REJECTED_LIVE_CLAIMS = new Set(["live", "live_validated", "live_readonly", "success"]);
 
-function asRecord(value: unknown): Record<string, unknown> | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  return value as Record<string, unknown>;
-}
-
 /**
  * Inspect CRS packet rows before normalizeClass can hide unknown/live claims.
  * Returns a stable reason string or null when the packet is acceptable.
@@ -58,12 +53,12 @@ export function assertLiveEvidenceClasses(packet: Record<string, unknown>): stri
   if (!Array.isArray(sections)) return "malformed_section_rows";
 
   for (const rawSection of sections) {
-    const section = asRecord(rawSection);
+    const section = record(rawSection);
     if (!section) return "malformed_section_rows";
     const rows = section.rows;
     if (!Array.isArray(rows)) return "malformed_section_rows";
     for (const rawRow of rows) {
-      const row = asRecord(rawRow);
+      const row = record(rawRow);
       if (!row) return "malformed_evidence_row";
       if (row.evidence_class == null || row.evidence_class === "") {
         return "missing_evidence_class";
@@ -244,9 +239,9 @@ export function adaptLiveResearchResponse(payload: unknown): LiveResearchAdaptRe
 
 /** Unwrap optional transport envelopes; does not treat arbitrary keys as authority. */
 export function unwrapLiveResearchEnvelope(payload: unknown): unknown {
-  const record = asRecord(payload);
-  if (!record) return payload;
-  if (record.report != null) return record.report;
-  if (record.packet != null) return record.packet;
+  const envelope = record(payload);
+  if (!envelope) return payload;
+  if (envelope.report != null) return envelope.report;
+  if (envelope.packet != null) return envelope.packet;
   return payload;
 }
