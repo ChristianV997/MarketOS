@@ -39,7 +39,7 @@ def test_competition_summary_fields():
 
 # ── discovery aggregation ─────────────────────────────────────────────────────
 
-def _fake_signals():
+def _fake_signals(*, force_refresh=False):
     return [
         {"product": "Alpha Widget", "score": 0.9, "source": "test", "platform": "meta"},
         {"product": "Alpha Widget", "score": 0.7, "source": "test2", "platform": "meta"},
@@ -83,7 +83,7 @@ def test_discover_respects_limit(monkeypatch):
 
 def test_discover_survives_signal_failure(monkeypatch):
     from core.signals import signal_engine
-    def _boom():
+    def _boom(*, force_refresh=False):
         raise RuntimeError("source down")
     monkeypatch.setattr(signal_engine, "get", _boom)
     assert discover_products() == []
