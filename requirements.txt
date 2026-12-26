@@ -14,8 +14,6 @@ supabase==2.34.3
 # ── ML / prediction ───────────────────────────────────────────────────────────
 mapie
 cvxpy
-mabwiser
-dowhy
 
 # ── message bus ───────────────────────────────────────────────────────────────
 # redis: backs core/stream.py's event stream (with an in-memory fallback when
