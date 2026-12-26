@@ -1,4 +1,5 @@
 from fastapi.testclient import TestClient
+import pytest
 
 from backend.sidecars import browser_use_api
 
@@ -64,3 +65,28 @@ def test_browser_use_sidecar_blocks_caller_asserted_approval_before_runner(monke
     )
     assert response.status_code == 403
     assert "approval" in response.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    ("error_type", "status", "detail"),
+    [
+        (PermissionError, 403, "browser_permission_denied"),
+        (ValueError, 400, "browser_invalid_request"),
+        (RuntimeError, 503, "browser_unavailable"),
+    ],
+)
+def test_browser_use_sidecar_returns_only_safe_error_codes(monkeypatch, error_type, status, detail):
+    monkeypatch.setenv("BROWSER_USE_WORKER_TOKEN", "fixture-worker-token")
+
+    class FailingWorker:
+        async def execute(self, *args, **kwargs):
+            raise error_type("sensitive fixture diagnostic")
+
+    monkeypatch.setattr(browser_use_api, "_new_worker", FailingWorker)
+    response = TestClient(browser_use_api.app).post(
+        "/execute",
+        headers={"Authorization": "Bearer fixture-worker-token"},
+        json={"workflow": "supplier_research", "context": {"dry_run": True}},
+    )
+    assert response.status_code == status
+    assert response.json() == {"detail": detail}

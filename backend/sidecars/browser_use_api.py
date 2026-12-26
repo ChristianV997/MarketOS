@@ -95,8 +95,8 @@ async def execute(request: BrowserExecutionRequest, authorization: str | None = 
         worker = _new_worker()
         return await worker.execute(request.workflow, request.payload, context=request.context.to_context())
     except PermissionError as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
+        raise HTTPException(status_code=403, detail="browser_permission_denied") from exc
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(status_code=400, detail="browser_invalid_request") from exc
     except RuntimeError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        raise HTTPException(status_code=503, detail="browser_unavailable") from exc
