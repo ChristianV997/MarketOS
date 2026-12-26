@@ -468,3 +468,18 @@ def test_url_validation_unsupported_schemes_rejected():
     for bad_url in ("ftp://example.com/repo", "javascript:alert(1)", "data:text/html,payload"):
         errors = validate_source_url(cid, bad_url)
         assert any("unsupported_source_url_scheme" in e for e in errors), f"Expected unsupported scheme for {bad_url}, got: {errors}"
+
+
+def test_url_validation_raw_markers_rejected_anywhere_after_authority():
+    """Raw hosts and raw_payload wrapped in a path, query or fragment stay rejected."""
+    urls = (
+        "https://proxy.example.com/fetch?u=https://raw.githubusercontent.com/o/r/main/x.py",
+        "https://proxy.example.com/https://raw.githubusercontent.com/o/r/x.py",
+        "https://proxy.example.com/fetch?u=https%3A%2F%2Fgist.githubusercontent.com%2Fu%2F1",
+        "https://example.com/x#https://Raw.GitHubUserContent.com/o/r/x.py",
+        "https://example.com/x#raw_payload",
+        "file:///srv/mirror/raw_payload/x.py",
+    )
+    for url in urls:
+        errors = validate_source_url("candidate", url)
+        assert any("raw_payload_url_rejected" in e for e in errors), url

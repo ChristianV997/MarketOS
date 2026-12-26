@@ -142,6 +142,15 @@ def is_repository_source(source_url: str) -> bool:
     return hostname in REPOSITORY_HOSTS
 
 
+def _has_raw_marker(*url_parts: str) -> bool:
+    """True if a decoded URL part names a raw content host or raw_payload."""
+    for part in url_parts:
+        text = unquote(part).lower()
+        if "raw_payload" in text or any(rch in text for rch in RAW_CONTENT_HOSTS):
+            return True
+    return False
+
+
 def validate_source_url(cid: str, source_url: str) -> List[str]:
     """Validate a catalog source or license URL against security policy.
 
@@ -196,6 +205,8 @@ def validate_source_url(cid: str, source_url: str) -> List[str]:
         unquoted = unquote(parsed.path)
         if ".." in unquoted or "\\.." in unquoted:
             errors.append(f"malformed_source_url in {cid}: directory traversal in file URL prohibited")
+        if _has_raw_marker(parsed.netloc, parsed.path, parsed.query, parsed.fragment):
+            errors.append(f"raw_payload_url_rejected in {cid}: {sanitize_url_for_error(clean_url)}")
         return errors
 
     netloc = parsed.netloc
@@ -276,18 +287,15 @@ def validate_source_url(cid: str, source_url: str) -> List[str]:
 
     if not is_raw and is_repository_source(clean_url):
         path_parts = [p for p in unquote(parsed.path).lower().split("/") if p]
-        if "github.com" in hostname:
+        if hostname == "github.com":
             if len(path_parts) >= 3 and path_parts[2] == "raw":
                 is_raw = True
-        elif "gitlab.com" in hostname:
+        elif hostname == "gitlab.com":
             if "raw" in path_parts:
                 is_raw = True
 
     if not is_raw:
-        unquoted_path = unquote(parsed.path).lower()
-        unquoted_query = unquote(parsed.query).lower()
-        if "raw_payload" in unquoted_path or "raw_payload" in unquoted_query:
-            is_raw = True
+        is_raw = _has_raw_marker(parsed.path, parsed.query, parsed.fragment)
 
     if is_raw:
         errors.append(f"raw_payload_url_rejected in {cid}: {safe_disp}")
