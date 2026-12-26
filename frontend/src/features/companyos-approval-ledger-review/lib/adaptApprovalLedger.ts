@@ -15,10 +15,11 @@ import {
 import { safeDisplayText } from "./safeText.ts";
 
 const SECRET_KEY = /(password|secret|token|api[_-]?key|apikey|private[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|authorization|cookie|raw[_-]?payload|raw[_-]?html)/i;
-const SECRET_VALUE = /sk-live-|sk-test-|ghp_|github_pat_|AKIA[0-9A-Z]{16}|bearer\s+[a-z0-9._-]{10,}|-----begin |xoxb-|aiza/i;
+const SECRET_VALUE = /sk[-_](?:live|test)[-_]|ghp_|github_pat_|AKIA[0-9A-Z]{16}|bearer\s+[a-z0-9._-]{10,}|-----begin |xoxb-|aiza/i;
 const LEAK = /(cross[ _-]?client|cross[ _-]?workspace|another[ _-]?client|internal[ _-]?prompt|internal[ _-]?formula)/i;
 /** Boolean safety flags from the ledger contract that mention "secret" by name. */
 const ALLOWED_META_KEYS = new Set(["secrets_stored"]);
+export const MAX_LEAK_SCAN_DEPTH = 64;
 const STATUS_SET = new Set<string>(REQUEST_STATUSES);
 const CLASS_SET = new Set<string>(DECISION_CLASSES);
 
@@ -28,19 +29,25 @@ export interface AdaptResult {
   model: ApprovalLedgerViewModel;
 }
 
+export interface AdaptOptions {
+  /** Origin of the packet: built-in demo fixture or operator-selected local JSON. */
+  source?: "demo_fixture" | "local_file";
+}
+
 function record(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   return value as Record<string, unknown>;
 }
 
-function leaky(value: unknown): boolean {
+function leaky(value: unknown, depth = 0): boolean {
+  if (depth > MAX_LEAK_SCAN_DEPTH) return true;
   if (typeof value === "string") return SECRET_VALUE.test(value) || LEAK.test(value);
-  if (Array.isArray(value)) return value.some(leaky);
+  if (Array.isArray(value)) return value.some((item) => leaky(item, depth + 1));
   if (!value || typeof value !== "object") return false;
   return Object.entries(value as Record<string, unknown>).some(([key, item]) => {
     const normalized = key.toLowerCase().replace(/-/g, "_");
     if (!ALLOWED_META_KEYS.has(normalized) && (SECRET_KEY.test(key) || LEAK.test(key))) return true;
-    return leaky(item);
+    return leaky(item, depth + 1);
   });
 }
 
@@ -239,7 +246,13 @@ function safety(raw: unknown): LedgerSafetySummary {
   };
 }
 
-export function adaptApprovalLedger(raw: unknown): AdaptResult {
+export function adaptApprovalLedger(raw: unknown, options: AdaptOptions = {}): AdaptResult {
+  const source = options.source === "local_file" ? "local_file" : "demo_fixture";
+  const availability = source === "local_file" ? "local_import" : "fixture";
+  const sourceLimitation = source === "local_file"
+    ? "Operator-selected local JSON is held in browser memory only. It is not uploaded, persisted, or treated as live authority."
+    : "Built-in demo fixture only. Load a local companyos-approval-ledger-v1 JSON from scripts/run_companyos_approval_ledger.py for operator review.";
+
   const packet = record(raw);
   if (!packet) return { rejected: true, reason: "malformed", model: empty("Report is not an object.") };
   if (leaky(packet)) return { rejected: true, reason: "prohibited_field", model: empty("Prohibited or secret-shaped field rejected.") };
@@ -296,10 +309,12 @@ export function adaptApprovalLedger(raw: unknown): AdaptResult {
       policies,
       simulations,
       audit_event_count: Array.isArray(packet.audit_events) ? packet.audit_events.length : 0,
+      // Always false: imported JSON cannot authorize execution on this surface.
       execution_authorized: false,
       offline_planning_only: true,
-      availability: "fixture",
+      availability,
       limitations: [
+        sourceLimitation,
         "Offline CompanyOS Approval Ledger artifact. No write, approve, publish, spend, order, or provider action is available here.",
         "A simulated or recorded decision is never live authority.",
         "Scorecards and drafts do not authorize execution.",
