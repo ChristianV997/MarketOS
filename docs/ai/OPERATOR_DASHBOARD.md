@@ -16,8 +16,9 @@ writes, or FastAPI/public-network mount.
 
 It reads the repository's `state/state.db` by default through DuckDB's read-only
 connection. For service installations, the operator may supply an absolute
-`state.db` path with CLI `--state-path` or `STATE_PATH` (CLI takes precedence).
-Relative paths must identify the repository default. Symlink and junction
+database path with CLI `--state-path` or `STATE_PATH` (CLI takes precedence).
+Relative paths resolve against the repository, and `..` components are rejected.
+Absolute paths may be outside the repository. Symlink and junction
 components are rejected; use the canonical absolute path for such installations.
 HTTP requests cannot select a file path. Missing state, empty event logs, malformed drift data, or
 unavailable optional tables render bounded empty/unavailable states rather than

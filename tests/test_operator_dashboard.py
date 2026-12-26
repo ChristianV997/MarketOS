@@ -19,8 +19,6 @@ def test_state_path_is_confined_to_trusted_repository_location(tmp_path: Path):
 
     with pytest.raises(ValueError):
         resolve_trusted_state_path("../outside.db", repo_root=tmp_path)
-    with pytest.raises(ValueError):
-        resolve_trusted_state_path("state/other.db", repo_root=tmp_path)
 
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -71,7 +69,9 @@ def test_incomplete_drift_is_unavailable(drift):
 
 
 def test_drift_status_requires_observed_flags():
-    assert "Status: no drift" in render_dashboard({"drift": {"columns": {"x": {"drifted": False}}}}, nonce="unused")
+    rendered = render_dashboard({"drift": {"columns": {"x": {"drifted": False}}}}, nonce="unused")
+    assert "no drift among assessed columns" in rendered
+    assert "Status: no drift;" not in rendered
     assert "Status: drifted" in render_dashboard({"drift": {"columns": {"x": {"drifted": True}}}}, nonce="unused")
 
 
@@ -79,7 +79,8 @@ def test_chart_preserves_gaps_and_draws_singletons():
     chart = _chart("series", [1, None, 3])
     assert "<polyline" not in chart
     assert chart.count("<circle") == 2
-    assert 'cx="0.0"' in chart and 'cx="640.0"' in chart
+    assert 'cx="8.0"' in chart and 'cx="632.0"' in chart
+    assert 'cx="320.0"' in _chart("singleton", [1])
     assert _moving_average([1, None, 3]) == [1.0, None, 2.0]
 
 
@@ -90,11 +91,20 @@ def test_latest_events_include_uncertainty_and_environment():
         assert value in rendered
 
 
-@pytest.mark.parametrize("path", ["../outside.db", "state/other.db", "state-prefix/state.db", "state/../../outside.db", "bad\x00path"])
+@pytest.mark.parametrize("path", ["../outside.db", "state/../../outside.db", "bad\x00path"])
 def test_state_path_rejects_untrusted_inputs_without_echo(tmp_path: Path, path: str):
     with pytest.raises(ValueError) as error:
         resolve_trusted_state_path(path, repo_root=tmp_path)
     assert path not in str(error.value)
+
+
+@pytest.mark.parametrize("path", ["marketos.db", "custom/state.db", "state/other.db"])
+def test_operator_configured_paths_are_not_limited_to_default_name(tmp_path: Path, monkeypatch, path):
+    expected = (tmp_path / path).resolve()
+    assert resolve_trusted_state_path(path, repo_root=tmp_path) == expected
+    monkeypatch.setenv("STATE_PATH", str(expected))
+    assert resolve_trusted_state_path(None, repo_root=tmp_path) == expected
+    assert resolve_trusted_state_path(expected, repo_root=tmp_path) == expected
 
 
 def test_state_file_and_drift_symlink_escape_are_rejected(tmp_path: Path):

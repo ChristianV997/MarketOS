@@ -32,11 +32,10 @@ DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def resolve_trusted_state_path(raw: str | os.PathLike[str] | None, *, repo_root: Path | None = None) -> Path:
-    """Resolve the only state location accepted by the local dashboard.
+    """Resolve the operator-selected state location at server startup.
 
-    HTTP requests cannot select a path. An absolute operator-configured
-    ``state.db`` may live outside the repository (service installations).
-    Relative paths remain bound to the repository default.
+    HTTP requests cannot select a path. Absolute operator paths may live
+    outside the repository. Relative paths are resolved against the repository.
     """
 
     # Resolve the default from this module rather than the caller's cwd.  The
@@ -48,12 +47,14 @@ def resolve_trusted_state_path(raw: str | os.PathLike[str] | None, *, repo_root:
     if not isinstance(value, (str, os.PathLike)) or not str(value) or "\x00" in str(value):
         raise ValueError("invalid state path")
     candidate = Path(value)
-    if ".." in candidate.parts or candidate.name != TRUSTED_STATE_NAME:
+    if ".." in candidate.parts or not candidate.name or candidate.name == ".":
         raise ValueError("invalid state path")
     if not candidate.is_absolute():
         candidate = root / candidate
-        if candidate != trusted:
-            raise ValueError("invalid relative state path")
+        try:
+            candidate.relative_to(root)
+        except ValueError:
+            raise ValueError("invalid relative state path") from None
     _assert_no_symlink_components(candidate, root=Path(candidate.anchor))
     return candidate.resolve(strict=False)
 
@@ -227,7 +228,8 @@ def _chart(title: str, values: list[Any], *, width: int = 640, height: int = 160
     dots = []
     previous = -2
     for index, value in points:
-        x = index * width / max(1, len(values) - 1)
+        padding = 8
+        x = width / 2 if len(values) == 1 else padding + index * (width - 2 * padding) / max(1, len(values) - 1)
         y = height - ((value - low) / span) * (height - 20) - 10
         if index != previous + 1:
             runs.append([])
@@ -292,7 +294,7 @@ def render_dashboard(
     if drift.get("any_drift") is True or any(flag is True for flag in flags) or (drift_share is not None and drift_share > 0):
         drift_status = "drifted"
     elif flags and all(flag is False for flag in flags) and (drift.get("any_drift") is None or drift.get("any_drift") is False):
-        drift_status = "no drift"
+        drift_status = "no drift among assessed columns"
     else:
         drift_status = "unavailable"
     drift_rows = []
@@ -406,7 +408,7 @@ def create_server(*, state_path: str | os.PathLike[str] | None = None, port: int
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run the read-only MarketOS operator dashboard on loopback")
-    parser.add_argument("--state-path", default=None, help="operator-configured absolute state.db path (default: repository state/state.db)")
+    parser.add_argument("--state-path", default=None, help="operator-configured database path (default: repository state/state.db)")
     parser.add_argument("--port", type=int, default=0, help="loopback port; 0 chooses an ephemeral port")
     args = parser.parse_args(argv)
     server = create_server(state_path=args.state_path, port=args.port)
