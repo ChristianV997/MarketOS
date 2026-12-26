@@ -312,6 +312,24 @@ class StatusOnlyClient:
         return SourceCollectResult(status=self.status, warnings=(f"{self.pillar}_{self.status}",))
 
 
+_TRUSTED_OFFLINE_CLIENTS: dict[str, tuple[type[Any], ...]] = {
+    "marketplace": (FakeMarketplaceClient, StatusOnlyClient),
+    "supplier": (FakeSupplierClient, StatusOnlyClient),
+    "consumer_attention": (FakeAttentionClient, StatusOnlyClient),
+}
+
+
+def _validate_offline_client(pillar: str, client: Any) -> None:
+    """Allow only the module's bounded offline clients to be executed.
+
+    Client injection exists for fixture-backed tests, not as a provider execution
+    hook. Exact-type matching prevents an arbitrary object or subclass from
+    bypassing the provider-pull denial by merely implementing ``collect``.
+    """
+    if type(client) not in _TRUSTED_OFFLINE_CLIENTS[pillar]:  # noqa: E721 - exact-type safety boundary
+        raise ValueError("untrusted_offline_source_client")
+
+
 def _map_buyer_intent(intended_buyer: str) -> str:
     """Map free-text buyer persona onto the planner's bounded buyer intents."""
     text = _text(intended_buyer, 160).casefold()
@@ -698,14 +716,19 @@ def _build_pillar_outcome(
 
 
 def _call_with_timeout(client: Any, query: str, brief: ResearchBrief, timeout_s: float) -> SourceCollectResult:
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        future = pool.submit(client.collect, query, brief=brief, timeout_s=timeout_s)
-        try:
-            return future.result(timeout=timeout_s + 0.05)
-        except FuturesTimeoutError:
-            return SourceCollectResult(status="timed_out", warnings=("client_wall_timeout",))
-        except Exception as exc:  # noqa: BLE001 — fail closed per source
-            return SourceCollectResult(status="unavailable", warnings=(f"client_error:{type(exc).__name__}",))
+    pool = ThreadPoolExecutor(max_workers=1)
+    future = pool.submit(client.collect, query, brief=brief, timeout_s=timeout_s)
+    try:
+        return future.result(timeout=timeout_s + 0.05)
+    except FuturesTimeoutError:
+        return SourceCollectResult(status="timed_out", warnings=("client_wall_timeout",))
+    except Exception as exc:  # noqa: BLE001 — fail closed per source
+        return SourceCollectResult(status="unavailable", warnings=(f"client_error:{type(exc).__name__}",))
+    finally:
+        # Do not wait for a timed-out fixture worker: the report must remain
+        # bounded and truthful. Trusted offline clients cannot perform provider
+        # or mutation work; queued work is cancelled where possible.
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 _RESEARCH_STEP_PRIORITY = (
@@ -840,6 +863,13 @@ def run_brief_driven_research(
     marketplace_client = marketplace_client or StatusOnlyClient("not_configured", "marketplace")
     supplier_client = supplier_client or StatusOnlyClient("not_configured", "supplier")
     attention_client = attention_client or StatusOnlyClient("not_configured", "attention")
+
+    for pillar, client in (
+        ("marketplace", marketplace_client),
+        ("supplier", supplier_client),
+        ("consumer_attention", attention_client),
+    ):
+        _validate_offline_client(pillar, client)
 
     jobs: list[tuple[str, str, Any]] = [
         ("marketplace", queries.marketplace_query, marketplace_client),
