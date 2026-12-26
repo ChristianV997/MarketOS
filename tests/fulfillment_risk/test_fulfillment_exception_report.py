@@ -508,3 +508,24 @@ def test_module_does_not_grow_a_second_authority_or_shopify_refund_path():
     assert "_TRANSITIONS" in source
     rendered = render_markdown(review_named_fixture("successful_direct_shipment", reviewed_at=REVIEWED))
     assert "Live action allowed: `false`" in rendered
+
+
+@pytest.mark.parametrize("keep_projected", [True, False])
+def test_stored_events_outside_the_projection_need_review(keep_projected):
+    scenario = build_named_scenario("successful_direct_shipment")
+    adapter = FixtureFulfillmentAdapter.complete()
+    projected = run_fulfillment_risk_dry_run(scenario, adapter=adapter, occurred_at=0.0)
+    repository = _ReadOnlyRepo(InMemoryEventRepository())
+    if keep_projected:
+        for event in projected.events:
+            repository.inner.append(event)
+    repository.inner.append(replace(projected.events[0], event_id="unprojected-extra-event"))
+
+    document = review_scenario(scenario, reviewed_at=REVIEWED, adapter=adapter, repository=repository)
+
+    assert document["event_store"]["comparison"] == "unprojected_events"
+    assert document["event_store"]["unprojected_count"] == 1
+    assert document["attention_required"] is True
+    assert "event_store_unprojected_events" in document["attention_reasons"]
+    assert document["next_safe_review_step"] == "compare_projection_to_stored_event_without_rewrite"
+    assert repository.appends == 0

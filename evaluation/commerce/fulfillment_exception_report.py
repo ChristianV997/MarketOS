@@ -43,6 +43,7 @@ MAX_QUEUE = 32
 MAX_READS = MAX_STATE_COUNT + 2
 MAX_INVALID_EDGES = 8
 MAX_REPORT_BYTES = 64 * 1024
+_REVIEW_COMPARISONS = frozenset({"conflict", "partial", "unprojected_events", "unreadable", "workspace_mismatch"})
 _SIMULATED = frozenset({"fixture", "simulated", "assumed", "derived"})
 _OBSERVED = frozenset({"observed", "live_readonly", "verified"})
 _UNUSABLE = frozenset({"missing", "unknown", "stale", "rejected"})
@@ -240,6 +241,7 @@ def _event_comparison(
     stored_count = 0
     matched = 0
     identity_mismatches = 0
+    stored_ids: set[str] = set()
     try:
         stream = repository.stream(aggregate_id=order_id, limit=MAX_READS)
         for stored_event in stream:
@@ -251,6 +253,8 @@ def _event_comparison(
                 or (workspace_id is not None and stored_event.workspace_id != workspace_id)
             ):
                 identity_mismatches += 1
+            if isinstance(stored_event, Event):
+                stored_ids.add(stored_event.event_id)
             if stored_count >= MAX_READS:
                 break
         seen_ids: set[str] = set()
@@ -288,10 +292,13 @@ def _event_comparison(
             "stored_count": stored_count,
             "projected_count": len(projected),
         }
+    unprojected = len(stored_ids - seen_ids)
     if identity_mismatches:
         comparison = "workspace_mismatch"
     elif conflicts:
         comparison = "conflict"
+    elif unprojected:
+        comparison = "unprojected_events"
     elif matched and matched < len(seen_ids):
         comparison = "partial"
     elif matched:
@@ -306,6 +313,7 @@ def _event_comparison(
         "stored_count": stored_count,
         "projected_count": len(projected),
         "identity_mismatch_count": identity_mismatches,
+        "unprojected_count": unprojected,
     }
 
 
@@ -376,7 +384,7 @@ def _decide(
     if tracking_unavailable:
         reasons.append("tracking_unavailable")
     comparison = events.get("comparison")
-    if comparison in {"conflict", "partial", "unreadable", "workspace_mismatch"}:
+    if comparison in _REVIEW_COMPARISONS:
         reasons.append("event_store_" + str(comparison))
     freshness = evidence.get("freshness")
     basis = evidence.get("basis")
@@ -394,7 +402,7 @@ def _decide(
     if not transition.get("valid"):
         step = "stop_and_review_recorded_path_do_not_advance"
         attention_required = True
-    elif comparison in {"conflict", "partial", "unreadable", "workspace_mismatch"}:
+    elif comparison in _REVIEW_COMPARISONS:
         step = "compare_projection_to_stored_event_without_rewrite"
         attention_required = True
     elif failed:
