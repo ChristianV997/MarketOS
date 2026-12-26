@@ -682,7 +682,7 @@ def test_compound_fixture_or_simulated_rows_are_unreviewable(case, metadata):
 @pytest.mark.parametrize("label,accepted", [
     ("fixturedata", False), ("FIXTUREDATA", False), ("simulateddata", False), ("fixture2", False),
     ("mockexport", False), ("testdata", False), ("demo2", False), ("manual_export", True),
-    ("latest_export", True), ("attested_statement", True),
+    ("latest_export", True), ("latest_settlement_export", True), ("attested_statement", True),
 ])
 def test_run_together_labels(label, accepted):
     assert _reviewable_source_type(label) is accepted
@@ -712,3 +712,46 @@ def test_source_snapshot_taken_after_the_review_is_refused(case):
 
     with pytest.raises(ReviewedEventError, match="source_captured_after_review"):
         validate_reviewed_event_source("payments", late, groups["payments"])
+
+
+def _row_times(**fields):
+    def mutate(event):
+        return replace(event, payload={**event.payload, "evidence_ref": {**event.payload["evidence_ref"], **fields}})
+    return mutate
+
+
+def _dated_review(scope, rows, *, source=None, reviewer=None):
+    review = create_manifest(scope, "payments", rows, *CONTROLS["payments"])
+    review = replace(review, source_reference=replace(review.source_reference, **(source or {})),
+                     review_reference=replace(review.review_reference, snapshot_hash="", **(reviewer or {})))
+    return replace(review, review_reference=replace(review.review_reference,
+                                                    snapshot_hash=source_review_hash("payments", review)))
+
+
+@pytest.mark.parametrize("row,source,reviewer,reason", [
+    ({"captured_at": "2026-01-01T00:00:00Z"}, {}, {}, "row_captured_before_event"),
+    ({"captured_at": "2026-01-25T00:00:00Z"}, {"captured_at": "2026-01-20T00:00:00Z"}, {},
+     "row_captured_after_source"),
+    ({}, {"captured_at": "2026-01-05T00:00:00Z"}, {}, "event_after_source_or_review"),
+    ({"valid_until": "2026-01-31T00:00:00Z"}, {}, {}, "evidence_expired_at_review"),
+    ({"valid_until": "2026-03-01T00:00:00"}, {}, {}, "evidence_expired_at_review"),
+    ({}, {"valid_until": "2026-02-01T01:00:00Z"}, {}, "evidence_expired_at_review"),
+    ({}, {}, {"valid_until": "2026-01-31T00:00:00Z"}, "evidence_expired_at_review"),
+])
+def test_out_of_order_or_expired_evidence_is_refused(case, row, source, reviewer, reason):
+    _envelope, scope, groups = case
+    rows = [_row_times(**row)(event) for event in groups["payments"]]
+    review = _dated_review(scope, rows, source=source, reviewer=reviewer)
+
+    with pytest.raises(ReviewedEventError, match=reason):
+        validate_reviewed_event_source("payments", review, rows)
+
+
+def test_ordered_offset_aware_evidence_is_accepted(case):
+    _envelope, scope, groups = case
+    # 2026-01-20T02:00+02:00 is midnight UTC: equal to the source capture below.
+    rows = [_row_times(captured_at="2026-01-20T02:00:00+02:00",
+                       valid_until="2026-02-01T00:00:00-05:00")(event) for event in groups["payments"]]
+    review = _dated_review(scope, rows, source={"captured_at": "2026-01-20T00:00:00Z"})
+
+    assert len(validate_reviewed_event_source("payments", review, rows)) == 3
