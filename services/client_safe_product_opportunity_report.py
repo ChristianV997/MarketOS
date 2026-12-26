@@ -22,6 +22,7 @@ from backend.workspaces.registry import WorkspaceRegistry
 from evaluation.trustos.client_workspace_isolation import (
     ClientWorkspaceEvidenceExport,
     ClientWorkspaceExportError,
+    check_workspace_leakage,
     export_client_evidence,
 )
 
@@ -80,6 +81,25 @@ def _reject_secret_shaped_values(value: Any) -> None:
         for child in value:
             _reject_secret_shaped_values(child)
     elif isinstance(value, str) and _SECRET_SHAPED_VALUE.search(value):
+        raise ClientSafeProductOpportunityReportError("sensitive_value_rejected")
+
+
+def _reject_workspace_leakage(
+    report: Mapping[str, Any], *, workspace_id: str, registry: WorkspaceRegistry
+) -> None:
+    """Apply the TrustOS leakage check to every client-visible value.
+
+    The export scan covers only its envelope. The fixed ``safety`` flag names
+    (e.g. ``credentials_present``) would trip the key rules, so only their
+    values are scanned.
+    """
+    visible = {**report, "safety": list(report["safety"].values())}
+    if check_workspace_leakage(
+        visible,
+        client_safe=True,
+        current_workspace_id=workspace_id,
+        registry=registry,
+    ):
         raise ClientSafeProductOpportunityReportError("sensitive_value_rejected")
 
 
@@ -382,6 +402,7 @@ def build_client_safe_product_opportunity_report(
         raise ClientSafeProductOpportunityReportError(exc.code) from None
     except Exception:
         raise ClientSafeProductOpportunityReportError("export_rejected") from None
+    _reject_workspace_leakage(report_body, workspace_id=workspace.workspace_id, registry=registry)
     markdown = render_markdown(report_body)
     return ClientSafeProductOpportunityReport(report_body, exported, markdown)
 

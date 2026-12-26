@@ -204,3 +204,50 @@ def test_report_and_markdown_are_deterministic(tmp_path: Path) -> None:
     second = build_client_safe_product_opportunity_report("evaluate", copy.deepcopy(payload()), workspace=workspace, registry=registry)
     assert first.to_dict() == second.to_dict()
     assert first.markdown == second.markdown
+
+
+_TRUSTOS_ONLY_VALUES = ("client-beta", "ghp_abcdefghijklmnopqrstuvwxyz0123456789")
+
+
+@pytest.mark.parametrize("unsafe_value", _TRUSTOS_ONLY_VALUES)
+@pytest.mark.parametrize(
+    "field", ["name", "category", "next_action", "evidence_gaps", "ranking", "blockers", "run_id"]
+)
+def test_values_outside_the_export_envelope_are_leakage_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str, unsafe_value: str
+) -> None:
+    workspace, registry = registered_workspace(tmp_path)
+    registry.register(ClientWorkspace(workspace_id="client-beta", name="Client Beta", workspace_type="client_service"))
+    read_model = report_module.build_owner_opportunity_read_model(
+        "evaluate", payload(), workspace=workspace, registry=registry
+    ).to_dict()
+    opportunity = read_model["opportunities"][0]
+    text = f"Follow up with {unsafe_value}"
+    if field == "run_id":
+        read_model["run_id"] = unsafe_value
+    elif field in {"evidence_gaps", "blockers"}:
+        opportunity[field] = [text]
+    elif field == "ranking":
+        opportunity[field] = {"score": 0.5, "authority": text}
+    else:
+        opportunity[field] = text
+    monkeypatch.setattr(
+        report_module,
+        "build_owner_opportunity_read_model",
+        lambda *args, **kwargs: SimpleNamespace(to_dict=lambda: read_model),
+    )
+
+    with pytest.raises(ClientSafeProductOpportunityReportError) as exc_info:
+        build_client_safe_product_opportunity_report("evaluate", payload(), workspace=workspace, registry=registry)
+
+    assert unsafe_value not in str(exc_info.value)
+
+
+def test_foreign_workspace_id_in_candidate_name_is_rejected(tmp_path: Path) -> None:
+    workspace, registry = registered_workspace(tmp_path)
+    registry.register(ClientWorkspace(workspace_id="client-beta", name="Client Beta", workspace_type="client_service"))
+    unsafe = payload()
+    unsafe["candidates"][0]["name"] = "Desk lamp sourced for client-beta"
+
+    with pytest.raises(ClientSafeProductOpportunityReportError, match="sensitive_value_rejected"):
+        build_client_safe_product_opportunity_report("evaluate", unsafe, workspace=workspace, registry=registry)
