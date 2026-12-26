@@ -133,3 +133,55 @@ def test_opportunities_failure_is_unavailable_and_bounded(
     }
     assert len(response.text) < 512
     assert "/private/server/path" not in response.text
+
+
+def _store_with_records(monkeypatch: pytest.MonkeyPatch, product: str, count: int):
+    from simulation import calibration
+
+    store = calibration.CalibrationStore()
+    for _ in range(count):
+        store.record(product, predicted=1.5, actual=1.2)
+    monkeypatch.setattr(calibration, "calibration_store", store)
+    return store
+
+
+def test_calibration_counts_reach_beyond_the_five_most_active_products(monkeypatch: pytest.MonkeyPatch) -> None:
+    from core import intelligence_loop
+    from core.signals import signal_engine
+
+    store = _store_with_records(monkeypatch, "sixth", 5)
+    for index in range(5):
+        for _ in range(6):
+            store.record(f"busier-{index}", predicted=1.5, actual=1.2)
+    for _ in range(4):
+        store.record("thin", predicted=1.5, actual=1.2)
+    monkeypatch.setattr(signal_engine, "get", lambda **_: [
+        {"product": "sixth", "score": 0.9}, {"product": "thin", "score": 0.8}])
+
+    items = {i["product"]: i for i in portfolio_routes.opportunities(limit=5)["opportunities"]}
+
+    assert (items["sixth"]["calibrated"], items["sixth"]["calibration_records"]) == (True, 5)
+    assert (items["thin"]["calibrated"], items["thin"]["calibration_records"]) == (False, 4)
+    assert intelligence_loop._is_calibrated("sixth") is True
+    assert intelligence_loop._is_calibrated("thin") is False
+    assert len(store.summary()["by_product"]) == 5
+
+
+def test_opportunities_reads_real_calibration_records(monkeypatch: pytest.MonkeyPatch) -> None:
+    from core.signals import signal_engine
+
+    _store_with_records(monkeypatch, "offline-widget", 5)
+    monkeypatch.setattr(signal_engine, "get", lambda **_: [{"product": "offline-widget", "score": 0.9}])
+
+    (item,) = portfolio_routes.opportunities(limit=5)["opportunities"]
+
+    assert (item["calibrated"], item["calibration_records"]) == (True, 5)
+
+
+def test_intelligence_loop_sees_a_calibrated_product(monkeypatch: pytest.MonkeyPatch) -> None:
+    from core import intelligence_loop
+
+    _store_with_records(monkeypatch, "offline-widget", 5)
+
+    assert intelligence_loop._is_calibrated("offline-widget") is True
+    assert intelligence_loop._is_calibrated("never-recorded") is False
