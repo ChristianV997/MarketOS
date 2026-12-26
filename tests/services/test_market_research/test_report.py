@@ -412,6 +412,24 @@ def test_cross_pillar_conflict_is_distinct_from_alias_notes():
     assert result.client_safe_export_status == "ready_for_trustos_review"
 
 
+def test_same_currency_prices_without_units_remain_blocked_downstream():
+    public_market = {
+        "evidence_mode": "sanitized_report",
+        "candidate_results": [{
+            "candidate_id": "c1",
+            "observed_at": "2026-09-21",
+            "evidence": [
+                {"source_ref": "market-a", "price": "10", "currency": "USD"},
+                {"source_ref": "market-b", "price": "12", "currency": "USD"},
+            ],
+        }],
+    }
+    result = build_market_research_report(_bound_request(public_market_benchmark_report=public_market))
+
+    assert "evidence_conflict" in result.blockers
+    assert any("explicit unit" in note for note in result.source_conflicts)
+
+
 def test_missing_and_explicit_zero_shipping_remain_distinct():
     missing = build_market_research_report(_bound_request(supplier_report=_SUPPLIER))
     explicit_zero = {

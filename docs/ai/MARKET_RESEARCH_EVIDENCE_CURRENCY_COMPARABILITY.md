@@ -31,5 +31,11 @@ legacy dimensionless numeric callers. New report consumers must use the strict
 `compare_field_observations` result and inspect its state before treating a
 value as reconciled.
 
+The legacy `deterministic_conflicts` projection also retains
+`insufficient-evidence` results with at least two supplied values, so
+downstream `evidence_conflict` gates remain closed when comparison is
+unresolved. These findings retain their status and have no inferred delta;
+missing values and single supplied values do not by themselves create a conflict.
+
 All output remains fixture/manual/offline evidence. It is not supplier proof,
 legal clearance, promotion approval, launch authorization, or live validation.

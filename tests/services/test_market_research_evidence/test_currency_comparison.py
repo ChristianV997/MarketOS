@@ -12,6 +12,7 @@ from services.market_research_evidence import (
     compare_field_observations,
 )
 from services.market_research_evidence.schemas import EvidenceProvenance, FieldObservation
+from services.market_research_evidence.conflict import comparison_has_issue
 
 
 def _provenance(source_ref: str, *, freshness_status: str = "supplied") -> EvidenceProvenance:
@@ -208,6 +209,27 @@ def test_unknown_unit_is_insufficient_evidence_not_comparable():
 
     assert result.status == "insufficient-evidence"
     assert result.delta is None
+
+
+@pytest.mark.parametrize("unit", [None, "", "unknown"])
+@pytest.mark.parametrize("second_price", ["10", "12"])
+def test_unresolved_money_comparison_blocks_without_inventing_a_unit(unit, second_price):
+    result = _status(
+        _observation("10", "supplier-a", unit=unit, field="price"),
+        _observation(second_price, "supplier-b", unit=unit, field="price"),
+    )
+
+    assert result.status == "insufficient-evidence"
+    assert result.delta is None
+    assert result.unit is None
+    assert comparison_has_issue(result)
+
+
+def test_single_supplied_value_is_not_a_conflict():
+    result = _status(_observation(MISSING, "supplier-a"), _observation("0", "supplier-b"))
+
+    assert result.status == "insufficient-evidence"
+    assert not comparison_has_issue(result)
 
 
 def test_conflicting_typed_money_metadata_fails_closed():

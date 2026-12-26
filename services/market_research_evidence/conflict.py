@@ -371,8 +371,16 @@ def compare_field_observations(
 
 
 def comparison_has_issue(result: ConflictFinding) -> bool:
-    """Return whether a comparison blocks treating values as reconciled."""
-    return result.status in _COMPARISON_ISSUES
+    """Keep unresolved multi-value comparisons visible to downstream gates.
+
+    A lone supplied value (or missing versus zero) is not a conflict. Two
+    supplied values that cannot be compared must not look reconciled merely
+    because strict comparison could not compute a delta.
+    """
+    return result.status in _COMPARISON_ISSUES or (
+        result.status == "insufficient-evidence"
+        and sum(not _is_missing(item["value"]) for item in result.observations) >= 2
+    )
 
 
 __all__ = [
