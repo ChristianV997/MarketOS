@@ -366,10 +366,12 @@ def _run_budget_scaling() -> dict[str, Any]:
         apply_scaling_decisions, compute_scaling_decisions)
     decisions = compute_scaling_decisions()
     result = apply_scaling_decisions(decisions)
+    refused = set(result.get("not_actuated", []))
     with _campaign_state_lock:
         for d in decisions:
             artifact = _campaign_artifacts.get(d["campaign_id"])
-            if artifact is not None:
+            # A budget the platform did not accept is not the campaign's budget.
+            if artifact is not None and d["campaign_id"] not in refused:
                 artifact.budget = d["new_budget"]
     kills = sum(1 for d in decisions if d["action"] == "kill")
     ups   = sum(1 for d in decisions if d["action"] == "scale_up")

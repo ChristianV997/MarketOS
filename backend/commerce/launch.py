@@ -191,7 +191,10 @@ class LaunchExecutor:
             )
             return plan, outcome
 
+        from backend.integrations import tiktok_ads
         from backend.risk.gate import spend_lock
+        # The built-in backend against simulated TikTok spends nothing.
+        live = self._injected_provider or not tiktok_ads._DRY_RUN
         with spend_lock:
             state = _get_launch_state(plan)
             campaign_id = str(getattr(state, "campaign_id", "") or "")
@@ -207,8 +210,8 @@ class LaunchExecutor:
             if campaign_id and saved > 0:
                 budget = min(budget, saved)
             if not campaign_id:
-                from backend.risk.gate import check_spend
-                gate = check_spend(plan.budget)
+                from backend.risk.gate import check_caps, check_spend
+                gate = (check_spend if live else check_caps)(plan.budget)
                 if not gate["allowed"]:
                     raise RuntimeError(f"risk_gate_blocked: {gate['reason']}")
                 budget = min(plan.budget, gate["adjusted_amount"])
@@ -217,8 +220,9 @@ class LaunchExecutor:
                 if global_risk_engine.kill_switch_active:
                     raise RuntimeError("risk_gate_blocked: kill switch active")
                 # Finishing a half-built campaign is still a launch.
-                from backend.risk.gate import require_live_approval
-                require_live_approval()
+                if live:
+                    from backend.risk.gate import require_live_approval
+                    require_live_approval()
 
             if not campaign_id:
                 campaign_response = self.create_campaign(name=plan.campaign_name, budget=budget)
@@ -227,8 +231,7 @@ class LaunchExecutor:
                     _save_launch_state(bundle, plan, status="campaign_failed", error="campaign provider returned no campaign_id")
                     raise RuntimeError("campaign provider returned no campaign_id")
                 _save_launch_state(bundle, plan, status="campaign_created", campaign_id=campaign_id, budget=budget)
-                from backend.integrations import tiktok_ads
-                if self._injected_provider or not tiktok_ads._DRY_RUN:
+                if live:
                     from backend.risk.gate import record_spend
                     record_spend(budget)
 

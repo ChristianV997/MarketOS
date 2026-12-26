@@ -29,6 +29,12 @@ def live_tiktok(monkeypatch):
 
     sent: list[str] = []
 
+    def read_budget(*_args, **_kwargs):
+        rows = [{"campaign_id": "1", "budget": 10.0}]
+        return type("Resp", (), {"code": 0, "message": "OK", "data": {"list": rows}})()
+
+    monkeypatch.setattr(CampaignCreationApi, "campaign_get", read_budget)
+
     def record(name):
         def call(*_args, **_kwargs):
             sent.append(name)
@@ -45,12 +51,28 @@ def live_tiktok(monkeypatch):
 
 @pytest.fixture
 def live_meta(monkeypatch):
-    """A live Meta client; any SDK use would be recorded."""
+    """A live Meta client whose ad set has a budget of 10; writes are recorded."""
     sent: list[str] = []
+
+    class Stub:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def api_get(self, fields):
+            return {"daily_budget": "1000"}
+
+        def api_update(self, params):
+            sent.append(f"update {params}")
+
+        def api_create(self, **_kwargs):
+            sent.append("create")
+
+    for name in ("Campaign", "AdSet", "Ad"):
+        monkeypatch.setattr(meta_ads_client, name, Stub)
     monkeypatch.setattr(meta_ads_client, "_is_dry_run", lambda: False)
     monkeypatch.setattr(meta_ads_client, "_live", lambda: True)
     monkeypatch.setattr(meta_ads_client, "_ensure_api", lambda: sent.append("sdk_init"))
-    monkeypatch.setattr(meta_ads_client, "_call_with_guards", lambda label, _fn, **_k: sent.append(label))
+    monkeypatch.setattr(meta_ads_client, "_call_with_guards", lambda _label, fn, **_k: fn())
     return sent
 
 
@@ -90,7 +112,25 @@ def test_meta_creates_nothing(live_meta):
 def test_meta_can_still_pause_and_cut(live_meta):
     assert meta_ads_client.pause_campaign("1") is True
     assert meta_ads_client.update_ad_set_budget("1", 5.0, current_budget=10.0) is True
-    assert "1" in live_meta
+    assert live_meta == ["sdk_init", "update {'status': 'PAUSED'}", "sdk_init", "update {'daily_budget': 500}"]
+
+
+@pytest.mark.parametrize("new, recorded", [(15.0, 20.0), (float("nan"), 20.0), (5.0, float("inf"))])
+def test_a_cut_that_would_raise_the_platform_budget_is_refused(live_tiktok, live_meta, new, recorded):
+    """The platform holds 10, whatever our stale or bad record says."""
+    assert tiktok_ads.scale_budget("1", new, current_budget=recorded) is False
+    assert meta_ads_client.update_ad_set_budget("1", new, current_budget=recorded) is False
+    assert live_tiktok == []
+    assert [entry for entry in live_meta if entry != "sdk_init"] == []
+
+
+def test_a_cut_is_refused_when_the_platform_budget_cannot_be_read(live_tiktok, live_meta, monkeypatch):
+    monkeypatch.setattr(tiktok_ads, "_platform_budget", lambda _id: None)
+    monkeypatch.setattr(meta_ads_client, "_platform_daily_budget", lambda _id: None)
+
+    assert tiktok_ads.scale_budget("1", 5.0, current_budget=10.0) is False
+    assert meta_ads_client.update_ad_set_budget("1", 5.0, current_budget=10.0) is False
+    assert live_tiktok == []
 
 
 def test_adobe_refuses_a_scale_up_only(monkeypatch):
@@ -99,10 +139,72 @@ def test_adobe_refuses_a_scale_up_only(monkeypatch):
     monkeypatch.setattr(adobe_ajo, "_patch_campaign", lambda _id, payload: patched.append(payload) or {})
 
     assert adobe_ajo.apply_decision("c1", "scale")["error"] == "live_action_not_approved"
+    assert adobe_ajo.scale_campaign("c1", budget_multiplier=1.0)["error"] == "live_action_not_approved"
     adobe_ajo.apply_decision("c1", "scale", budget_multiplier=0.5)
     adobe_ajo.apply_decision("c1", "pause")
 
     assert patched == [{"budgetMultiplier": 0.5}, {"status": "STOPPED"}]
+
+
+def test_kill_switch_does_not_block_an_adobe_cut(monkeypatch, open_caps):
+    patched: list[dict] = []
+    monkeypatch.setattr(adobe_ajo, "_is_configured", lambda: True)
+    monkeypatch.setattr(adobe_ajo, "_patch_campaign", lambda _id, payload: patched.append(payload) or {})
+    monkeypatch.setenv("MARKETOS_KILL_SWITCH", "1")
+
+    adobe_ajo.scale_campaign("c1", budget_multiplier=0.5)
+
+    assert patched == [{"budgetMultiplier": 0.5}]
+
+
+def test_a_refused_budget_is_not_recorded_as_the_campaigns_budget(monkeypatch):
+    from types import SimpleNamespace
+
+    from backend.optimization import budget_scaling
+    from orchestrator import main
+
+    refused, accepted = SimpleNamespace(budget=10.0), SimpleNamespace(budget=10.0)
+    monkeypatch.setattr(main, "_campaign_artifacts", {"a": refused, "b": accepted})
+    monkeypatch.setattr(budget_scaling, "compute_scaling_decisions", lambda: [
+        {"campaign_id": "a", "action": "scale_up", "new_budget": 20.0},
+        {"campaign_id": "b", "action": "scale_down", "new_budget": 5.0}])
+    monkeypatch.setattr(budget_scaling, "apply_scaling_decisions",
+                        lambda _decisions: {"not_actuated": ["a"]})
+
+    main._run_budget_scaling.__wrapped__()
+
+    assert (refused.budget, accepted.budget) == (10.0, 5.0)
+
+
+def test_simulated_commerce_launch_needs_no_approval(monkeypatch):
+    from backend.commerce import launch
+    from tests.test_commerce_launch_spend_gate import _bundle
+
+    monkeypatch.setattr(tiktok_ads, "_DRY_RUN", True)
+    monkeypatch.setattr(launch, "_get_launch_state", lambda _plan: None)
+    monkeypatch.setattr(launch, "_save_launch_state", lambda *a, **k: None)
+    monkeypatch.setattr(launch, "_register_campaign_lineage", lambda *a, **k: None)
+
+    plan, _outcome = launch.LaunchExecutor().execute(_bundle(), budget=20.0, dry_run=False)
+
+    assert plan.status == "launched"
+
+
+def test_a_mixed_transaction_refuses_only_the_live_leg(monkeypatch):
+    from backend.launch import orchestrator
+    from backend.orchestration.transaction import LaunchTransaction
+
+    monkeypatch.setattr(orchestrator, "_platform_is_live", lambda platform: platform == "tiktok")
+    calls: list[str] = []
+
+    def launcher(name):
+        return lambda *a: calls.append(name) or {"platform": name, "status": "live",
+                                                 "campaign_id": name, "budget": 1.0}
+
+    tx = LaunchTransaction(launchers={"tiktok": launcher("tiktok"), "meta": launcher("meta")})
+    result = tx.execute({"product": "widget"}, budget_daily=10, platforms=("tiktok", "meta"))
+
+    assert (result.status, calls) == ("partial", ["meta"])
 
 
 def test_direct_platform_helpers_send_nothing(monkeypatch):

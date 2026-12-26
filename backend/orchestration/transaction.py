@@ -125,9 +125,11 @@ class LaunchTransaction:
                 pass
             # Kill switch and daily cap apply here as on every other launch path.
             # A live launch also needs approval; a simulated one only meets the caps.
+            # With a mix, only the live legs are refused (in _launch).
             from backend.launch.orchestrator import _platform_is_live
-            from backend.risk.gate import check_caps, check_spend
-            check = check_spend if any(map(_platform_is_live, healthy)) else check_caps
+            from backend.risk.gate import check_caps, check_spend, require_live_approval
+            live_platforms = [p for p in healthy if _platform_is_live(p)]
+            check = check_spend if live_platforms == healthy else check_caps
             gate = check(budget_daily)
             if not gate["allowed"]:
                 event_store.append(wid, "workflow_failed", workflow="launch_tx",
@@ -146,6 +148,8 @@ class LaunchTransaction:
 
             def _launch(platform: str) -> None:
                 try:
+                    if platform in live_platforms:
+                        require_live_approval()
                     res = self._launchers[platform](
                         product, page_url, budgets[platform],
                         ad_copy.get(platform) or {})

@@ -106,7 +106,9 @@ not the service module's.
 exists yet. `check_spend()` and the TikTok, Meta and Adobe clients therefore
 refuse to create ads or raise a budget on a live account
 (`live_action_not_approved`), whatever the `*_DRY_RUN` flags say. Pausing and
-budget cuts still work. Turning this on means giving that function an approval
+budget cuts still work. A TikTok or Meta cut goes through only if the budget
+read back from the platform is at least the new one, because the locally
+recorded budget can be stale. Turning this on means giving that function an approval
 to check, not adding a flag.
 
 ## What "live" actually means today, module by module

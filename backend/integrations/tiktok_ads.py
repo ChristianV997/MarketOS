@@ -31,6 +31,7 @@ Production activation: set TIKTOK_DRY_RUN=false and supply:
 from __future__ import annotations
 
 import logging
+import math
 import os
 import time
 from contextlib import nullcontext
@@ -295,6 +296,23 @@ def pause_campaign(campaign_id: str) -> bool:
     return True
 
 
+def _platform_budget(campaign_id: str) -> float | None:
+    """The campaign's budget as TikTok holds it, or None when it cannot be read."""
+    try:
+        from business_api_client.api.campaign_creation_api import CampaignCreationApi
+        from business_api_client.models.filtering_campaign_get import FilteringCampaignGet
+
+        rows = _unwrap(CampaignCreationApi().campaign_get(
+            os.getenv("TIKTOK_ADVERTISER_ID", ""), os.environ["TIKTOK_ACCESS_TOKEN"],
+            filtering=FilteringCampaignGet(campaign_ids=[campaign_id]),
+        ))["data"].get("list", [])
+        return next((float(row["budget"]) for row in rows
+                     if str(row.get("campaign_id")) == str(campaign_id)), None)
+    except Exception as exc:
+        _log.warning("tiktok_budget_read_failed id=%s error_type=%s", campaign_id, type(exc).__name__)
+        return None
+
+
 @safe_call(default=False)
 def scale_budget(campaign_id: str, new_budget: float, current_budget: float = 0.0) -> bool:
     """Update campaign daily budget for scaling winners.
@@ -309,6 +327,9 @@ def scale_budget(campaign_id: str, new_budget: float, current_budget: float = 0.
     conservative choice, since it treats the full new_budget as newly
     committed rather than under-counting.
     """
+    if not (math.isfinite(new_budget) and math.isfinite(current_budget)):
+        _log.warning("budget_scale_refused id=%s reason=non_finite_budget", campaign_id)
+        return False
     delta = max(0.0, new_budget - current_budget)
     from backend.risk.gate import spend_lock
     with spend_lock if delta > 0 else nullcontext():
@@ -322,6 +343,16 @@ def scale_budget(campaign_id: str, new_budget: float, current_budget: float = 0.
                 return False
             committed_delta = gate["adjusted_amount"]
             new_budget = current_budget + committed_delta
+
+        if not _DRY_RUN:
+            from backend.risk.gate import live_action_approved
+            if not live_action_approved():
+                # current_budget is our own record and can be stale, so a cut
+                # is only a cut if TikTok's budget says so.
+                actual = _platform_budget(campaign_id)
+                if actual is None or not 0 < new_budget <= actual:
+                    _log.warning("budget_scale_refused id=%s reason=not_a_verified_cut", campaign_id)
+                    return False
 
         _post("/campaign/update/", {
             "advertiser_id": os.getenv("TIKTOK_ADVERTISER_ID", ""),

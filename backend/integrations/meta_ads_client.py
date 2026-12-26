@@ -7,6 +7,7 @@ chain around each live call are all unchanged — only the "make the actual
 API call" leaf inside each function was swapped.
 """
 import logging
+import math
 import os
 from contextlib import nullcontext
 import datetime
@@ -144,14 +145,27 @@ def pause_campaign(campaign_id: str) -> bool:
     return ok
 
 
+def _platform_daily_budget(ad_set_id: str) -> float | None:
+    """The ad set's daily budget as Meta holds it, or None when it cannot be read."""
+    try:
+        obj = _call_with_guards(ad_set_id, lambda: AdSet(ad_set_id).api_get(fields=["daily_budget"]))
+        return int(obj["daily_budget"]) / 100
+    except Exception as exc:
+        _log.warning("meta_budget_read_failed id=%s error_type=%s", ad_set_id, type(exc).__name__)
+        return None
+
+
 @safe_call(default=False)
 def update_ad_set_budget(ad_set_id: str, new_budget: float, current_budget: float = 0.0) -> bool:
     """Update an ad set's daily budget for scaling winners — Meta's mirror
     of tiktok_ads.scale_budget(), same shape and same risk-gate treatment:
     only the incremental increase over *current_budget* is gated/recorded
     as new spend commitment; a scale-down/kill is never blocked."""
+    if not (math.isfinite(new_budget) and math.isfinite(current_budget)):
+        _log.warning("meta_budget_scale_refused id=%s reason=non_finite_budget", ad_set_id)
+        return False
     delta = max(0.0, new_budget - current_budget)
-    from backend.risk.gate import spend_lock
+    from backend.risk.gate import live_action_approved, spend_lock
     with spend_lock if delta > 0 else nullcontext():
         committed_delta = delta
         if not _is_dry_run() and delta > 0:
@@ -169,6 +183,13 @@ def update_ad_set_budget(ad_set_id: str, new_budget: float, current_budget: floa
             ok = True
         else:
             _ensure_api()
+            if not live_action_approved():
+                # current_budget is our own record and can be stale, so a cut
+                # is only a cut if Meta's budget says so.
+                actual = _platform_daily_budget(ad_set_id)
+                if actual is None or not 0 < new_budget <= actual:
+                    _log.warning("meta_budget_scale_refused id=%s reason=not_a_verified_cut", ad_set_id)
+                    return False
             _call_with_guards(ad_set_id, lambda: AdSet(ad_set_id).api_update(
                 params={"daily_budget": int(round(new_budget * 100))},
             ))
