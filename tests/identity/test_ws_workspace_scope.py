@@ -94,6 +94,7 @@ class FakeRepository:
 @dataclass(frozen=True)
 class FakeEnvelope:
     payload: dict
+    workspace_id: str | None = None
 
     def envelope_json(self) -> str:
         return json.dumps(self.payload, sort_keys=True)
@@ -103,7 +104,7 @@ def _event(event_id: str, workspace_id: str | None = None) -> FakeEnvelope:
     payload: dict[str, Any] = {"event_id": event_id, "type": "runtime.snapshot"}
     if workspace_id is not None:
         payload["workspace_id"] = workspace_id
-    return FakeEnvelope(payload)
+    return FakeEnvelope(payload, workspace_id)
 
 
 class FakeReplay:
@@ -125,6 +126,15 @@ class FakeBroker:
     def consume(self, topic: str = "ws", consumer_name: str = "ws_consumer", limit: int = 1000) -> list[FakeEnvelope]:
         self.consume_calls += 1
         return self._batches.pop(0) if self._batches else []
+
+    def subscribe_live(self, access):
+        return self
+
+    def drain(self):
+        return self.consume()
+
+    def unsubscribe_live(self, subscription):
+        pass
 
 
 class FakeWebSocket:
@@ -153,6 +163,9 @@ class FakeWebSocket:
 
     async def close(self, code: int = 1000) -> None:
         self.close_codes.append(code)
+
+    async def receive(self):
+        await asyncio.Future()
 
     async def send_text(self, text: str) -> None:
         self.sent.append(text)

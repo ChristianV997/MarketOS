@@ -62,11 +62,20 @@ class RecorderBroker:
         pending, self._pending = self._pending, []
         return pending
 
+    def subscribe_live(self, access):
+        return self
+
+    def drain(self):
+        return self.consume()
+
+    def unsubscribe_live(self, subscription):
+        pass
+
 
 class SyntheticEnvelope:
-    def __init__(self, body: dict) -> None:
+    def __init__(self, body: dict, *, workspace_id: str) -> None:
         self._text = json.dumps(body)
-        self.payload = body  # mirrors EventEnvelope.payload, which carries the server-set scope
+        self.workspace_id = workspace_id
 
     def envelope_json(self) -> str:
         return self._text
@@ -124,7 +133,7 @@ def broker_and_replay(monkeypatch):
     # the submodule, so a dotted-string target would resolve to the instance instead.
     broker_module = importlib.import_module("backend.pubsub.broker")
     replay_module = importlib.import_module("backend.runtime.replay_store")
-    broker = RecorderBroker(SyntheticEnvelope(LIVE))
+    broker = RecorderBroker(SyntheticEnvelope(LIVE, workspace_id=OWNER_ALICE))
     replay = FakeReplayStore(REPLAY)
     monkeypatch.setattr(broker_module, "broker", broker)
     monkeypatch.setattr(replay_module, "runtime_replay_store", replay)

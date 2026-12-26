@@ -11,6 +11,7 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from backend.identity.workspaces import WORKSPACE_ID_PATTERN, WorkspaceAccess
 from backend.events.schemas import (
     LEGACY_SNAPSHOT,
     LEGACY_TICK,
@@ -42,22 +43,14 @@ class EventEnvelope:
     correlation_id: str | None = None
     sequence_id: int | None = None
     replay_hash: str | None = None
+    # Authority is separate from the arbitrary payload. Legacy events are unscoped.
+    workspace_id: str | None = None
 
     def payload_json(self) -> str:
         return json.dumps(self.payload, default=str)
 
     def envelope_json(self) -> str:
-        return json.dumps({
-            "event_id": self.event_id,
-            "type": self.type,
-            "ts": self.ts,
-            "source": self.source,
-            "event_version": self.event_version,
-            "correlation_id": self.correlation_id,
-            "sequence_id": self.sequence_id,
-            "replay_hash": self.replay_hash,
-            **self.payload,
-        }, default=str)
+        return json.dumps(self.envelope_dict(), default=str)
 
     def envelope_dict(self) -> dict[str, Any]:
         return {
@@ -70,7 +63,54 @@ class EventEnvelope:
             "sequence_id": self.sequence_id,
             "replay_hash": self.replay_hash,
             **self.payload,
+            **({"workspace_id": self.workspace_id} if self.workspace_id is not None else {}),
         }
+
+
+def workspace_id_from_access(access: WorkspaceAccess) -> str:
+    """Accept only a server-resolved membership, never a payload selector."""
+    if (
+        not isinstance(access, WorkspaceAccess)
+        or not isinstance(access.workspace_id, str)
+        or WORKSPACE_ID_PATTERN.fullmatch(access.workspace_id) is None
+    ):
+        raise ValueError("valid workspace access required")
+    return access.workspace_id
+
+
+class LiveSubscriptionOverflow(Exception):
+    """A slow subscriber lost its bounded live buffer and must reconnect."""
+
+
+class LiveSubscription:
+    """Independent bounded buffer; never drains another subscriber's events."""
+
+    def __init__(self, workspace_id: str, capacity: int = 1000):
+        self.workspace_id = workspace_id
+        self._capacity = capacity
+        self._items: deque[EventEnvelope] = deque()
+        self._lock = threading.Lock()
+        self._overflowed = False
+
+    def _push(self, env: EventEnvelope) -> None:
+        if env.workspace_id != self.workspace_id:
+            return
+        with self._lock:
+            if self._overflowed:
+                return
+            if len(self._items) >= self._capacity:
+                self._items.clear()
+                self._overflowed = True
+                return
+            self._items.append(env)
+
+    def drain(self) -> list[EventEnvelope]:
+        with self._lock:
+            if self._overflowed:
+                raise LiveSubscriptionOverflow()
+            items = list(self._items)
+            self._items.clear()
+            return items
 
 
 def _new_id() -> str:
@@ -128,9 +168,21 @@ class PubSubBroker:
     def __init__(self, replay_size: int = 200):
         self.replay = ReplayBuffer(max_size=replay_size)
         self._lock = threading.Lock()
-        self._live: deque[EventEnvelope] = deque()
+        # Legacy consume() buffer is bounded even when only live subscriptions exist.
+        self._live: deque[EventEnvelope] = deque(maxlen=1000)
         self._sequence = 0
         self._subscribers: dict[str, Callable[[dict[str, Any]], None]] = {}
+        self._live_subscriptions: set[LiveSubscription] = set()
+
+    def subscribe_live(self, access: WorkspaceAccess) -> LiveSubscription:
+        subscription = LiveSubscription(workspace_id_from_access(access))
+        with self._lock:
+            self._live_subscriptions.add(subscription)
+        return subscription
+
+    def unsubscribe_live(self, subscription: LiveSubscription) -> None:
+        with self._lock:
+            self._live_subscriptions.discard(subscription)
 
     def _next_sequence(self) -> int:
         with self._lock:
@@ -166,9 +218,24 @@ class PubSubBroker:
         payload: dict[str, Any],
         source: str = "system",
         correlation_id: str | None = None,
+        *,
+        workspace_access: WorkspaceAccess | None = None,
     ) -> str:
+        """Publish globally, or live-only to a server-resolved workspace.
 
+        Scoped callers must authorize the data against the supplied membership.
+        Scoped events never enter legacy unscoped streams, callbacks or replay.
+        """
+
+        # Only trusted server code may pass the access resolved by the identity layer.
+        # A workspace_id in payload is never used for routing or authorization.
+        workspace_id = (
+            workspace_id_from_access(workspace_access) if workspace_access is not None else None
+        )
         payload_data = dict(payload)
+        if workspace_id is not None:
+            # Bind the wire representation and hash to the same trusted scope.
+            payload_data["workspace_id"] = workspace_id
         sequence_id = payload_data.get("sequence_id")
         if sequence_id is None:
             sequence_id = self._next_sequence()
@@ -198,23 +265,30 @@ class PubSubBroker:
             correlation_id=correlation_id or payload_data.get("correlation_id"),
             sequence_id=sequence_id,
             replay_hash=replay_hash,
+            workspace_id=workspace_id,
         )
 
-        try:
-            from core.stream import publish as _stream_publish
-            _stream_publish(payload_data)
-        except Exception as exc:
-            _log.warning(
-                "broker_stream_publish_failed type=%s error=%s",
-                event_type,
-                exc,
-            )
+        # Scoped events are live-only until the legacy sinks support scoped reads.
+        if workspace_id is None:
+            try:
+                from core.stream import publish as _stream_publish
+                _stream_publish(payload_data)
+            except Exception as exc:
+                _log.warning(
+                    "broker_stream_publish_failed type=%s error=%s",
+                    event_type,
+                    exc,
+                )
 
         with self._lock:
-            self._live.append(env)
-            subscribers = list(self._subscribers.values())
+            if workspace_id is None:
+                self._live.append(env)
+            for subscription in self._live_subscriptions:
+                subscription._push(env)
+            subscribers = list(self._subscribers.values()) if workspace_id is None else []
 
-        self.replay.record(env)
+        if workspace_id is None:
+            self.replay.record(env)
 
         if subscribers:
             event = env.envelope_dict()
@@ -228,15 +302,16 @@ class PubSubBroker:
                         exc,
                     )
 
-        try:
-            from backend.runtime.replay_store import runtime_replay_store
-            runtime_replay_store.append(env)
-        except Exception as exc:
-            _log.warning(
-                "broker_replay_store_append_failed type=%s error=%s",
-                event_type,
-                exc,
-            )
+        if workspace_id is None:
+            try:
+                from backend.runtime.replay_store import runtime_replay_store
+                runtime_replay_store.append(env)
+            except Exception as exc:
+                _log.warning(
+                    "broker_replay_store_append_failed type=%s error=%s",
+                    event_type,
+                    exc,
+                )
 
         return env.event_id
 
