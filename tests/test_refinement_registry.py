@@ -85,6 +85,24 @@ def test_invalid_shape_is_refused_and_preserved(tmp_path, name, payload):
     assert path.read_bytes() == raw
 
 
+def test_unknown_section_is_refused_and_preserved(tmp_path):
+    path = tmp_path / "refinement.json"
+    raw = json.dumps({
+        "gap_analyses": {},
+        "import_plans": {},
+        "templates": {},
+        "comparisons": {},
+        "future_section": {"version": 1, "record": "preserve-me"},
+    }).encode("utf-8")
+    path.write_bytes(raw)
+    registry = RefinementRegistry(path)
+    assert registry.load_error == "registry_invalid"
+    assert registry.list_gap_analyses() == []
+    with pytest.raises(RegistryPersistenceError, match="registry_writes_blocked"):
+        registry.register_gap_analysis(_gap("new"))
+    assert path.read_bytes() == raw
+
+
 def test_unreadable_registry_is_refused_and_not_overwritten(tmp_path, monkeypatch):
     path = tmp_path / "refinement.json"
     original = json.dumps({"gap_analyses": {"a": VALID_GAP}}).encode("utf-8")
