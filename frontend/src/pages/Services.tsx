@@ -66,22 +66,16 @@ function UnitEconomicsForm() {
 
 function EcommerceOperatorForm() {
   const [product, setProduct] = useState("Widget");
-  const [roas, setRoas] = useState(2.0);
   const mutation = useEcommerceOperator();
 
   return (
     <Card>
       <p className="text-sm font-semibold text-zinc-200 mb-3">E-commerce Operator</p>
-      <div className="grid grid-cols-2 gap-3">
-        <Field label="Product">
-          <input className={inputCls} value={product} onChange={(e) => setProduct(e.target.value)} />
-        </Field>
-        <Field label="ROAS">
-          <input className={inputCls} type="number" step="0.1" value={roas} onChange={(e) => setRoas(Number(e.target.value))} />
-        </Field>
-      </div>
+      <Field label="Product">
+        <input className={inputCls} value={product} onChange={(e) => setProduct(e.target.value)} />
+      </Field>
       <button
-        onClick={() => { captureEvent("service_run", { module: "ecommerce_operator" }); mutation.mutate({ product, roas }); }}
+        onClick={() => { captureEvent("service_run", { module: "ecommerce_operator" }); mutation.mutate({ product }); }}
         disabled={mutation.isPending}
         className="mt-3 px-3 py-1.5 text-xs bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg transition-colors disabled:opacity-50"
       >

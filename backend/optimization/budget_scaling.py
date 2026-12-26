@@ -221,11 +221,13 @@ def apply_scaling_decisions(decisions: list[dict]) -> dict[str, Any]:
 
     actuated = 0
     actuation_errors = 0
+    not_actuated: list[str] = []
     if is_live:
         from backend.optimization.budget_actuator import apply_decisions_live
         actuation = apply_decisions_live(decisions, adgroup_ids=_adgroup_ids())
         actuated = actuation["applied"]
         actuation_errors = actuation["errors"]
+        not_actuated = [r["campaign_id"] for r in actuation.get("results", []) if r["status"] == "error"]
 
     return {
         "status": "ok",
@@ -236,6 +238,7 @@ def apply_scaling_decisions(decisions: list[dict]) -> dict[str, Any]:
         "live": is_live,
         "actuated": actuated,
         "actuation_errors": actuation_errors,
+        "not_actuated": not_actuated,
     }
 
 

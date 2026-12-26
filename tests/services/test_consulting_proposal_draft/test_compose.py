@@ -464,3 +464,15 @@ def test_cli_does_not_record_caller_supplied_report_ids_as_completed():
     draft = json.loads(completed.stdout)
     assert "product_research:report_unavailable" in draft["scope"]["unknowns"]
     assert draft["status"] == "blocked"
+
+
+@pytest.mark.parametrize("field", ["scope", "assumptions", "missing_information"])
+@pytest.mark.parametrize("token", ["gho_abcdefghijklmnopqrstuvwxyz12", "AKIAABCDEFGHIJKLMNOP"])
+def test_secret_shaped_free_text_is_never_quoted_into_a_draft(authorities, field, token):
+    request = _request()
+    request[field] = f"note {token}" if field == "scope" else [f"note {token}"]
+
+    with pytest.raises(ConsultingProposalDraftError) as error:
+        _build(request, authorities)
+
+    assert token not in str(error.value)

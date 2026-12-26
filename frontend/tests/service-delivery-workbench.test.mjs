@@ -335,6 +335,20 @@ test("scale fixture exists for one hundred engagements", () => {
   assert.equal(scale.engagements[0].deliverables.length, 15);
 });
 
+test("mixed evidence classes are not labelled live validated (#450)", () => {
+  const cuesFor = (...classes) => deriveOperatorReviewCues({
+    evidence: classes.map((evidence_class) => ({ evidence_class })),
+    economics: {},
+    next_best_action: { owner: "operator", action: "review" },
+    eligibility: { data_inadequate: false },
+    financial_readiness: { ready: false },
+  });
+  for (const classes of [[], ["observed"], ["live_validated", "observed"], ["live_validated", "derived", "supplier_claimed"]]) {
+    assert.equal(cuesFor(...classes).evidence_not_live_validated, true, classes.join("+") || "none");
+  }
+  assert.equal(cuesFor("live_validated", "live_validated").evidence_not_live_validated, false);
+});
+
 test("fixture compose never reports success or live_validated", () => {
   const demo = buildDemoProjection();
   const view = composeWorkbenchViewModel({

@@ -3,6 +3,7 @@ import {
   useCampaigns, useGeo, useAccounts,
   useCampaignOverride, useTikTokLaunch,
 } from "@/lib/api";
+import { describeActionFailure } from "@/lib/apiRequest";
 import { cn, fmt, fmtK } from "@/lib/utils";
 import { Rocket, Globe, CreditCard, ChevronDown } from "lucide-react";
 
@@ -38,6 +39,11 @@ export default function Campaigns() {
 
   const override    = useCampaignOverride();
   const tikTokLaunch = useTikTokLaunch();
+  const lastControl = tikTokLaunch.submittedAt > override.submittedAt ? tikTokLaunch : override;
+  // The launch route answers 200 with status "error"/"partial" when nothing, or not everything, was created.
+  const launchResult = lastControl === tikTokLaunch ? tikTokLaunch.data : undefined;
+
+  const [launchProduct, setLaunchProduct] = useState("");
 
   const [overrideMenu, setOverrideMenu] = useState<string | null>(null);
 
@@ -53,15 +59,33 @@ export default function Campaigns() {
           <h1 className="text-sm font-semibold text-zinc-200">Campaigns</h1>
           <p className="text-xs text-zinc-600 mt-0.5">{campaigns.length} tracked · TikTok + AJO</p>
         </div>
-        <button
-          onClick={() => tikTokLaunch.mutate()}
-          disabled={tikTokLaunch.isPending}
-          className="flex items-center gap-1.5 px-3 py-1.5 text-xs bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg transition-colors disabled:opacity-50"
-        >
-          <Rocket size={12} />
-          {tikTokLaunch.isPending ? "Launching…" : "Launch TikTok"}
-        </button>
+        <div className="flex items-center gap-2">
+          <input
+            value={launchProduct}
+            onChange={(e) => setLaunchProduct(e.target.value)}
+            placeholder="Product to launch"
+            aria-label="Product to launch"
+            className="px-2 py-1.5 text-xs bg-white/[0.04] border border-white/[0.08] rounded-lg text-zinc-200"
+          />
+          <button
+            onClick={() => tikTokLaunch.mutate(launchProduct.trim())}
+            disabled={tikTokLaunch.isPending || !launchProduct.trim()}
+            className="flex items-center gap-1.5 px-3 py-1.5 text-xs bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg transition-colors disabled:opacity-50"
+          >
+            <Rocket size={12} />
+            {tikTokLaunch.isPending ? "Launching…" : "Launch TikTok"}
+          </button>
+        </div>
       </div>
+
+      {lastControl.isError && (
+        <p role="alert" className="text-xs text-red-300">{describeActionFailure(lastControl.error)}</p>
+      )}
+      {launchResult && launchResult.status !== "ok" && (
+        <p role="alert" className="text-xs text-red-300">
+          TikTok launch {launchResult.status === "partial" ? "incomplete" : "did not run"}: {String(launchResult.reason)}
+        </p>
+      )}
 
       {/* Campaign table */}
       <Card>
