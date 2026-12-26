@@ -81,10 +81,10 @@ def emit_worker_health(
         _log.warning("emit_worker_health_failed worker=%s error=%s", worker, exc)
 
 
-def emit_task_inventory(inv: dict) -> None:
+def emit_task_inventory(inv: dict, *, system_event: bool = False) -> None:
     """Emit a task inventory snapshot."""
     try:
-        _broker().emit_task_inventory(inv)
+        _broker().emit_task_inventory(inv, system_event=system_event)
     except Exception as exc:
         _log.warning("emit_task_inventory_failed error=%s", exc)
 
