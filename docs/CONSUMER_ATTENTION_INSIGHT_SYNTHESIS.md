@@ -16,7 +16,8 @@ Every theme, objection, hint, and question retains:
 - geography and language, or an explicit missing-context note
 - observation window and freshness
 - aggregate engagement, review, and view counts where they were supplied
-- evidence class (`fixture`, `manual_import`, `observed`, `stale`, `conflicting`, `unavailable`)
+- evidence class (`fixture`, `manual_import`, `observed`, `stale`, `conflicting`, `unavailable`). `observed` requires every contributing record to
+  be `observed`; other or mixed modes without a manual import are `unavailable`
 
 Ads, reviews, comments, and search trends stay in separate signal families.
 Contradictory observation values and opposing sentiment are preserved. Missing

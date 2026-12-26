@@ -150,6 +150,17 @@ def _counts(records: list[ConsumerAttentionEvidence]) -> dict[str, Any]:
     }
 
 
+def _mode_class(modes: set[str]) -> str:
+    """Label record modes; "observed" only when every record is observed."""
+    if modes <= {"fixture", "fixture_demo"}:
+        return "fixture"
+    if modes & {"manual_import", "manual_csv_import"}:
+        return "manual_import"
+    if modes == {"observed"}:
+        return "observed"
+    return "unavailable"
+
+
 def _evidence_class(records: list[ConsumerAttentionEvidence], *, conflicts: bool, window: Mapping[str, Any]) -> str:
     if not records:
         return "unavailable"
@@ -158,12 +169,7 @@ def _evidence_class(records: list[ConsumerAttentionEvidence], *, conflicts: bool
     freshness = set(window.get("freshness") or [])
     if "stale" in freshness or "future_dated" in freshness:
         return "stale" if "stale" in freshness else "future_dated"
-    modes = {record.evidence_mode for record in records}
-    if modes <= {"fixture", "fixture_demo"}:
-        return "fixture"
-    if modes & {"manual_import", "manual_csv_import"}:
-        return "manual_import"
-    return "observed"
+    return _mode_class({record.evidence_mode for record in records})
 
 
 def _duplicate_note(records: list[ConsumerAttentionEvidence]) -> tuple[str, ...]:
@@ -517,9 +523,7 @@ def build_consumer_attention_insights(
     if any(_conflicts(rows) for rows in grouped.values()):
         warnings.append("conflicting_consumer_observations")
     modes = {record.evidence_mode for record in records}
-    mode = evidence_mode
-    if modes:
-        mode = "fixture" if modes <= {"fixture", "fixture_demo"} else "manual_import" if modes & {"manual_import", "manual_csv_import"} else "observed"
+    mode = _mode_class(modes) if modes else evidence_mode
     return ConsumerAttentionInsightReport(
         "consumer-attention-insights-v1",
         mode,

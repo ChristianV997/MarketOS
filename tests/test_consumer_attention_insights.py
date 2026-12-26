@@ -5,6 +5,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from evaluation.commerce.consumer_attention import ConsumerAttentionEvidence
 from evaluation.commerce.consumer_attention_insights import (
     build_consumer_attention_insights,
@@ -184,3 +186,34 @@ def test_cli_prints_operator_json_without_writing_by_default(tmp_path):
     assert report["authority"]["purchase_intent"] is False
     assert report["demand_themes"]
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(
+    "modes",
+    [
+        ("live",),
+        ("verified",),
+        ("unavailable",),
+        ("assumed",),
+        ("derived",),
+        ("blocked",),
+        ("malformed",),
+        ("observed", "assumed"),
+        ("observed", "fixture"),
+    ],
+)
+def test_only_all_observed_records_are_labelled_observed(modes):
+    rows = [_row(source=f"source-{index}", evidence_mode=mode) for index, mode in enumerate(modes)]
+
+    report = build_consumer_attention_insights(rows)
+
+    assert report.evidence_mode == "unavailable"
+    assert {item.evidence_class for item in report.demand_themes} == {"unavailable"}
+    assert {item.evidence_class for item in report.product_questions} == {"unavailable"}
+
+
+def test_all_observed_records_stay_observed():
+    report = build_consumer_attention_insights([_row(evidence_mode="observed")])
+
+    assert report.evidence_mode == "observed"
+    assert {item.evidence_class for item in report.demand_themes} == {"observed"}
