@@ -36,3 +36,24 @@ Payloads are deep-copied and checked for nested live, spend, publish, send, orde
 - No arbitrary code or endpoint execution.
 - No external calendar, Notion, Slack, Gmail, publishing, payment, supplier, ad, or commerce writes.
 - Local registry and configured Obsidian writes are the only persistence side effects.
+
+### HTTP authorization boundary
+
+All `/api/cockpit` routes require a verified sole internal workspace membership
+with the existing runtime-control permission. Unconfigured identity fails closed.
+Read lists are always bound to that workspace; foreign selectors return 403,
+and foreign, missing or inconsistently linked records are indistinguishable from
+not found. HTTP reads expose only status, identifiers with verified ownership,
+timestamps and counts. Legacy arbitrary payloads, free-form text, opaque output
+references and actor/reason metadata are not returned. These registry records
+are local operational observations, not canonical execution grants.
+
+All HTTP resolve, preview, approval request/decision and execute POST routes now
+return 403 with `cockpit_http_mutation_unavailable` after identity verification.
+Preview and dry-run are not read-only in the existing resolver/executor, and the
+legacy approval is not bound to a verified transitive target or a canonical
+grant. Caller approver, approval ID, workspace and flags never grant authority.
+Local trusted CLI and fixture functions are unchanged. This intentionally
+restricts HTTP functionality until the existing dispatcher verifies every
+transitive plan/task/workflow/object ownership, server-derived actor, exact action
+approval and replay-safe mutation boundary. No external authority is introduced.
