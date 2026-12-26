@@ -1,0 +1,39 @@
+name: FastAPI policy regression
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - semgrep/ai-safety.yml
+      - semgrep/ai-safety.py
+      - tests/security/test_fastapi_error_disclosure_semgrep.py
+      - .github/workflows/fastapi-policy-regression.yml
+  pull_request:
+    branches: [main]
+    paths:
+      - semgrep/ai-safety.yml
+      - semgrep/ai-safety.py
+      - tests/security/test_fastapi_error_disclosure_semgrep.py
+      - .github/workflows/fastapi-policy-regression.yml
+
+permissions:
+  contents: read
+
+jobs:
+  policy-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      MARKETOS_REQUIRE_SEMGREP: "1"
+      SEMGREP_SEND_METRICS: "off"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Install policy test dependencies
+        run: python -m pip install --disable-pip-version-check semgrep==1.172.0 pytest
+      - name: Execute synthetic blocking-policy regression
+        run: python -m pytest -q tests/security/test_fastapi_error_disclosure_semgrep.py -o addopts=""
+
