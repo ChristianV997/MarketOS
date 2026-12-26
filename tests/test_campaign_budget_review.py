@@ -69,6 +69,34 @@ def _decision(request):
     return bs.compute_scaling_decisions(reviewed_campaign=request)[0]
 
 
+@pytest.fixture
+def reviewed_source_policy():
+    import os
+    try:
+        from services.ecommerce_operator.contribution_profit import _reviewable_source_type  # noqa: F401
+    except ImportError:
+        if os.getenv("MARKETOS_REQUIRE_CAMPAIGN_ECONOMICS_TEST") == "1":
+            pytest.fail("required canonical source policy #529 is not present")
+        pytest.skip("requires canonical source policy #529")
+
+
+def test_missing_canonical_source_policy_fails_closed(monkeypatch):
+    import builtins
+    from backend.optimization.campaign_budget_review import _valid_reference
+
+    original_import = builtins.__import__
+
+    def fake_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "services.ecommerce_operator.contribution_profit":
+            raise ImportError("canonical source policy unavailable")
+        return original_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    earliest = datetime(2026, 10, 15, tzinfo=timezone.utc)
+    assert not _valid_reference(_ref("budget"), AS_OF, earliest=earliest)
+    assert not _valid_reference(_ref("source"), AS_OF, earliest=earliest, reviewed=False)
+
+
 def test_scoped_review_does_not_read_global_metrics_or_write_shared_log(monkeypatch, tmp_path):
     def unexpected(*a, **kw):
         raise AssertionError("scoped review must not read global campaign state")
@@ -118,7 +146,7 @@ def test_wrong_money_currency_stale_budget_and_unsettled_period():
     assert _decision(unsettled)["blockers"] == ["campaign_period_unsettled_or_stale"]
 
 
-def test_policy_caps_and_no_implicit_shadow_mode():
+def test_policy_caps_and_no_implicit_shadow_mode(reviewed_source_policy):
     request = _request()
     assert _decision(replace(request, policy=_policy(max_change_fraction=Decimal("0.40"))))[
         "blockers"] == ["invalid_policy_or_as_of"]
@@ -128,11 +156,11 @@ def test_policy_caps_and_no_implicit_shadow_mode():
         bs.compute_scaling_decisions(shadow_simulation=True, reviewed_campaign=request)
 
 
-def test_missing_reviewed_events_fails_closed():
+def test_missing_reviewed_events_fails_closed(reviewed_source_policy):
     assert _decision(replace(_request(), events=()))["blockers"] == ["missing_reviewed_campaign_events"]
 
 
-def test_missing_cross_pr_dependency_is_explicit(monkeypatch):
+def test_missing_cross_pr_dependency_is_explicit(monkeypatch, reviewed_source_policy):
     # This guard is exercised both standalone and on the composed candidate:
     # simulate unavailable reviewed_event_economics even if A has landed.
     import builtins
@@ -440,6 +468,33 @@ def test_whole_campaign_coverage_requires_exact_independent_review(campaign_revi
     assert decision["new_budget"] == decision["current_budget"]
     assert decision["campaign_product_coverage"] == "unverified"
     assert decision["execution_authorized"] is False
+
+
+@pytest.mark.parametrize("source_type", [
+    "fixture_export", "synthetic_review", "FixtureExport", "SYNTHETIC-REVIEW",
+    "simulated_export", "demo_export", "test_review", "assumed_export",
+])
+@pytest.mark.parametrize("reference_kind", ["budget", "coverage"])
+def test_sealed_budget_and_coverage_reject_nonreviewable_sources(
+    campaign_review_fixture, source_type, reference_kind,
+):
+    request = campaign_review_fixture()
+    budget = request.budget
+    if reference_kind == "budget":
+        budget = replace(budget, reference=replace(budget.reference, source_type=source_type))
+    else:
+        budget = replace(budget, coverage_reference=replace(
+            budget.coverage_reference, source_type=source_type))
+    # Rebind both hashes so the source classification, not a broken seal,
+    # is the only reason the otherwise valid evidence is rejected.
+    decision = _decision(replace(request, budget=_seal_budget(budget)))
+    assert decision["action"] == "maintain"
+    assert decision["new_budget"] == decision["current_budget"]
+    assert decision["execution_authorized"] is False
+    assert decision["blockers"] == [
+        "current_budget_unverified_stale_or_scope_mismatch" if reference_kind == "budget"
+        else "campaign_product_coverage_unverified"
+    ]
 
 
 def test_elapsed_maturation_without_reviewed_post_period_costs_cannot_move_budget(campaign_review_fixture):

@@ -170,6 +170,15 @@ def _valid_reference(ref: EvidenceRef, as_of: datetime, *, earliest: datetime,
             or not ref.document_ref.strip() or len(ref.snapshot_hash) != 64
             or any(c not in "0123456789abcdef" for c in ref.snapshot_hash)):
         return False
+    # Use the same source policy as the reviewed-event builder. A sealed
+    # receipt and human-confirmed flags cannot upgrade fixture-derived data.
+    # Without the composed dependency, fail closed rather than guessing.
+    try:
+        from services.ecommerce_operator.contribution_profit import _reviewable_source_type
+    except ImportError:
+        return False
+    if not _reviewable_source_type(ref.source_type):
+        return False
     try:
         captured = datetime.fromisoformat(ref.captured_at.replace("Z", "+00:00"))
         expires = datetime.fromisoformat(ref.valid_until.replace("Z", "+00:00"))
