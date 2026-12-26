@@ -116,6 +116,12 @@ def _public_base():
     return parts
 
 
+def _page_prefix() -> str:
+    """Escaped PUBLIC_BASE_URL path, so page links work behind a path prefix."""
+    base = _public_base()
+    return "" if base is None else _attr(base.path.rstrip("/"))
+
+
 def _safe_dry_run_checkout_target(value: object, *, brand_id: str, product_id: str) -> str | None:
     """Rebuild a dry-run target from the local allowlisted origin."""
     if not isinstance(value, str) or not value or any(ch in value for ch in "\r\n\t\\"):
@@ -199,7 +205,7 @@ def brand_page(brand_id: str) -> HTMLResponse:
     entries = [e for e in product_catalog.for_brand(brand_id, status=STATUS_LIVE)
                if e.stock_ok]
     cards = "".join(
-        f'<a class="card" href="/s/{_attr(brand_id)}/{_attr(e.product_id)}">'
+        f'<a class="card" href="{_page_prefix()}/s/{_attr(brand_id)}/{_attr(e.product_id)}">'
         f'<div class="t">{html.escape(e.title)}</div>'
         f'<div class="price">${e.retail_price:.2f}</div></a>'
         for e in entries
@@ -226,7 +232,7 @@ def product_page(brand_id: str, product_id: str, request: Request) -> HTMLRespon
 
     bullets = "".join(f"<li>{html.escape(str(b))}</li>" for b in entry.bullets)
     utm = _utm_query(dict(request.query_params))
-    checkout_href = f"/s/{_attr(brand_id)}/{_attr(product_id)}/checkout"
+    checkout_href = f"{_page_prefix()}/s/{_attr(brand_id)}/{_attr(product_id)}/checkout"
     if utm:
         checkout_href = f"{checkout_href}?{html.escape(utm, quote=True)}"
 
@@ -236,7 +242,7 @@ def product_page(brand_id: str, product_id: str, request: Request) -> HTMLRespon
         cta = '<div class="oos">Temporarily out of stock</div>'
 
     body = (
-        f"<header><div class='brand'><a href='/s/{_attr(brand_id)}' style='color:inherit;"
+        f"<header><div class='brand'><a href='{_page_prefix()}/s/{_attr(brand_id)}' style='color:inherit;"
         f"text-decoration:none'>{html.escape(brand.name)}</a></div>"
         f"<div class='tagline'>{html.escape(brand.tagline)}</div></header>"
         f"<main><h1>{html.escape(entry.title)}</h1>"

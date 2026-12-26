@@ -270,3 +270,14 @@ def test_dry_run_checkout_honours_a_public_base_path_prefix(client, monkeypatch,
             lambda *a, url=url, **k: {"status": "ok", "session_id": "cs_test_x", "url": url, "dry_run": True},
         )
         assert client.get("/s/beauty/jade-roller/checkout").status_code == 409
+
+
+def test_page_prefix_follows_the_public_base_path(monkeypatch):
+    from api.routes import storefront
+
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://example.com/shop/")
+    assert storefront._page_prefix() == "/shop"
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://example.com")
+    assert storefront._page_prefix() == ""
+    monkeypatch.setenv("PUBLIC_BASE_URL", "javascript:alert(1)")
+    assert storefront._page_prefix() == ""
