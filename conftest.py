@@ -8,6 +8,9 @@ keeping tests hermetic and free of cross-run pollution.
 """
 import os
 import tempfile
+from pathlib import Path
+
+import pytest
 
 _TEST_STATE_DIR = tempfile.mkdtemp(prefix="marketos_test_state_")
 os.environ["MARKETOS_STATE_DIR"] = _TEST_STATE_DIR
@@ -15,3 +18,66 @@ os.environ["PATTERNSTORE_PATH"] = os.path.join(_TEST_STATE_DIR, "patternstore.js
 # Disable the discovery signal cache: the temp state dir is session-scoped, so
 # a nonzero TTL would leak one test's (monkeypatched) signals into the next.
 os.environ["SIGNAL_CACHE_TTL_H"] = "0"
+
+# Live provider validation is a separate, operator-authorized lane, never an
+# incidental consequence of credentials or DRY_RUN flags in the ordinary suite.
+_LIVE_MARK = "marketos_live_integration"
+_LIVE_FLAG = "--marketos-live-integration"
+_LIVE_FILE = Path(__file__).resolve().parent / "tests/test_real_api_integration.py"
+
+
+def pytest_addoption(parser):
+    parser.addoption(
+        _LIVE_FLAG,
+        action="store_true",
+        default=False,
+        help="Explicitly opt into the single operator-authorized live integration file",
+    )
+
+
+def pytest_configure(config):
+    if not config.getoption(_LIVE_FLAG):
+        return
+    # Validate before collection, so a mixed or inherited opt-in cannot
+    # import the integration module or evaluate its credential checks.
+    explicit_args = config.invocation_params.args
+    expected = _LIVE_FILE.resolve()
+    if (
+        _LIVE_FLAG not in explicit_args
+        or len(config.args) != 1
+        or (config.invocation_params.dir / config.args[0]).resolve() != expected
+        or not any(
+            (config.invocation_params.dir / arg).resolve() == expected
+            for arg in explicit_args if not arg.startswith("-")
+        )
+    ):
+        raise pytest.UsageError(
+            "MarketOS live integration requires a direct explicit flag and the isolated live test file only"
+        )
+
+
+class _DisabledLiveModule(pytest.Module):
+    def collect(self):
+        # Do not import this module, even when named explicitly on the ordinary
+        # command line. Report a collection skip rather than a false pass.
+        pytest.skip("live integration: explicit isolated manual lane only", allow_module_level=True)
+
+
+def pytest_pycollect_makemodule(module_path, parent):
+    expected = _LIVE_FILE.resolve()
+    if module_path.resolve() == expected and not parent.config.getoption(_LIVE_FLAG):
+        return _DisabledLiveModule.from_parent(parent, path=module_path)
+    return None
+
+
+def pytest_collection_modifyitems(config, items):
+    selected = config.getoption(_LIVE_FLAG)
+    if not selected:
+        for item in items:
+            if item.get_closest_marker(_LIVE_MARK):
+                item.add_marker(pytest.mark.skip(reason="live integration: explicit isolated manual lane only"))
+        return
+
+    expected = _LIVE_FILE.resolve()
+    if not items or any(item.path.resolve() != expected or not item.get_closest_marker(_LIVE_MARK) for item in items):
+        raise pytest.UsageError("MarketOS live integration requires the isolated marked live test file only")
