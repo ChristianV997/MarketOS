@@ -34,6 +34,7 @@ from .schemas import (
 )
 
 _KNOWN_PROVENANCE = frozenset({"observed", "derived", "assumed", "unavailable", "malformed", "blocked", "manual_import", "fixture", "live_readonly", "stale", "conflicting"})
+_UNUSABLE_PROVENANCE = frozenset({"unavailable", "malformed", "blocked"})
 _QUALITY_BY_PROVENANCE = {
     "observed": "observed",
     "fixture": "fixture",
@@ -82,9 +83,14 @@ def _provenance(record: SupplierFeasibilityEvidence, field_name: str, value: Any
 def _quality(record: SupplierFeasibilityEvidence, field_name: str, value: Any) -> str:
     if value is None:
         return "missing"
+    provenance = _provenance(record, field_name, value)
+    # The field's own label is checked too: a stale/conflicting record mode
+    # must not turn a rejected value back into a usable one.
+    raw = str(record.field_provenance.get(field_name, "")).strip()
+    if raw in _UNUSABLE_PROVENANCE or provenance in _UNUSABLE_PROVENANCE:
+        return "missing"
     if "conflicting_supplier_offer" in record.warnings:
         return "conflicting"
-    provenance = _provenance(record, field_name, value)
     if provenance in {"stale", "conflicting"}:
         return provenance
     return _QUALITY_BY_PROVENANCE.get(provenance, "manual")

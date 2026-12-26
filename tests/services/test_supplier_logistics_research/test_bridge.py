@@ -432,3 +432,46 @@ def test_normalized_cj_candidate_record_reaches_canonical_landed_cost_report(off
     assert evidence_ref.origin == "United States Warehouse"
     assert evidence_ref.destination == "US"
     assert evidence_ref.human_confirmed is False
+
+
+def _bridge_row(**overrides):
+    from backend.adapters.research.supplier_feasibility import normalize_record
+
+    row = {
+        "candidate_id": "candidate-provenance-1",
+        "supplier": "cj",
+        "source_type": "cj_readonly_fixture",
+        "evidence_mode": "fixture",
+        "supplier_product_id": "cj-variant-1",
+        "unit_cost": 12.5,
+        "currency": "USD",
+        "shipping_cost": 4.71,
+        "shipping_currency": "USD",
+        **overrides,
+    }
+    return normalize_record(row, default_supplier="cj", default_source_type="cj_readonly_fixture", mode="fixture")
+
+
+def _bridge_report(record):
+    return build_report_from_supplier_evidence(
+        record,
+        target_price=Money("50", "USD", source="operator_input", provenance="assumed", evidence_state="assumed"),
+        generated_at=GENERATED_AT,
+    )
+
+
+@pytest.mark.parametrize("evidence_mode", ["fixture", "stale"])
+@pytest.mark.parametrize("provenance", ["malformed", "blocked", "unavailable"])
+@pytest.mark.parametrize(
+    ("field_name", "category"), [("unit_cost", "quoted_cost"), ("shipping_cost", "shipping_cost")]
+)
+def test_present_value_with_unusable_provenance_is_missing_and_blocked(
+    evidence_mode, provenance, field_name, category
+):
+    record = _bridge_row(evidence_mode=evidence_mode, field_provenance={field_name: provenance})
+
+    report = _bridge_report(record)
+
+    evidence = next(item for item in report.risk_matrix if item.category == category).evidence
+    assert evidence.quality == "missing"
+    assert f"{category}: evidence is missing" in report.blockers
