@@ -168,6 +168,18 @@ def test_safe_client_report_passes_without_findings():
     assert check_workspace_leakage(load("safe_client_report_seed.json")) == ()
 
 
+@pytest.mark.parametrize("value", ["file://synthetic/canary", "FILE://synthetic/canary", "fıle://synthetic/canary", "fİle://synthetic/canary"])
+def test_unicode_casefolded_file_urls_are_blocked(value: str):
+    checks = check_workspace_leakage({"note": value})
+    assert checks
+    assert checks[0].status == "hard_block"
+
+
+@pytest.mark.parametrize("value", ["https://example.test/catalog/file.txt", "http://example.test/catalog"])
+def test_http_urls_remain_allowed(value: str):
+    assert check_workspace_leakage({"note": value}) == ()
+
+
 def test_professional_packet_requests_review():
     checks = check_workspace_leakage({"lawyer_ready_packet": {"status": "draft"}})
     assert checks[0].status == "requires_review"
