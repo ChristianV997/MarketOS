@@ -29,6 +29,8 @@ from backend.identity.errors import IdentityError, IdentityProviderUnavailable, 
 from backend.identity.http import WORKSPACE_HEADER, get_token_verifier, get_workspace_repository
 from backend.identity.principal import ClerkSessionTokenVerifier, VerifiedPrincipal
 from backend.identity.roles import (
+    CANONICAL_EVENT_READ,
+    CANONICAL_EVENT_WRITE,
     CLIENT_VIEWER,
     COMMERCE_EXECUTION_WRITE,
     CREDENTIAL_TEST,
@@ -1039,6 +1041,8 @@ def test_the_credential_permissions_do_not_widen_the_client_profile_roles():
             PROFILE_UPDATE,
             CREDENTIAL_WRITE,
             CREDENTIAL_TEST,
+            CANONICAL_EVENT_READ,
+            CANONICAL_EVENT_WRITE,
             RUNTIME_CONTROL_WRITE,
             COMMERCE_EXECUTION_WRITE,
         }
