@@ -125,6 +125,16 @@ class EnvironmentValidationReport:
         }
 
 
+def forbidden_frontend_names(contract: Mapping[str, Any]) -> tuple[str, ...]:
+    """Union of every ``forbidden_frontend_*`` list in the raw contract."""
+    return tuple(dict.fromkeys(
+        name
+        for key, names in contract.items()
+        if key.startswith("forbidden_frontend_")
+        for name in names
+    ))
+
+
 def load_environment_contract(path: Path | None = None) -> EnvironmentContract:
     contract_file = path or DEFAULT_CONTRACT_PATH
     if not contract_file.exists():
@@ -181,7 +191,7 @@ def load_environment_contract(path: Path | None = None) -> EnvironmentContract:
         artifact_root=data.get("artifact_root", "artifacts"),
         variables=variables,
         environments=raw_envs,
-        forbidden_frontend_secrets=tuple(data.get("forbidden_frontend_secret_names", [])),
+        forbidden_frontend_secrets=forbidden_frontend_names(data),
         live_provider_credentials=tuple(data.get("live_provider_credentials", list(LIVE_PROVIDER_CREDENTIAL_KEYS))),
         mutation_flags=tuple(data.get("mutation_flags", list(MUTATION_FLAG_KEYS))),
         database_configuration=tuple(data.get("database_configuration", list(DATABASE_KEYS))),
