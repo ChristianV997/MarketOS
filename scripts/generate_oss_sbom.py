@@ -33,7 +33,10 @@ def build_sbom(inventory: Path = INVENTORY) -> dict:
         "inventory_errors": validate_inventory(inventory),
         "candidates": inventory_data.get("candidates", []),
         "declared_requirements": requirements,
+        "declared_requirements_scope": "selected_manifests_direct_entries",
         "python_packages": packages,
+        "python_packages_scope": "current_interpreter_installed_distributions",
+        "resolved_profile_coverage": "not_asserted",
     }
 
 

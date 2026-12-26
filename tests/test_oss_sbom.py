@@ -26,3 +26,14 @@ def test_sbom_records_optional_oss_manifest_declarations():
         "name": name,
         "specifier": f"=={version}",
     } in build_sbom()["declared_requirements"]
+
+
+def test_sbom_distinguishes_declarations_from_installed_profile_coverage(monkeypatch):
+    monkeypatch.setattr("scripts.generate_oss_sbom.metadata.distributions", lambda: [])
+    report = build_sbom()
+
+    assert report["python_packages"] == []
+    assert report["python_packages_scope"] == "current_interpreter_installed_distributions"
+    assert report["declared_requirements_scope"] == "selected_manifests_direct_entries"
+    assert report["resolved_profile_coverage"] == "not_asserted"
+    assert any(item["source"] == "requirements-oss.txt" for item in report["declared_requirements"])
