@@ -17,7 +17,6 @@ PROFILE_CREATE = "client_profile:create"
 PROFILE_UPDATE = "client_profile:update"
 CREDENTIAL_WRITE = "setup_credential:write"
 CREDENTIAL_TEST = "setup_credential:test"
-EVENT_STREAM_READ = "event_stream:read"
 # The canonical event spine is internal operator evidence; client viewers never read or write it.
 CANONICAL_EVENT_READ = "canonical_event:read"
 CANONICAL_EVENT_WRITE = "canonical_event:write"
@@ -25,6 +24,12 @@ CANONICAL_EVENT_WRITE = "canonical_event:write"
 RUNTIME_CONTROL_WRITE = "runtime_control:write"
 # Commerce execution: cycles, publishing, and Postiz analytics reconciliation (outbound calls and feedback writes).
 COMMERCE_EXECUTION_WRITE = "commerce_execution:write"
+EVENT_STREAM_READ = "event_stream:read"
+# Intelligence runs: one permission per domain, so a grant covers only its own routes. A run persists analysis
+# state or reads internal evidence; none of them makes an outbound network or provider call.
+INTELLIGENCE_RUN = "intelligence:run"
+CREATIVE_INTELLIGENCE_RUN = "creative_intelligence:run"
+COMMERCIAL_INTELLIGENCE_RUN = "commercial_intelligence:run"
 
 ROLE_PERMISSIONS: Mapping[str, frozenset[str]] = {
     CLIENT_VIEWER: frozenset({PROFILE_READ}),
@@ -40,6 +45,9 @@ ROLE_PERMISSIONS: Mapping[str, frozenset[str]] = {
             RUNTIME_CONTROL_WRITE,
             COMMERCE_EXECUTION_WRITE,
             EVENT_STREAM_READ,
+            INTELLIGENCE_RUN,
+            CREATIVE_INTELLIGENCE_RUN,
+            COMMERCIAL_INTELLIGENCE_RUN,
         }
     ),
 }

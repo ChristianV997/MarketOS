@@ -33,9 +33,12 @@ from backend.identity.roles import (
     CANONICAL_EVENT_WRITE,
     CLIENT_VIEWER,
     COMMERCE_EXECUTION_WRITE,
+    COMMERCIAL_INTELLIGENCE_RUN,
+    CREATIVE_INTELLIGENCE_RUN,
     CREDENTIAL_TEST,
     CREDENTIAL_WRITE,
     EVENT_STREAM_READ,
+    INTELLIGENCE_RUN,
     INTERNAL_OPERATOR,
     PROFILE_CREATE,
     PROFILE_READ,
@@ -1047,6 +1050,9 @@ def test_the_credential_permissions_do_not_widen_the_client_profile_roles():
             RUNTIME_CONTROL_WRITE,
             COMMERCE_EXECUTION_WRITE,
             EVENT_STREAM_READ,
+            INTELLIGENCE_RUN,
+            CREATIVE_INTELLIGENCE_RUN,
+            COMMERCIAL_INTELLIGENCE_RUN,
         }
     )
     assert not role_grants(CLIENT_VIEWER, EVENT_STREAM_READ)
