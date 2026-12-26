@@ -20,6 +20,7 @@ from backend.commerce.owner_opportunity_read_model import (
 from backend.workspaces.client_workspace import ClientWorkspace
 from backend.workspaces.registry import WorkspaceRegistry
 from evaluation.trustos.client_workspace_isolation import (
+    _FORBIDDEN_VALUE_MARKERS,
     ClientWorkspaceEvidenceExport,
     ClientWorkspaceExportError,
     export_client_evidence,
@@ -41,11 +42,20 @@ _SECRET_SHAPED_VALUE = re.compile(r"(?i)(?:sk[_-](?:live|test|proj)[_-][A-Za-z0-
 # are ordinary product vocabulary.
 _LEAKED_VALUE = re.compile(
     r"(?i)(?:ghp_|github_pat_|-----BEGIN"
+    r"|(?<![a-z0-9])(?-i:AKIA[0-9A-Z]{16})"
     r"|\bbearer\s+(?=[a-z._~+/=-]*\d)[a-z0-9._~+/=-]{16,}"
     r"|(?<![a-z0-9])sk-(?=[a-z_-]*\d)[a-z0-9_-]{16,}"
     r"|file://"
     r"""|(?:^|[\s=(\[{,:"'])(?:[a-z]:[\\/]|\\\\[^\s\\]|/[^\s/]))"""
 )
+# The TrustOS export markers (internal notes, instructions, session/cookie
+# assignments) minus the single words above, so to_dict() is held to the same
+# classes as the export envelope.
+_INTERNAL_MARKERS = tuple(
+    marker
+    for marker in _FORBIDDEN_VALUE_MARKERS
+    if marker not in {"prompt", "formula", "heuristic", "strategy", "credential", "token", "cookie", "bearer "}
+) + ("internal prompt", "internal strategy", "internal heuristic")
 _COVERAGE_FIELDS = (
     "status",
     "evidence_mode",
@@ -94,7 +104,7 @@ def _reject_secret_shaped_values(value: Any) -> None:
 
 
 def _reject_leaked_values(value: Any, other_workspace_ids: frozenset[str]) -> None:
-    """Check every client-visible value; the export scan covers only its envelope."""
+    """Check every client-visible key and value; the export scan covers only its envelope."""
     if isinstance(value, Mapping):
         for key, child in value.items():
             _reject_leaked_values(key, other_workspace_ids)
@@ -104,7 +114,7 @@ def _reject_leaked_values(value: Any, other_workspace_ids: frozenset[str]) -> No
             _reject_leaked_values(child, other_workspace_ids)
     elif isinstance(value, str) and (
         _LEAKED_VALUE.search(value)
-        or any(workspace_id in value.lower() for workspace_id in other_workspace_ids)
+        or any(marker in value.lower() for marker in (*_INTERNAL_MARKERS, *other_workspace_ids))
     ):
         raise ClientSafeProductOpportunityReportError("sensitive_value_rejected")
 

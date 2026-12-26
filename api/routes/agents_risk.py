@@ -70,7 +70,8 @@ def activate_kill_switch(reason: str = "manual", _access: WorkspaceAccess = Depe
 def deactivate_kill_switch(_access: WorkspaceAccess = Depends(runtime_control_gate)):
     """Deactivate the global kill-switch — resumes normal operation."""
     _core._global_risk_engine.deactivate_kill_switch()
-    return {"kill_switch_active": False}
+    # The local halt switch cannot be cleared from here, so report the real state.
+    return {"kill_switch_active": _core._global_risk_engine.kill_switch_active}
 
 
 __all__ = ["router"]

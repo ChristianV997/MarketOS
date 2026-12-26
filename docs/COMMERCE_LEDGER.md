@@ -222,7 +222,12 @@ including an explicitly reviewed zero count/amount for an empty source.
 Every exact manifest hash includes the declared cutoff. The source
 observation's `EvidenceRef.captured_at` must be at or after cutoff and the
 separate control review's observation time at or after the source
-observation. Source and review references explicitly labeled as
+observation. A cutoff or control review later than the current time is
+refused, and scale advice re-checks the cutoff against the decision time.
+The public adapters (`reconcile_contribution_profit`,
+`reconcile_reviewed_statement`) accept no maturity or aggregation input;
+only the reviewed-event path derives it from rows.
+Source and review references explicitly labeled as
 fixture/demo/simulated/assumed/modeled cannot become observed/verified
 merely by setting a flag. These controls are externally reviewed
 attestations, not automatic authentication of the underlying exports.

@@ -3,6 +3,10 @@
 Exposes endpoints for real-time campaign monitoring, profitability tracking,
 and cost analysis.
 
+Alert, report, spend, profit, error and campaign data are operator-only, and so
+are the routes that change state (``_READ``, ``_CONTROL``, ``_EXECUTE`` below).
+Only service/configuration status stays open.
+
 Usage:
   from fastapi import FastAPI
   from api.dropship_dashboard import router as dropship_router
@@ -22,13 +26,20 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 
+from api.routes.event_access import event_read_gate
 from backend.core.persistence import state_path
+from backend.identity.operator_gates import commerce_execution_gate, runtime_control_gate
 
 _log = logging.getLogger(__name__)
 
 router = APIRouter()
+
+# Operator gates (401/403, or 503 while no identity provider is wired).
+_READ = [Depends(event_read_gate)]
+_CONTROL = [Depends(runtime_control_gate)]
+_EXECUTE = [Depends(commerce_execution_gate)]  # outbound ad-platform calls and budget changes
 
 # Paths to persistent state (respect MARKETOS_STATE_DIR)
 _DROPSHIP_SNAPSHOT_PATH = Path(state_path("dropship.json"))
@@ -129,7 +140,7 @@ async def get_status() -> dict:
 # ── campaign summary and history ──────────────────────────────────────────────
 
 
-@router.get("/summary")
+@router.get("/summary", dependencies=_READ)
 async def get_summary() -> dict:
     """Latest dropship cycle summary."""
     if not _DROPSHIP_SNAPSHOT_PATH.exists():
@@ -151,7 +162,7 @@ async def get_summary() -> dict:
         return _safe_error("snapshot_load_failed", exc=exc)
 
 
-@router.get("/campaigns")
+@router.get("/campaigns", dependencies=_READ)
 async def get_campaigns(
     limit: int = Query(100, ge=1, le=1000),
     status_filter: Optional[str] = Query(None),
@@ -192,7 +203,7 @@ async def get_campaigns(
 # ── profitability and ROAS ────────────────────────────────────────────────────
 
 
-@router.get("/profitability")
+@router.get("/profitability", dependencies=_READ)
 async def get_profitability(
     lookback_days: int = Query(7, ge=1, le=90),
 ) -> dict:
@@ -205,7 +216,7 @@ async def get_profitability(
         return _safe_error("profitability_failed", exc=exc, extras={"total_profit": 0.0})
 
 
-@router.get("/profitability/products")
+@router.get("/profitability/products", dependencies=_READ)
 async def get_profitability_by_product(
     lookback_days: int = Query(7, ge=1, le=90),
 ) -> dict:
@@ -228,7 +239,7 @@ async def get_profitability_by_product(
         return _safe_error("profitability_products_failed", exc=exc, extras={"products": []})
 
 
-@router.get("/profitability/product/{product_name}")
+@router.get("/profitability/product/{product_name}", dependencies=_READ)
 async def get_product_timeline(product_name: str) -> dict:
     """Profitability timeline for a single product."""
     try:
@@ -245,7 +256,7 @@ async def get_product_timeline(product_name: str) -> dict:
         return _safe_error("product_timeline_failed", exc=exc, extras={"timeline": []})
 
 
-@router.get("/forecast")
+@router.get("/forecast", dependencies=_READ)
 async def get_revenue_forecast(
     horizon_days: int = Query(7, ge=1, le=90),
 ) -> dict:
@@ -262,7 +273,7 @@ async def get_revenue_forecast(
 # ── cost tracking ─────────────────────────────────────────────────────────────
 
 
-@router.get("/costs/summary")
+@router.get("/costs/summary", dependencies=_READ)
 async def get_cost_summary(
     lookback_minutes: int = Query(60, ge=1, le=10080),
 ) -> dict:
@@ -280,7 +291,7 @@ async def get_cost_summary(
         return _safe_error("cost_summary_failed", exc=exc, extras={"total_spend": 0.0})
 
 
-@router.get("/costs/timeline")
+@router.get("/costs/timeline", dependencies=_READ)
 async def get_cost_timeline(
     lookback_minutes: int = Query(60, ge=1, le=10080),
     bucket_minutes: int = Query(5, ge=1, le=60),
@@ -304,7 +315,7 @@ async def get_cost_timeline(
         return _safe_error("cost_timeline_failed", exc=exc, extras={"data": []})
 
 
-@router.get("/costs/by-service")
+@router.get("/costs/by-service", dependencies=_READ)
 async def get_costs_by_service(
     lookback_minutes: int = Query(60, ge=1, le=10080),
 ) -> dict:
@@ -327,7 +338,7 @@ async def get_costs_by_service(
 # ── error tracking ───────────────────────────────────────────────────────────
 
 
-@router.get("/errors/summary")
+@router.get("/errors/summary", dependencies=_READ)
 async def get_error_summary(
     lookback_hours: int = Query(24, ge=1, le=720),
 ) -> dict:
@@ -345,7 +356,7 @@ async def get_error_summary(
         return _safe_error("error_summary_failed", exc=exc, extras={"total_errors": 0})
 
 
-@router.get("/errors/recent")
+@router.get("/errors/recent", dependencies=_READ)
 async def get_recent_errors(
     stage: Optional[str] = Query(None),
     limit: int = Query(20, ge=1, le=100),
@@ -368,7 +379,7 @@ async def get_recent_errors(
 # ── campaign metrics ─────────────────────────────────────────────────────────
 
 
-@router.get("/metrics/ingest")
+@router.get("/metrics/ingest", dependencies=_EXECUTE)
 async def ingest_metrics() -> dict:
     """Fetch and ingest campaign metrics from real platforms."""
     try:
@@ -379,7 +390,7 @@ async def ingest_metrics() -> dict:
         return _safe_error("metrics_ingest_failed", exc=exc)
 
 
-@router.get("/metrics/performance")
+@router.get("/metrics/performance", dependencies=_READ)
 async def get_campaign_performance(
     lookback_days: int = Query(7, ge=1, le=90),
     platform: Optional[str] = Query(None),
@@ -400,7 +411,7 @@ async def get_campaign_performance(
         return _safe_error("metrics_performance_failed", exc=exc, extras={"campaigns": []})
 
 
-@router.get("/metrics/campaign/{campaign_id}")
+@router.get("/metrics/campaign/{campaign_id}", dependencies=_READ)
 async def get_campaign_metrics(campaign_id: str) -> dict:
     """Detailed metrics for one campaign."""
     try:
@@ -417,13 +428,15 @@ async def get_campaign_metrics(campaign_id: str) -> dict:
 # ── budget optimization ───────────────────────────────────────────────────────
 
 
-@router.get("/optimization/scaling-decisions")
+@router.get("/optimization/scaling-decisions", dependencies=_EXECUTE)
 async def get_scaling_decisions() -> dict:
     """Compute budget scaling decisions based on recent performance."""
     try:
         from backend.optimization.budget_scaling import compute_scaling_decisions, apply_scaling_decisions
         decisions = compute_scaling_decisions(lookback_days=3)
         result = apply_scaling_decisions(decisions)
+        if result.get("status") == "error":  # its "error" field is raw exception text
+            result["error"] = "scaling_decisions_write_failed"
         result["decisions"] = decisions
         return result
     except Exception as exc:
@@ -431,7 +444,7 @@ async def get_scaling_decisions() -> dict:
         return _safe_error("scaling_decisions_failed", exc=exc, extras={"decisions": []})
 
 
-@router.get("/optimization/scaling-summary")
+@router.get("/optimization/scaling-summary", dependencies=_READ)
 async def get_scaling_summary(
     lookback_days: int = Query(7, ge=1, le=90),
 ) -> dict:
@@ -447,7 +460,7 @@ async def get_scaling_summary(
 # ── alerts and reporting ──────────────────────────────────────────────────────
 
 
-@router.get("/alerts")
+@router.get("/alerts", dependencies=_READ)
 async def get_alerts(
     lookback_hours: int = Query(24, ge=1, le=720),
 ) -> dict:
@@ -460,7 +473,7 @@ async def get_alerts(
         return _safe_error("alerts_failed", exc=exc, extras={"alerts": []})
 
 
-@router.post("/alerts/evaluate")
+@router.post("/alerts/evaluate", dependencies=_CONTROL)
 async def trigger_alert_evaluation() -> dict:
     """Run alert checks now (also runs automatically in the orchestrator)."""
     try:
@@ -472,7 +485,7 @@ async def trigger_alert_evaluation() -> dict:
         return _safe_error("alerts_evaluate_failed", exc=exc)
 
 
-@router.get("/report")
+@router.get("/report", dependencies=_READ)
 async def get_report(regenerate: bool = Query(False)) -> dict:
     """Latest full status report (profitability, forecast, costs, errors,
     scaling, calibration, alerts). Pass regenerate=true to build fresh."""
@@ -488,7 +501,7 @@ async def get_report(regenerate: bool = Query(False)) -> dict:
         return _safe_error("report_failed", exc=exc)
 
 
-@router.get("/calibration")
+@router.get("/calibration", dependencies=_READ)
 async def get_calibration_report() -> dict:
     """Does validation confidence actually predict real ROAS?"""
     try:

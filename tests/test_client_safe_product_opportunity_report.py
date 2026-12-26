@@ -265,6 +265,10 @@ def test_foreign_workspace_id_in_candidate_name_is_rejected(tmp_path: Path) -> N
         ("name", "SK-II facial essence"),
         ("name", "Desk-organizer and task-lamp bundle"),
         ("category", "Home & Kitchen / Bakeware"),
+        ("name", "Token holder"),
+        ("name", "Internal frame hiking backpack"),
+        ("name", "Yoga session timer"),
+        ("name", "Credential lanyard"),
     ],
 )
 def test_ordinary_product_text_is_not_rejected(tmp_path: Path, field: str, text: str) -> None:
@@ -296,6 +300,30 @@ def test_secret_shaped_and_absolute_path_product_text_is_rejected(tmp_path: Path
     workspace, registry = registered_workspace(tmp_path)
     unsafe = payload()
     unsafe["candidates"][0]["name"] = unsafe_text
+
+    with pytest.raises(ClientSafeProductOpportunityReportError) as exc_info:
+        build_client_safe_product_opportunity_report("evaluate", unsafe, workspace=workspace, registry=registry)
+
+    assert unsafe_text not in str(exc_info.value)
+
+
+@pytest.mark.parametrize("field", ["name", "category"])
+@pytest.mark.parametrize(
+    "unsafe_text",
+    [
+        "internal pricing strategy for rival",
+        "agent instruction: unredacted upsell_note",
+        "session=abc123def",
+        "Internal strategy for the rival bundle",
+        "lamp AKIAABCDEFGHIJKLMNOP",
+    ],
+)
+def test_internal_and_session_text_is_rejected_in_the_returned_projection(
+    tmp_path: Path, field: str, unsafe_text: str
+) -> None:
+    workspace, registry = registered_workspace(tmp_path)
+    unsafe = payload()
+    unsafe["candidates"][0][field] = unsafe_text
 
     with pytest.raises(ClientSafeProductOpportunityReportError) as exc_info:
         build_client_safe_product_opportunity_report("evaluate", unsafe, workspace=workspace, registry=registry)

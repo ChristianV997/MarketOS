@@ -123,6 +123,17 @@ class LaunchTransaction:
                 brand = brand_registry.get(build.get("brand_id", ""))
             except Exception:
                 pass
+            # Kill switch and daily cap apply here as on every other launch path.
+            from backend.risk.gate import check_spend
+            gate = check_spend(budget_daily)
+            if not gate["allowed"]:
+                event_store.append(wid, "workflow_failed", workflow="launch_tx",
+                                   data={"reason": "risk_gate_blocked",
+                                         "detail": gate["reason"]})
+                return TransactionResult(wid, "failed",
+                                         skipped_platforms=skipped)
+            budget_daily = min(budget_daily, gate["adjusted_amount"])
+
             budgets = self._allocate(budget_daily, healthy, brand=brand)
             event_store.append(wid, "step_completed", workflow="launch_tx",
                                step="prepare", data={"output": budgets})
