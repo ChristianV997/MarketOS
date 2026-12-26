@@ -128,7 +128,7 @@ def _is_stale_observation(quote: Any, *, max_age_hours: float = 48.0) -> bool:
     if observed.tzinfo is None:
         observed = observed.replace(tzinfo=timezone.utc)
     age = datetime.now(timezone.utc) - observed
-    return age > timedelta(hours=max_age_hours) or age < -timedelta(minutes=5)
+    return age > timedelta(hours=max_age_hours) or age < timedelta(0)
 
 
 def _stock_observation_conflicts(quote: Any) -> bool:

@@ -1129,6 +1129,34 @@ def test_future_timestamp_and_wrong_bound_sku_are_not_mutated(commerce, monkeypa
     assert wrong["actions"][0]["applied"] is False
 
 
+@pytest.mark.parametrize("inventory_units", [0, 10])
+def test_one_second_future_observation_is_rejected(commerce, monkeypatch, inventory_units):
+    from datetime import datetime, timedelta, timezone
+    import backend.commerce.inventory_sync as inv_mod
+    import backend.commerce.storefront as sf_mod
+
+    class FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 1, 1, 12, 0, 0, tzinfo=tz)
+
+    monkeypatch.setattr(inv_mod, "datetime", FixedDatetime)
+    monkeypatch.setenv("INVENTORY_SYNC_LIVE", "true")
+    monkeypatch.setattr(sf_mod, "get_storefront", lambda _: pytest.fail("storefront must not be called"))
+    _, catalog, brand = commerce
+    catalog.update("jade-roller", supplier_product_id="jade-roller")
+    offer = _verified_offer(inventory_units=inventory_units)
+    offer["quality"]["observed_at"] = FixedDatetime.now(timezone.utc) + timedelta(seconds=1)
+
+    result = inv_mod.reconcile_brand(brand, offers=[offer])
+    assert result["actions"][0]["action"] == "skip_stale"
+    assert result["actions"][0]["reason"] == "stale_observation"
+    assert result["actions"][0]["applied"] is False
+    assert result["live"] is False
+    assert catalog.get("jade-roller").status == STATUS_LIVE
+    assert catalog.get("jade-roller").retail_price == 19.99
+
+
 def test_explicit_free_shipping_is_valid_but_storefront_never_called(commerce, monkeypatch):
     import backend.commerce.inventory_sync as inv_mod
     import backend.commerce.storefront as sf_mod
