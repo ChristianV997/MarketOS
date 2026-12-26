@@ -180,3 +180,59 @@ def test_overflow_closes_socket_and_releases_subscription(broker):
         assert not broker._live_subscriptions
 
     asyncio.run(scenario())
+
+
+# -- internal system events ---------------------------------------------------
+
+def test_system_events_reach_only_internal_operator_workspaces(broker):
+    client = WorkspaceAccess(ISSUER, "c", "ws-client", "client_service", "fixture", INTERNAL_OPERATOR)
+    operator_sub = broker.subscribe_live(access("a", "ws-a"))
+    client_sub = broker.subscribe_live(client)
+
+    broker.publish("fixture", {"marker": "unscoped"})
+    broker.publish("fixture", {"marker": "payload-flag", "system": True, "system_event": True})
+    broker.publish("fixture", {"marker": "foreign"}, workspace_access=access("b", "ws-b"))
+    broker.publish("fixture", {"marker": "system"}, system_event=True)
+
+    assert [env.payload["marker"] for env in operator_sub.drain()] == ["system"]
+    assert client_sub.drain() == []
+
+
+def test_system_event_cannot_also_be_workspace_scoped(broker):
+    with pytest.raises(ValueError):
+        broker.publish("fixture", {}, workspace_access=access("a", "ws-a"), system_event=True)
+
+
+def test_authorized_socket_receives_task_inventory_without_workspace_or_env_metadata(broker, monkeypatch):
+    from backend.runtime import task_inventory
+
+    registry = task_inventory.TaskRegistry()
+    registry.register(
+        "static_task", kind="loop", description="static", module="m",
+        env_required="FIXTURE_SECRET_ENV", workspace="ws-client-fixture", path="/fixture/state.db",
+    )
+    registry.heartbeat("dynamic-client-name", status="ok")
+    registry.heartbeat("static_task", status="client@example.test")
+    monkeypatch.setattr(task_inventory, "task_registry", registry)
+
+    async def scenario():
+        ws = Socket("a")
+        task = asyncio.create_task(api_ws.event_stream(ws))
+        try:
+            await asyncio.wait_for(ws.accepted.wait(), 3)
+            task_inventory.publish_task_inventory()
+            frame = await asyncio.wait_for(ws.sent.get(), 3)
+        finally:
+            await ws.incoming.put({"type": "websocket.disconnect"})
+            await asyncio.wait_for(task, 3)
+        return frame
+
+    frame = asyncio.run(scenario())
+    assert frame["type"] == "task_inventory"
+    assert [t["name"] for t in frame["tasks"]] == ["static_task"]
+    assert frame["tasks"][0]["last_status"] == "unknown"
+    assert frame["summary"]["total"] == 1
+    text = json.dumps(frame)
+    for leak in ("ws-client-fixture", "FIXTURE_SECRET_ENV", "/fixture/state.db", "dynamic-client-name",
+                 "client@example.test", "workspace"):
+        assert leak not in text

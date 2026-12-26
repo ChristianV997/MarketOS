@@ -6,6 +6,8 @@ Delivery is scoped to the server-resolved workspace of each connection:
   yet filter by workspace, so reading them would expose other workspaces' events.
 - Each session has its own bounded subscription. Only independently attributed
   envelopes are routed; payload workspace fields never confer authority.
+- Internal operator sessions also receive envelopes the server publisher marked as
+  system events. Every other unscoped envelope is dropped.
 - A missing or malformed scope is refused with 1008 before ``accept()``.
 
 Heartbeat frames carry only a timestamp and are sent to every accepted session.
@@ -19,6 +21,7 @@ import time
 from contextlib import suppress
 from typing import Any
 
+from backend.identity.repository import OWNER_TYPE
 from backend.pubsub.broker import LiveSubscriptionOverflow, workspace_id_from_access
 
 _log = logging.getLogger(__name__)
@@ -76,7 +79,12 @@ class WebSocketStream:
 
                 for env in envelopes:
                     # Defense in depth: never consult payload for attribution.
-                    if env.workspace_id == scope:
+                    system_frame = (
+                        env.workspace_id is None
+                        and getattr(env, "system", False) is True
+                        and access.workspace_type == OWNER_TYPE
+                    )
+                    if env.workspace_id == scope or system_frame:
                         await ws.send_text(env.envelope_json())
 
                 now = time.monotonic()
