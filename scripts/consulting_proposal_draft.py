@@ -51,7 +51,7 @@ def main() -> int:
                     service_name="product_research",
                     title="Linked report",
                     summary="Bounded linked report.",
-                    status="completed",
+                    status="unavailable",
                     created_at=0.0,
                 ))
         try:

@@ -446,3 +446,21 @@ def test_cli_stdout_keeps_operator_draft_out_of_client_export():
     assert draft["authority"]["work_authorized"] is False
     assert draft["authority"]["provider_calls"] is False
     assert check_workspace_leakage(draft["client_export"]["payload"]) == ()
+
+
+def test_cli_does_not_record_caller_supplied_report_ids_as_completed():
+    request = _request()
+    request["missing_information"] = []
+    request["linked_component_report_ids"] = ["report_made_up_by_caller"]
+    completed = subprocess.run(
+        [sys.executable, "scripts/consulting_proposal_draft.py"],
+        input=json.dumps(request),
+        text=True,
+        capture_output=True,
+        cwd=ROOT.parent,
+        env={**os.environ, "PYTHONPATH": str(ROOT.parent)},
+    )
+    assert completed.returncode == 0, completed.stderr
+    draft = json.loads(completed.stdout)
+    assert "product_research:report_unavailable" in draft["scope"]["unknowns"]
+    assert draft["status"] == "blocked"
