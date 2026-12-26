@@ -129,7 +129,7 @@ def test_unknown_record_field_is_refused_and_preserved(tmp_path):
 
 def test_input_path_remains_intentionally_omitted_from_persisted_jobs(tmp_path):
     path = tmp_path / "imports.json"
-    raw = json.dumps({"import_jobs": {"i": VALID_JOB}, "source_quality": {}}).encode("utf-8")
+    raw = json.dumps({"import_jobs": {"i": {**VALID_JOB, "input_path": r"C:\\sensitive\\source.csv"}}, "source_quality": {}}).encode("utf-8")
     path.write_bytes(raw)
     registry = EvidenceImportRegistry(path)
     assert registry.load_error is None

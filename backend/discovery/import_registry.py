@@ -18,7 +18,10 @@ _SECTIONS = (
     ("source_quality", EvidenceSourceQuality, "source_name"),
 )
 _PERSISTED_FIELDS = {
-    EvidenceImportJob: frozenset(EvidenceImportJob.__dataclass_fields__) - {"input_path"},
+    # ``input_path`` was present in an older on-disk shape.  Accept it while
+    # loading for compatibility; EvidenceImportJob.from_dict deliberately
+    # discards it so a caller-controlled filesystem path is never restored.
+    EvidenceImportJob: frozenset(EvidenceImportJob.__dataclass_fields__),
     EvidenceSourceQuality: frozenset(EvidenceSourceQuality.__dataclass_fields__),
 }
 _MISSING = object()

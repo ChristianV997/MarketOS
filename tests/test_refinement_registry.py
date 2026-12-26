@@ -4,8 +4,8 @@ import threading
 import pytest
 
 import backend.discovery.refinement_registry as refinement_module
-from backend.discovery.evidence_gap import EvidenceGapAnalysis
-from backend.discovery.import_recommendation import ImportRecommendationPlan
+from backend.discovery.evidence_gap import EvidenceGap, EvidenceGapAnalysis
+from backend.discovery.import_recommendation import ImportRecommendation, ImportRecommendationPlan
 from backend.discovery.import_templates import ImportTemplate
 from backend.discovery.refinement_registry import RefinementRegistry, RegistryPersistenceError
 
@@ -121,6 +121,23 @@ def test_unknown_record_field_is_refused_and_preserved(tmp_path):
     assert path.read_bytes() == raw
 
 
+def test_unknown_nested_gap_field_is_refused_and_preserved(tmp_path):
+    path = tmp_path / "refinement.json"
+    gap = EvidenceGap("g", "w", "category", "name", "name", "demand_proxy", "high", 80).to_dict()
+    payload = {
+        "gap_analyses": {"a": {**VALID_GAP, "gaps": [{**gap, "future_field": "preserve-me"}]}},
+        "import_plans": {},
+        "templates": {},
+        "comparisons": {},
+    }
+    raw = json.dumps(payload).encode("utf-8")
+    path.write_bytes(raw)
+    registry = RefinementRegistry(path)
+    assert registry.load_error == "registry_invalid"
+    assert registry.get_gap_analysis("a") is None
+    assert path.read_bytes() == raw
+
+
 def test_unreadable_registry_is_refused_and_not_overwritten(tmp_path, monkeypatch):
     path = tmp_path / "refinement.json"
     original = json.dumps({"gap_analyses": {"a": VALID_GAP}}).encode("utf-8")
@@ -136,6 +153,20 @@ def test_unreadable_registry_is_refused_and_not_overwritten(tmp_path, monkeypatc
         registry.register_gap_analysis(_gap("b"))
     monkeypatch.undo()
     assert path.read_bytes() == original
+
+
+def test_unknown_nested_recommendation_field_is_refused_and_preserved(tmp_path):
+    path = tmp_path / "refinement.json"
+    recommendation = ImportRecommendation("r", "w", "generic_market_csv", "source", "title", "reason", 50)
+    plan = ImportRecommendationPlan("p", "w", "title", recommendations=[recommendation]).to_dict()
+    plan["recommendations"][0]["future_field"] = "preserve-me"
+    payload = {"gap_analyses": {}, "import_plans": {"p": plan}, "templates": {}, "comparisons": {}}
+    raw = json.dumps(payload).encode("utf-8")
+    path.write_bytes(raw)
+    registry = RefinementRegistry(path)
+    assert registry.load_error == "registry_invalid"
+    assert registry.get_import_plan("p") is None
+    assert path.read_bytes() == raw
 
 
 def test_directory_at_registry_path_is_refused_and_left_alone(tmp_path):
