@@ -17,13 +17,6 @@ import { containsSecretShapedValue, EXPORT_OMIT_KEYS } from "./exportClientSafeE
 const LIFECYCLE_SET = new Set<string>(LIFECYCLE_STATES);
 const EVIDENCE_SET = new Set<string>(EVIDENCE_CLASSES);
 const SERVICE_SET = new Set<string>(PRIORITY_SERVICE_IDS);
-const NON_LIVE_EVIDENCE = new Set<EvidenceClass>([
-  "fixture",
-  "manual_import",
-  "assumption",
-  "simulated",
-  "unavailable",
-]);
 const EVIDENCE_STRENGTH: Record<EvidenceClass, number> = {
   live_validated: 90,
   observed: 80,
@@ -143,11 +136,7 @@ export function deriveOperatorReviewCues(input: {
     evidence_count: classes.length,
     strongest_evidence_class: strongest,
     weakest_evidence_class: weakest,
-    evidence_not_live_validated: (
-      !classes.length
-      || classes.some((item) => NON_LIVE_EVIDENCE.has(item))
-      || strongest !== "live_validated"
-    ),
+    evidence_not_live_validated: !classes.length || classes.some((item) => item !== "live_validated"),
     fee_evidence_class: input.economics.fee?.evidence_class ?? "unavailable",
     contribution_evidence_class: input.economics.contribution?.evidence_class ?? "unavailable",
     economics_display_only: true,
