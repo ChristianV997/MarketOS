@@ -587,3 +587,33 @@ def test_case_variant_duplicate_is_redacted_and_sibling_prefix_remains_valid():
     _assignments(data)[0]["primary_paths"] = ["scope/Shared"]
     _assignments(data)[1]["primary_paths"] = ["scope/shared2"]
     assert _check(data)["valid"]
+
+
+@pytest.mark.parametrize("raw", [
+    "src/two  spaces.py", "src/two   spaces.py",
+    "src/customer_notes.py", "src/browser-trace.json", "src/playwright-report/index.html",
+    "scripts/ai/run_local_quality_gate.py", "evaluation/commerce/opportunity_synthesis.py",
+    "backend/contracts/events.py",
+])
+def test_scope_rejects_task_packet_aliases_and_reserved_authorities(raw):
+    data = _sample()
+    _assignments(data)[0]["primary_paths"] = [raw]
+    report = _check(data)
+    assert not report["valid"]
+    assert _codes(report) & {"path_not_normalized", "forbidden_path"}
+    assert raw not in json.dumps(report)
+
+
+@pytest.mark.parametrize("field", ["policy_id", "agent"])
+def test_policy_rejects_secret_shaped_identifiers_without_echo(tmp_path, field):
+    raw = json.loads(plan.POLICY_PATH.read_text(encoding="utf-8"))
+    secret = "sk-" + "a" * 24
+    if field == "policy_id":
+        raw["policy_id"] = secret
+    else:
+        raw["batches"][0]["agents"][0] = secret
+    path = tmp_path / "policy.json"
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(plan.PlanError, match="^policy_invalid$") as error:
+        plan.load_policy(path)
+    assert secret not in str(error.value)

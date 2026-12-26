@@ -17,7 +17,13 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from scripts.ai.operator_task_packet import SECRET_KEY_HINT, SECRET_SHAPED
+from scripts.ai.operator_task_packet import (
+    RESERVED_AUTHORITIES,
+    SECRET_KEY_HINT,
+    SECRET_SHAPED,
+    TaskPacketError,
+    assert_safe_path,
+)
 
 SCHEMA = "MarketOS.AgentBatchPlan.v1"
 POLICY_SCHEMA = "MarketOS.AgentBatchPolicy.v1"
@@ -175,8 +181,18 @@ def _path_code(value: str, policy: dict[str, Any]) -> str | None:
         return "invalid_path"
     if any(part != part.strip() or part.endswith(".") for part in parts):
         return "path_not_normalized"
+    # Task-packet text normalization collapses internal whitespace. Reject
+    # aliases instead of comparing a different spelling at dispatch time.
+    if value != " ".join(value.split()):
+        return "path_not_normalized"
     if any(_WINDOWS_DEVICE.fullmatch(part.split(".", 1)[0].rstrip(" ")) for part in parts):
         return "invalid_path"
+    try:
+        assert_safe_path(value, "scope")
+    except TaskPacketError:
+        return "forbidden_path"
+    if any(name.casefold() in value.casefold() for name in RESERVED_AUTHORITIES):
+        return "forbidden_path"
     forbidden = {part.casefold() for part in policy["forbidden_segments"]}
     prefixes = tuple(part.casefold() for part in policy["forbidden_segment_prefixes"])
     for part in parts:
@@ -524,7 +540,7 @@ def _normalize_policy(data: Any) -> dict[str, Any]:
     if not isinstance(data, dict) or set(data) != _POLICY_KEYS or data["schema"] != POLICY_SCHEMA:
         raise PlanError("policy_invalid")
     policy_id = data["policy_id"]
-    if not isinstance(policy_id, str) or not ID_PATTERN.fullmatch(policy_id):
+    if not isinstance(policy_id, str) or not ID_PATTERN.fullmatch(policy_id) or SECRET_SHAPED.search(policy_id):
         raise PlanError("policy_invalid")
     earlier = data["require_earlier_batch_dependencies"]
     if type(earlier) is not bool:
@@ -547,7 +563,8 @@ def _normalize_policy(data: Any) -> dict[str, Any]:
         if not _is_int(entry["size"], len(agents)):
             raise PlanError("policy_size_mismatch")
         for agent in agents:
-            if not isinstance(agent, str) or not ID_PATTERN.fullmatch(agent) or agent in agent_batch:
+            if (not isinstance(agent, str) or not ID_PATTERN.fullmatch(agent)
+                    or SECRET_SHAPED.search(agent) or agent in agent_batch):
                 raise PlanError("policy_invalid")
             agent_batch[agent] = position
         batches.append({"batch": position, "size": len(agents), "agents": list(agents)})
