@@ -183,6 +183,9 @@ def build_consulting_proposal_draft(
 
     if offer_request.workspace_id != workspace.workspace_id:
         raise ConsultingProposalDraftError("workspace_identity_mismatch")
+    # The draft quotes this caller text back.
+    if any(contains_secret_shaped(item) for item in (offer_request.scope, *offer_request.assumptions, *unknowns)):
+        raise ConsultingProposalDraftError("invalid_request")
 
     linked = offer_request.linked_component_report_ids
     supplied = incoming.get("component_reports")
