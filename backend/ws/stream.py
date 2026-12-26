@@ -4,8 +4,8 @@ Delivery is scoped to the server-resolved workspace of each connection:
 
 - Replay is not offered to scoped sessions. The replay stores are global and cannot
   yet filter by workspace, so reading them would expose other workspaces' events.
-- A live envelope reaches the socket only when its server-set ``workspace_id`` equals
-  the session's workspace. Untagged and foreign envelopes are dropped.
+- Each session has its own bounded subscription. Only independently attributed
+  envelopes are routed; payload workspace fields never confer authority.
 - A missing or malformed scope is refused with 1008 before ``accept()``.
 
 Heartbeat frames carry only a timestamp and are sent to every accepted session.
@@ -16,34 +16,23 @@ import asyncio
 import json
 import logging
 import time
+from contextlib import suppress
 from typing import Any
 
-from backend.identity.workspaces import WORKSPACE_ID_PATTERN, WorkspaceAccess
+from backend.pubsub.broker import LiveSubscriptionOverflow, workspace_id_from_access
 
 _log = logging.getLogger(__name__)
 
 _HEARTBEAT_S = 30.0
 _IDLE_SLEEP_S = 0.1
 _POLICY_VIOLATION = 1008
-SCOPE_KEY = "workspace_id"
 
 
-def _scope_workspace_id(access: Any) -> str | None:
-    """Return the server-resolved workspace id, or ``None`` when the scope is absent or malformed."""
-    if not isinstance(access, WorkspaceAccess):
-        return None
-    workspace_id = access.workspace_id
-    if not isinstance(workspace_id, str) or WORKSPACE_ID_PATTERN.fullmatch(workspace_id) is None:
-        return None
-    return workspace_id
-
-
-def _envelope_workspace_id(env: Any) -> str | None:
-    payload = getattr(env, "payload", None)
-    if not isinstance(payload, dict):
-        return None
-    value = payload.get(SCOPE_KEY)
-    return value if isinstance(value, str) else None
+async def _wait_for_disconnect(ws: Any) -> None:
+    while True:
+        message = await ws.receive()
+        if message["type"] == "websocket.disconnect":
+            return
 
 
 class WebSocketStream:
@@ -64,54 +53,50 @@ class WebSocketStream:
         principal. Anything else is refused with 1008 before ``accept()``. No client
         value is read here: the workspace comes only from ``access``.
         """
-        scope = _scope_workspace_id(access)
-        if scope is None:
+        try:
+            scope = workspace_id_from_access(access)
+        except ValueError:
             await ws.close(code=_POLICY_VIOLATION)
             return
 
         from backend.pubsub.broker import broker
 
+        subscription = broker.subscribe_live(access)
+        disconnected = None
         try:
             await ws.accept(subprotocol=subprotocol)
-        except Exception:
-            return
-
-        last_hb = time.time()
-
-        while True:
-            try:
-                envelopes = await asyncio.to_thread(
-                    broker.consume,
-                    "ws",
-                    "ws_consumer",
-                )
-            except Exception as exc:
-                _log.warning("ws_consume_error error=%s", exc)
-                await asyncio.sleep(self._idle_sleep_s)
-                continue
-
-            for env in envelopes:
-                if _envelope_workspace_id(env) != scope:
-                    continue
+            disconnected = asyncio.create_task(_wait_for_disconnect(ws))
+            last_hb = time.monotonic()
+            while not disconnected.done():
                 try:
-                    await ws.send_text(env.envelope_json())
-                except Exception:
+                    envelopes = subscription.drain()
+                except LiveSubscriptionOverflow:
+                    await ws.close(code=1013)
                     return
 
-            now = time.time()
+                for env in envelopes:
+                    # Defense in depth: never consult payload for attribution.
+                    if env.workspace_id == scope:
+                        await ws.send_text(env.envelope_json())
 
-            if now - last_hb >= self._heartbeat_s:
-                try:
+                now = time.monotonic()
+                if now - last_hb >= self._heartbeat_s:
                     await ws.send_text(json.dumps({
                         "type": "heartbeat",
-                        "ts": now,
+                        "ts": time.time(),
                     }))
                     last_hb = now
-                except Exception:
-                    return
 
-            if not envelopes:
-                await asyncio.sleep(self._idle_sleep_s)
+                if not envelopes:
+                    await asyncio.wait({disconnected}, timeout=self._idle_sleep_s)
+        except Exception as exc:
+            _log.debug("ws_session_ended error_type=%s", type(exc).__name__)
+        finally:
+            broker.unsubscribe_live(subscription)
+            if disconnected is not None:
+                disconnected.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await disconnected
 
 
 ws_stream = WebSocketStream()
