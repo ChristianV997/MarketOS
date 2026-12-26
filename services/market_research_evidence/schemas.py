@@ -8,31 +8,76 @@ sole responsibility of `evaluation.commerce.opportunity_synthesis`.
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
-from decimal import Decimal
+from dataclasses import dataclass, field, fields
+from decimal import Context, Decimal, DecimalException, Rounded
+from math import isfinite
 from typing import Any, Mapping
 
-from backend.economics.kernel import Money
+from backend.economics.kernel import EvidenceRef, Money
 
 MISSING = "missing"
 UNKNOWN = "unknown"
 
 
+def bounded_evidence_value(value: Any) -> tuple[bool, Any]:
+    """Project bounded JSON-like evidence without repr of untrusted values."""
+    remaining = 256
+    decimal_context = Context(prec=64, Emin=-128, Emax=128)
+    decimal_context.traps[Rounded] = True
+
+    def visit(item: Any, depth: int) -> Any:
+        nonlocal remaining
+        remaining -= 1
+        if remaining < 0 or depth > 8:
+            raise ValueError
+        if item is None or isinstance(item, bool):
+            return item
+        if isinstance(item, int):
+            if item.bit_length() > 256:
+                raise ValueError
+            return item
+        if isinstance(item, float):
+            if not isfinite(item):
+                raise ValueError
+            return item
+        if isinstance(item, str):
+            if len(item) > 4096:
+                raise ValueError
+            return item
+        if isinstance(item, Decimal):
+            if not item.is_finite():
+                raise ValueError
+            bounded = decimal_context.create_decimal(item)
+            if abs(bounded.as_tuple().exponent) > 64:
+                raise ValueError
+            return str(bounded)
+        if isinstance(item, (Money, EvidenceRef)):
+            for member in fields(item):
+                visit(getattr(item, member.name), depth + 1)
+            return item.to_dict()
+        if isinstance(item, Mapping):
+            if len(item) > 64:
+                raise ValueError
+            result = {}
+            for key, child in item.items():
+                if not isinstance(key, str) or len(key) > 256:
+                    raise ValueError
+                result[key] = visit(child, depth + 1)
+            return result
+        if isinstance(item, (list, tuple)):
+            if len(item) > 64:
+                raise ValueError
+            return [visit(child, depth + 1) for child in item]
+        raise ValueError
+
+    try:
+        return True, visit(value, 0)
+    except (ValueError, DecimalException, OverflowError):
+        return False, "invalid-evidence-value"
+
+
 def json_evidence_value(value: Any) -> Any:
-    # Extremely large integers cannot be encoded by Python's JSON encoder
-    # under its integer-string safety limit. They are invalid comparison
-    # inputs anyway; retain a marker rather than failing report generation.
-    if isinstance(value, int) and value.bit_length() > 256:
-        return "invalid-numeric-value"
-    if isinstance(value, Decimal):
-        return str(value)
-    if isinstance(value, Money):
-        return value.to_dict()
-    if isinstance(value, Mapping):
-        return {str(key): json_evidence_value(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [json_evidence_value(item) for item in value]
-    return value
+    return bounded_evidence_value(value)[1]
 
 FRESHNESS_STATUSES = ("supplied", "stale", "future", "unknown", "missing")
 DEFAULT_FRESHNESS_DAYS = 180

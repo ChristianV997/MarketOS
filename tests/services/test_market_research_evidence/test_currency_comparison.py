@@ -515,3 +515,31 @@ def test_same_source_value_ties_are_independent_of_metadata_order(first_metadata
     first = _observation("10", "a", **first_metadata)
     second = _observation("10", "a", **second_metadata)
     assert _status(first, second).to_dict() == _status(second, first).to_dict()
+
+
+def test_oversized_nested_values_have_stable_rejected_projection():
+    first = _observation({"amount": 10 ** 5000, "currency": "USD", "tag": "a"}, "same")
+    second = _observation({"amount": 10 ** 5000, "currency": "USD", "tag": "b"}, "same")
+    result = _status(first, second)
+    assert result.status == "insufficient-evidence"
+    assert result.delta is None
+    assert result.to_dict() == _status(second, first).to_dict()
+    assert all(item["value"] == "invalid-evidence-value" for item in result.observations)
+    assert first.to_dict()["value"] == "invalid-evidence-value"
+
+
+def test_unbounded_or_malformed_values_are_rejected_without_repr():
+    class NoRepr:
+        def __repr__(self):
+            raise AssertionError("untrusted repr must not be called")
+
+    cyclic = []
+    cyclic.append(cyclic)
+    for value in (
+        NoRepr(), cyclic, {"amount": "10", "extra": "x" * 10000}, [0] * 1000,
+        Decimal("1" * 5000), float("inf"),
+    ):
+        result = _status(_observation(value, "a"), _observation("12", "b"))
+        assert result.status == "insufficient-evidence"
+        assert result.delta is None
+        assert result.observations[0]["value"] == "invalid-evidence-value"

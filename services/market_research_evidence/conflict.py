@@ -15,13 +15,14 @@ or resolves the disagreement, only reports it.
 """
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from decimal import Context, Decimal, DecimalException, Inexact, localcontext
 from typing import Any, Mapping
 
 from backend.economics.kernel import SUPPORTED_CURRENCIES, EconomicsError, Money
 
-from .schemas import ConflictFinding, FieldObservation, json_evidence_value
+from .schemas import ConflictFinding, FieldObservation, bounded_evidence_value, json_evidence_value
 
 DEFAULT_TOLERANCE = 1e-9
 DEFAULT_DECIMAL_TOLERANCE = Decimal("0.000000001")
@@ -78,7 +79,9 @@ def _unit_aliases(field: str) -> tuple[str, ...]:
 
 
 def _is_missing(value: Any) -> bool:
-    return value is None or (isinstance(value, str) and (value == "" or value in {"missing", "unknown"}))
+    return value is None or (
+        isinstance(value, str) and (not value or (len(value) <= 7 and value in {"missing", "unknown"}))
+    )
 
 
 def _source_key(item: FieldObservation) -> tuple[str, str, str]:
@@ -88,10 +91,7 @@ def _source_key(item: FieldObservation) -> tuple[str, str, str]:
 
 def _sort_key(item: FieldObservation) -> tuple[str, ...]:
     source = item.provenance.source
-    try:
-        value_key = repr(item.value)
-    except (ValueError, RecursionError):
-        value_key = "<invalid>"
+    value_key = json.dumps(json_evidence_value(item.value), sort_keys=True, separators=(",", ":"), allow_nan=False)
     currency, unit, _ = _metadata(item)
     return (
         source.source_family, source.source_ref, source.fingerprint,
@@ -136,14 +136,14 @@ def _metadata(item: FieldObservation) -> tuple[str | None, str | None, str | Non
             value[key] for key in _unit_aliases(item.field)
             if value.get(key) is not None
         )
-    if any(not isinstance(c, str) or c.strip().upper() not in SUPPORTED_CURRENCIES for c in currencies):
+    if any(not isinstance(c, str) or len(c) > 128 or c.strip().upper() not in SUPPORTED_CURRENCIES for c in currencies):
         return None, None, "currency-missing"
     normalized_currencies = {c.strip().upper() for c in currencies}
     if len(normalized_currencies) > 1:
         return None, None, "currency-mismatch"
     currency = next(iter(normalized_currencies), None)
     if any(
-        not isinstance(u, str) or not u.strip() or len(u) > 128
+        not isinstance(u, str) or len(u) > 128 or not u.strip()
         or not u.isprintable() or u.strip().lower() in {"unknown", "missing"}
         for u in units
     ):
@@ -158,7 +158,7 @@ def _serialized_money(value: Any) -> bool:
     # The minimal canonical Money.from_dict payload also defaults its state
     # to unknown. Do not reinterpret it as an observed scalar.
     return isinstance(value, Mapping) and (
-        bool(_MONEY_MARKERS.intersection(value)) or ("amount" in value and "currency" in value)
+        any(key in value for key in _MONEY_MARKERS) or ("amount" in value and "currency" in value)
     )
 
 
@@ -166,6 +166,8 @@ def _parse_value(item: FieldObservation, *, monetary: bool) -> tuple[_ParsedValu
     value = item.value
     if _is_missing(value):
         return None, None
+    if not bounded_evidence_value(value)[0]:
+        return None, "invalid"
 
     currency, unit, metadata_error = _metadata(item)
     if metadata_error:
