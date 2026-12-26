@@ -148,3 +148,9 @@ def test_drift_path_replacement_fails_closed(tmp_path: Path, monkeypatch):
 
     monkeypatch.setattr("backend.monitoring.operator_dashboard._assert_no_symlink_components", reject_replaced_path)
     assert _read_drift_report(state) == {}
+
+
+def test_mvp_launcher_points_to_supported_dashboard():
+    launcher = (Path(__file__).parents[1] / "run_mvp.sh").read_text(encoding="utf-8")
+    assert "python scripts/run_operator_dashboard.py" in launcher
+    assert "streamlit run backend/monitoring/streamlit_dashboard.py" not in launcher
