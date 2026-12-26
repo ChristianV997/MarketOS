@@ -7,6 +7,19 @@ import re
 # weakens detection of URL-escaped or literal newline/tab/carriage-return forms.
 _LEGACY_SK_PREFIX = re.compile(r"(?<![a-z0-9])sk-|(?<=%[0-9a-f]{2})sk-|(?<=\\[nrt])sk-")
 _BOUNDARY_SK_PREFIX = re.compile(r"(?<![a-z0-9])sk-")
+# Credential shapes long or specific enough to reject in free product text: an
+# ``sk`` token needs a key-type segment or a long unbroken run, so a brand such
+# as "SK-II" is ordinary text.
+_SECRET_SHAPE = re.compile(
+    r"(?i)(?:-----BEGIN"
+    r"|(?<![a-z0-9])(?:gh[pousr]_|github_pat_)[a-z0-9_]{8,}"
+    r"|(?<![a-z0-9])(?-i:AKIA[0-9A-Z]{16})"
+    r"|\bbearer\s+(?=[a-z._~+/=-]*\d)[a-z0-9._~+/=-]{16,}"
+    r"|(?<![a-z0-9])sk[-_](?:(?:proj|svcacct|admin|ant)[-_][a-z0-9_-]{8,}"
+    r"|(?:live|test)[-_][a-z0-9]{8,}|[a-z0-9]{16,}))"
+)
+# Words that callers quoting free text treat as secret-bearing, in addition to the shapes.
+CREDENTIAL_WORD_MARKERS = ("ghp_", "github_pat_", "bearer ", "-----begin", "api_key", "password", "client_secret")
 _HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
 _OCTAL_DIGITS = frozenset("01234567")
 _MAX_DECODE_PASSES = 10
@@ -93,4 +106,17 @@ def contains_boundary_prefixed_sk_token(value: str) -> bool:
     return _BOUNDARY_SK_PREFIX.search(view.lower()) is not None
 
 
-__all__ = ["contains_boundary_prefixed_sk_token"]
+def contains_secret_shaped(value: str) -> bool:
+    """Detect a credential shape, including escaped forms, without echoing input.
+
+    Callers OR this with their own policy words; it does not replace them.
+    """
+    if not isinstance(value, str):
+        return False
+    if _SECRET_SHAPE.search(value) is not None:
+        return True
+    view, converged = _canonical_secret_marker_view(value)
+    return not converged or _SECRET_SHAPE.search(view) is not None
+
+
+__all__ = ["CREDENTIAL_WORD_MARKERS", "contains_boundary_prefixed_sk_token", "contains_secret_shaped"]

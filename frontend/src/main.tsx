@@ -21,11 +21,22 @@ import OwnerResearchPortfolioPage from "./features/owner-research-portfolio/Owne
 import ClientProfileOnboardingPage from "./features/client-crm-profile/ClientProfileOnboardingPage";
 import { ApprovalLedgerReviewPage } from "./features/companyos-approval-ledger-review";
 import { ConsultingResearchSurfacePage } from "./features/consulting-research-surface";
+import { isAccessRefusal } from "./lib/apiRequest";
+import { onAuthTokenProviderChange } from "./lib/authToken";
 import { initPosthog } from "./lib/posthog";
 
 initPosthog(); // no-op unless VITE_POSTHOG_KEY is set — see lib/posthog.ts
 
-const queryClient = new QueryClient();
+const queryClient = new QueryClient({
+  defaultOptions: {
+    // A refusal stays a refusal; do not ask again and again.
+    queries: { retry: (failures, error) => !isAccessRefusal(error) && failures < 3 },
+    // Offline, fail and say so instead of queueing an operator action for later.
+    mutations: { networkMode: "always" },
+  },
+});
+// Signing in or out drops every cached response and asks again as the new caller.
+onAuthTokenProviderChange(() => { void queryClient.resetQueries(); });
 
 const router = createBrowserRouter([
   {

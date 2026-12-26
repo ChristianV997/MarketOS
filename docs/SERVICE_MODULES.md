@@ -98,7 +98,7 @@ client's launch-readiness/scale-decision service — see
 two genuinely require the caller's real spend/order numbers to be
 trustworthy). Decision values: `kill | iterate_offer | iterate_creative | continue_test | scale_cautiously | scale_approved | blocked`, each with an explicit reason.
 
-**CLI**: `python -m marketos.cli services ecommerce-operator --product "NAME" --roas R [--validation-json J] [--unit-economics-json J] [--supplier-assumptions-json J] [--budget-ceiling B] [--kill-criteria-json J] [--attribution-method M] [--proposed-scale-amount A] [--live-action] [--workspace W] [--json]`
+**CLI**: `python -m marketos.cli services ecommerce-operator --product "NAME" [--validation-json J] [--unit-economics-json J] [--supplier-assumptions-json J] [--budget-ceiling B] [--kill-criteria-json J] [--attribution-method M] [--proposed-scale-amount A] [--live-action] [--workspace W] [--json]`
 
 **API**: `POST /api/services/ecommerce-operator` — both CLI and API run the same `create_commerce_experiment -> evaluate_launch_readiness -> contribution_profit.from_ledger -> make_kill_scale_decision` pipeline as one call, composing the 4 underlying functions rather than exposing them as 4 separate endpoints (the workflow doc documents each function individually for callers who need finer-grained control).
 

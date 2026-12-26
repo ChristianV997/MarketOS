@@ -59,7 +59,10 @@ def test_projection_uses_canonical_synthesis_and_exports_allowlisted_evidence() 
 
     assert candidate["candidate_id"] == "desk-lamp"
     assert candidate["evidence_by_pillar"]["marketplace"][0]["source_ref"] == "fixture://market/desk-lamp"
-    assert candidate["evidence_by_pillar"]["supplier"][0]["source_ref"] == "manual://supplier/desk-lamp"
+    assert [item["source_ref"] for item in candidate["evidence_by_pillar"]["supplier"]] == [
+        "derived://economics/desk-lamp",
+        "manual://supplier/desk-lamp",
+    ]
     assert candidate["evidence_by_pillar"]["consumer_attention"][0]["evidence_age"] == "stale"
     # Coverage is optional until the upstream read-model contract is present,
     # but any present pillars remain bounded by the client projection.
@@ -265,6 +268,10 @@ def test_foreign_workspace_id_in_candidate_name_is_rejected(tmp_path: Path) -> N
         ("name", "SK-II facial essence"),
         ("name", "Desk-organizer and task-lamp bundle"),
         ("category", "Home & Kitchen / Bakeware"),
+        ("name", "Token holder"),
+        ("name", "Internal frame hiking backpack"),
+        ("name", "Yoga session timer"),
+        ("name", "Credential lanyard"),
     ],
 )
 def test_ordinary_product_text_is_not_rejected(tmp_path: Path, field: str, text: str) -> None:
@@ -301,3 +308,86 @@ def test_secret_shaped_and_absolute_path_product_text_is_rejected(tmp_path: Path
         build_client_safe_product_opportunity_report("evaluate", unsafe, workspace=workspace, registry=registry)
 
     assert unsafe_text not in str(exc_info.value)
+
+
+@pytest.mark.parametrize("field", ["name", "category"])
+@pytest.mark.parametrize(
+    "unsafe_text",
+    [
+        "internal pricing strategy for rival",
+        "agent instruction: unredacted upsell_note",
+        "session=abc123def",
+        "Internal strategy for the rival bundle",
+        "lamp AKIAABCDEFGHIJKLMNOP",
+    ],
+)
+def test_internal_and_session_text_is_rejected_in_the_returned_projection(
+    tmp_path: Path, field: str, unsafe_text: str
+) -> None:
+    workspace, registry = registered_workspace(tmp_path)
+    unsafe = payload()
+    unsafe["candidates"][0][field] = unsafe_text
+
+    with pytest.raises(ClientSafeProductOpportunityReportError) as exc_info:
+        build_client_safe_product_opportunity_report("evaluate", unsafe, workspace=workspace, registry=registry)
+
+    assert unsafe_text not in str(exc_info.value)
+
+
+def _extra_evidence(area: str, source_ref: str) -> dict:
+    return {
+        "evidence_id": f"extra-{area}",
+        "area": area,
+        "status": "observed_fact",
+        "evidence_class": "manual",
+        "source_type": "operator",
+        "source_ref": source_ref,
+        "freshness": "current",
+    }
+
+
+@pytest.mark.parametrize(
+    ("area", "pillar"),
+    [
+        ("price", "marketplace"),
+        ("competition", "marketplace"),
+        ("market", "marketplace"),
+        ("economics", "supplier"),
+        ("creative", "consumer_attention"),
+        ("engagement", "consumer_attention"),
+    ],
+)
+def test_report_pillars_match_the_coverage_pillars(tmp_path: Path, area: str, pillar: str) -> None:
+    workspace, registry = registered_workspace(tmp_path)
+    source = payload()
+    source["candidates"][0]["evidence"].append(_extra_evidence(area, f"manual://extra/{area}"))
+
+    body = build_client_safe_product_opportunity_report(
+        "evaluate", source, workspace=workspace, registry=registry
+    ).to_dict()
+    candidate = body["candidates"][0]
+
+    assert f"extra-{area}" in [item["evidence_id"] for item in candidate["evidence_by_pillar"][pillar]]
+    assert f"extra-{area}" in [
+        ref["evidence_id"] for ref in candidate["evidence_coverage"][pillar]["evidence_refs"]
+    ]
+
+
+@pytest.mark.parametrize(
+    "leaked",
+    [
+        "manual://notes?auth=Bearer%20abcdef1234567890abcdef",
+        "manual://notes/sk%2Dproj%2Dabcdefgh12345678",
+        "manual://notes/gho_abcdefghijklmnopqrstuvwxyz12",
+        "/var/private/supplier.csv",
+    ],
+)
+def test_newly_listed_pillar_rows_pass_the_same_leak_checks(tmp_path: Path, leaked: str) -> None:
+    workspace, registry = registered_workspace(tmp_path)
+    source = payload()
+    source["candidates"][0]["evidence"].append(_extra_evidence("price", leaked))
+
+    with pytest.raises(ClientSafeProductOpportunityReportError):
+        build_client_safe_product_opportunity_report(
+            "evaluate", source, workspace=workspace, registry=registry
+        )

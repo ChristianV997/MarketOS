@@ -9,9 +9,11 @@ import pytest
 
 from backend.contracts.events import Event
 from backend.economics.kernel import EvidenceRef, Money
+from services.ecommerce_operator.contribution_profit import _reviewable_source_type
 from services.ecommerce_operator.experiment import create_commerce_experiment
 from services.ecommerce_operator.reviewed_events import (
-    ReviewedEventSource, build_reviewed_event_statement, reconcile_reviewed_events, source_review_hash,
+    ReviewedEventError, ReviewedEventSource, build_reviewed_event_statement, reconcile_reviewed_events,
+    source_review_hash, validate_reviewed_event_source,
 )
 from services.ecommerce_operator.schemas import ContributionScope
 from services.ecommerce_operator.scale_decision import make_kill_scale_decision
@@ -614,3 +616,142 @@ def test_private_order_lineage_updates_for_late_full_reversal_and_never_persists
     public=reconcile_reviewed_events(env,scope=scope,events=flatten(groups),source_reviews=reviews)
     assert public.measurement_verified
     assert "order_lineage" not in public.reconciliation["reviewed_event_aggregation"]
+
+
+FUTURE = "2099-01-01T00:00:00+00:00"
+
+
+def test_public_adapters_refuse_a_caller_authored_maturity_claim(case):
+    from services.ecommerce_operator.contribution_profit import (
+        reconcile_contribution_profit, reconcile_reviewed_statement,
+    )
+    env, scope, groups = case
+    statement = dict(build_reviewed_event_statement(scope, flatten(groups), reviews_for(scope, groups)).statement)
+    forged = {"cohort_coverage_complete_through_cutoff": True, "cohort_cutoff_at": CUTOFF,
+              "cohort_measurement_basis": "reviewed_capture_cohort_through_cutoff"}
+    with pytest.raises(TypeError):
+        reconcile_reviewed_statement(env, statement, _event_aggregation=forged)
+    with pytest.raises(TypeError):
+        reconcile_contribution_profit(env, campaign_revenue={}, ground_truth_revenue=None, _event_aggregation=forged)
+    assert "reviewed_event_aggregation" not in reconcile_reviewed_statement(env, statement).reconciliation
+
+
+@pytest.mark.parametrize("stamps", [
+    {"cutoff": FUTURE, "observed": "2099-01-02T00:00:00+00:00", "reviewed": "2099-01-03T00:00:00+00:00"},
+    {"reviewed": "2099-01-03T00:00:00+00:00"},
+])
+def test_cutoff_or_review_in_the_future_is_refused(case, stamps):
+    env, scope, groups = case
+    reviews = reviews_for(scope, groups)
+    for role in LATE_ROLES:
+        reviews[role] = with_cohort_cutoff(reviews[role], role, **stamps)
+    result = reconcile_reviewed_events(env, scope=scope, events=flatten(groups), source_reviews=reviews)
+    assert not result.measurement_verified
+    assert any(code.endswith(":cohort_cutoff_or_review_in_future") for code in result.evidence_blockers)
+
+
+def test_scale_decision_refuses_a_future_cutoff_at_decision_time(case, monkeypatch):
+    env, scope, groups = case
+    monkeypatch.setattr("services.ecommerce_operator.scale_decision._MIN_EVIDENCE_ORDERS", 1)
+    env.inputs["kill_criteria"] = {"minimum_cohort_maturation_days": 3}
+    result = reconcile_reviewed_events(env, scope=scope, events=flatten(groups),
+                                       source_reviews=mature_reviews_for(scope, groups))
+    assert make_kill_scale_decision(env, result, roas=999).decision == "scale_approved"
+    result.reconciliation["cohort_cutoff_at"] = FUTURE
+    result.reconciliation["reviewed_event_aggregation"]["cohort_cutoff_at"] = FUTURE
+    assert make_kill_scale_decision(env, result, roas=999).decision == "blocked"
+
+
+def _payments_with(scope, mutate):
+    rows = [mutate(event) for event in fixture_rows(scope)["payments"]]
+    return create_manifest(scope, "payments", rows, *CONTROLS["payments"]), rows
+
+
+@pytest.mark.parametrize("metadata", [
+    {"import_mode": "fixture_replay"}, {"import_mode": "local_fixture"}, {"import_mode": "simulated"},
+    {"import_mode": "Fixture"}, {"synthetic": "true"},
+])
+def test_compound_fixture_or_simulated_rows_are_unreviewable(case, metadata):
+    _envelope, scope, _groups = case
+    review, rows = _payments_with(scope, lambda e: replace(e, metadata={**e.metadata, **metadata}))
+
+    with pytest.raises(ReviewedEventError, match="unreviewable_row_evidence"):
+        validate_reviewed_event_source("payments", review, rows)
+
+
+@pytest.mark.parametrize("label,accepted", [
+    ("fixturedata", False), ("FIXTUREDATA", False), ("simulateddata", False), ("fixture2", False),
+    ("mockexport", False), ("testdata", False), ("demo2", False), ("manual_export", True),
+    ("latest_export", True), ("latest_settlement_export", True), ("attested_statement", True),
+])
+def test_run_together_labels(label, accepted):
+    assert _reviewable_source_type(label) is accepted
+
+
+@pytest.mark.parametrize("captured_at", ["2026-03-01T00:00:00Z", "not-a-time", "2026-01-15T00:00:00"])
+def test_rows_captured_after_or_without_a_readable_time_are_refused(case, captured_at):
+    _envelope, scope, _groups = case
+
+    def mutate(event):
+        ref = {**event.payload["evidence_ref"], "captured_at": captured_at}
+        return replace(event, payload={**event.payload, "evidence_ref": ref})
+
+    review, rows = _payments_with(scope, mutate)
+
+    with pytest.raises(ReviewedEventError, match="row_captured_after_review"):
+        validate_reviewed_event_source("payments", review, rows)
+
+
+def test_source_snapshot_taken_after_the_review_is_refused(case):
+    _envelope, scope, groups = case
+    review = create_manifest(scope, "payments", groups["payments"], *CONTROLS["payments"])
+    late = replace(review, source_reference=replace(review.source_reference, captured_at="2026-03-01T00:00:00Z"),
+                   review_reference=replace(review.review_reference, snapshot_hash=""))
+    late = replace(late, review_reference=replace(late.review_reference,
+                                                  snapshot_hash=source_review_hash("payments", late)))
+
+    with pytest.raises(ReviewedEventError, match="source_captured_after_review"):
+        validate_reviewed_event_source("payments", late, groups["payments"])
+
+
+def _row_times(**fields):
+    def mutate(event):
+        return replace(event, payload={**event.payload, "evidence_ref": {**event.payload["evidence_ref"], **fields}})
+    return mutate
+
+
+def _dated_review(scope, rows, *, source=None, reviewer=None):
+    review = create_manifest(scope, "payments", rows, *CONTROLS["payments"])
+    review = replace(review, source_reference=replace(review.source_reference, **(source or {})),
+                     review_reference=replace(review.review_reference, snapshot_hash="", **(reviewer or {})))
+    return replace(review, review_reference=replace(review.review_reference,
+                                                    snapshot_hash=source_review_hash("payments", review)))
+
+
+@pytest.mark.parametrize("row,source,reviewer,reason", [
+    ({"captured_at": "2026-01-01T00:00:00Z"}, {}, {}, "row_captured_before_event"),
+    ({"captured_at": "2026-01-25T00:00:00Z"}, {"captured_at": "2026-01-20T00:00:00Z"}, {},
+     "row_captured_after_source"),
+    ({}, {"captured_at": "2026-01-05T00:00:00Z"}, {}, "event_after_source_or_review"),
+    ({"valid_until": "2026-01-31T00:00:00Z"}, {}, {}, "evidence_expired_at_review"),
+    ({"valid_until": "2026-03-01T00:00:00"}, {}, {}, "evidence_expired_at_review"),
+    ({}, {"valid_until": "2026-02-01T01:00:00Z"}, {}, "evidence_expired_at_review"),
+    ({}, {}, {"valid_until": "2026-01-31T00:00:00Z"}, "evidence_expired_at_review"),
+])
+def test_out_of_order_or_expired_evidence_is_refused(case, row, source, reviewer, reason):
+    _envelope, scope, groups = case
+    rows = [_row_times(**row)(event) for event in groups["payments"]]
+    review = _dated_review(scope, rows, source=source, reviewer=reviewer)
+
+    with pytest.raises(ReviewedEventError, match=reason):
+        validate_reviewed_event_source("payments", review, rows)
+
+
+def test_ordered_offset_aware_evidence_is_accepted(case):
+    _envelope, scope, groups = case
+    # 2026-01-20T02:00+02:00 is midnight UTC: equal to the source capture below.
+    rows = [_row_times(captured_at="2026-01-20T02:00:00+02:00",
+                       valid_until="2026-02-01T00:00:00-05:00")(event) for event in groups["payments"]]
+    review = _dated_review(scope, rows, source={"captured_at": "2026-01-20T00:00:00Z"})
+
+    assert len(validate_reviewed_event_source("payments", review, rows)) == 3

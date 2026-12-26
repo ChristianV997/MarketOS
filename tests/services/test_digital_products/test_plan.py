@@ -1,4 +1,6 @@
 """Tests for services.digital_products.plan.build_digital_product_plan."""
+import json
+
 import backend.core.persistence as pers
 import pytest
 from backend.workspaces.artifact_store import ArtifactStore
@@ -49,3 +51,13 @@ def test_invalid_conversion_rate_blocks_paid_traffic_checklist_and_persists_unkn
     workspace = get_workspace_registry().get(envelope.workspace_id)
     saved = ArtifactStore(workspace).load(envelope.experiment_id, "result.json")
     assert saved["validation"] == plan.validation
+
+
+@pytest.mark.parametrize("price", [float("inf"), float("-inf"), float("nan")])
+def test_non_finite_price_is_treated_as_unset(price):
+    plan, envelope = build_digital_product_plan("Thing", target_customer="x", price=price)
+    assert plan.offer["price"] == 0.0
+    assert {"item": "price is set", "done": False} in plan.launch_checklist
+    assert plan.validation["verdict"] == "unsafe"
+    json.dumps(plan.to_dict(), allow_nan=False)
+    json.dumps(envelope.inputs, allow_nan=False)

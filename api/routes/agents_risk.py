@@ -1,7 +1,7 @@
 """api.routes.agents_risk — agent hierarchy performance panel + global risk engine controls."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 
 from agents.arbitration import arbitrate
 from backend import api as _core
@@ -56,12 +56,43 @@ def agent_performance():
 @router.get("/risk/status")
 def risk_engine_status():
     """Global risk engine status: kill-switch, daily spend, drawdown caps."""
-    return _core._global_risk_engine.status()
+    engine = _core._global_risk_engine
+    status = engine.status()
+    status["spend_blocked"] = _spend_blocked(engine, status)
+    return status
+
+
+def _spend_blocked(engine, status: dict) -> bool | None:
+    """Whether the engine refuses all new spend now; None when it cannot tell."""
+    if status["kill_switch_active"] or status["daily_spend_remaining"] <= 0:
+        return True
+    from backend.risk.gate import _capital_context
+    current, peak = _capital_context()
+    if peak <= 0:
+        return None
+    return engine.drawdown_exceeded(current, peak)
+
+
+async def _body_reason(request: Request) -> str | None:
+    """``reason`` from a JSON body, as the dashboard sends it. An unusable body never blocks the halt."""
+    try:
+        reason = (await request.json())["reason"]
+    except Exception:
+        return None
+    return reason if isinstance(reason, str) else None
 
 
 @router.post("/risk/killswitch/activate")
-def activate_kill_switch(reason: str = "manual", _access: WorkspaceAccess = Depends(runtime_control_gate)):
-    """Activate the global kill-switch — halts all new spend immediately."""
+def activate_kill_switch(
+    reason: str | None = None,
+    _access: WorkspaceAccess = Depends(runtime_control_gate),
+    body_reason: str | None = Depends(_body_reason),
+):
+    """Activate the global kill-switch — halts all new spend immediately.
+
+    ``reason`` comes from the query string or else a JSON body.
+    """
+    reason = reason if reason is not None else body_reason or "manual"
     _core._global_risk_engine.activate_kill_switch(reason=reason)
     return {"kill_switch_active": True, "reason": reason}
 
@@ -70,7 +101,8 @@ def activate_kill_switch(reason: str = "manual", _access: WorkspaceAccess = Depe
 def deactivate_kill_switch(_access: WorkspaceAccess = Depends(runtime_control_gate)):
     """Deactivate the global kill-switch — resumes normal operation."""
     _core._global_risk_engine.deactivate_kill_switch()
-    return {"kill_switch_active": False}
+    # The local halt switch cannot be cleared from here, so report the real state.
+    return {"kill_switch_active": _core._global_risk_engine.kill_switch_active}
 
 
 __all__ = ["router"]

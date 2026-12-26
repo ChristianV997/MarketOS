@@ -32,6 +32,8 @@ RECOMMENDATIONS = frozenset(
     }
 )
 CONFIDENCE_GRADES = frozenset({"A_live_validated", "B_multi_source_manual", "C_fixture_or_partial", "D_low_confidence", "F_reject_or_missing"})
+# Which pillar to research first when several are equally short of evidence.
+NEXT_RESEARCH_PILLAR_ORDER = ("supplier", "marketplace", "consumer_attention")
 
 
 def _bounded(value: Any) -> float:

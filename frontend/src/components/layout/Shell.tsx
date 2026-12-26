@@ -15,7 +15,7 @@ import {
   shouldCloseDrawerOnKey,
   shouldCloseDrawerOnSkip,
 } from "./sidebarDrawer";
-import { useWebSocket } from "@/hooks/useWebSocket";
+import { LIVE_STATUS_LABEL, useWebSocket } from "@/hooks/useWebSocket";
 import { useWsStore } from "@/store/ws";
 import { useRuntimeStore } from "@/runtimeStore";
 import { useSnapshot } from "@/lib/api";
@@ -54,9 +54,8 @@ export default function Shell() {
     },
     [handleMessage, appendRuntimeEvent]
   );
-  useWebSocket(onMessage);
+  const { connected, status: liveStatus } = useWebSocket(onMessage);
 
-  const connected = useWsStore((s) => s.connected);
   const wsSnap    = useWsStore((s) => s.snapshot);
   const { data: restSnap } = useSnapshot();
 
@@ -215,7 +214,7 @@ export default function Shell() {
               )}
             />
             <span className="text-[11px] text-zinc-400">
-              {connected ? "live" : "reconnecting"}
+              {LIVE_STATUS_LABEL[liveStatus]}
             </span>
           </div>
         </header>
