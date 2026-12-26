@@ -34,6 +34,17 @@ def _get_dashboard_root(custom_root: Path | str | None = None) -> Path:
     return Path(__file__).resolve().parent.parent.parent
 
 
+def _root_for_state_input(raw_path: str) -> Path | None:
+    """Root for the sidebar input; None means the default dashboard root.
+
+    An absolute ``STATE_PATH`` set by the operator (the daemon install keeps it
+    outside the repo) is trusted, confined to its own directory.
+    """
+    if raw_path == STATE_PATH and os.path.isabs(STATE_PATH):
+        return Path(STATE_PATH).parent
+    return None
+
+
 def confine_state_path(raw_path: str | os.PathLike[str], *, root: Path | str | None = None) -> Path:
     """Validate and confine a raw state database path within the intended root.
 
@@ -254,22 +265,23 @@ def render_dashboard() -> None:
     # ── validate and confine state path ───────────────────────────────────────────
 
     try:
-        safe_state_path = confine_state_path(raw_state_path)
+        state_root = _root_for_state_input(raw_state_path)
+        safe_state_path = confine_state_path(raw_state_path, root=state_root)
     except (ValueError, OSError):
         st.error("Invalid or unconfined state database path.")
         st.stop()
         return
 
-    if not _is_safe_regular_file(safe_state_path):
+    if not _is_safe_regular_file(safe_state_path, root=state_root):
         st.error("No state DB found at configured location. Run `scripts/run_cycles.py` first.")
         st.stop()
         return
 
     # ── load data ─────────────────────────────────────────────────────────────────
 
-    meta = load_system_meta(safe_state_path)
-    df = load_event_log(safe_state_path, limit=window)
-    edges_df = load_causal_edges(safe_state_path)
+    meta = load_system_meta(safe_state_path, root=state_root)
+    df = load_event_log(safe_state_path, limit=window, root=state_root)
+    edges_df = load_causal_edges(safe_state_path, root=state_root)
     drift = load_drift_report()
 
     if df.empty:

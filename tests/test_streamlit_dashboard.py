@@ -323,3 +323,31 @@ def test_load_drift_report_valid_and_missing(mock_dashboard_env: dict[str, Any])
     empty_root.mkdir()
     empty_report = load_drift_report(root=empty_root)
     assert empty_report == {}
+
+
+# ── Operator-Configured STATE_PATH Tests ──────────────────────────────────────
+
+def test_render_accepts_operator_state_path_outside_repo(
+    mock_dashboard_env: dict[str, Any], monkeypatch
+):
+    """The daemon install keeps state.db outside the repo and sets STATE_PATH."""
+    from streamlit.testing.v1 import AppTest
+
+    import backend.monitoring.streamlit_dashboard as dashboard
+
+    db_path = mock_dashboard_env["db_path"]
+    sibling = mock_dashboard_env["state_dir"] / "other.db"
+    sibling.write_bytes(db_path.read_bytes())
+    monkeypatch.setenv("STATE_PATH", str(db_path))
+    monkeypatch.delenv("MARKETOS_STATE_ROOT", raising=False)
+    monkeypatch.delenv("MARKETOS_ROOT", raising=False)
+
+    app = AppTest.from_file(dashboard.__file__, default_timeout=60).run()
+
+    assert not app.exception
+    assert [e.value for e in app.error] == []
+    assert [m.value for m in app.metric if m.label == "Total Cycles"] == ["120"]
+
+    # Only the configured file is trusted, not its neighbours.
+    app.text_input[0].set_value(str(sibling)).run()
+    assert [e.value for e in app.error] == ["Invalid or unconfined state database path."]
