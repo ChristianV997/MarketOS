@@ -6,7 +6,6 @@ from fastapi import APIRouter, Body, Query
 
 from backend.operations.operations_registry import get_operations_registry
 from backend.operations.operations_runner import create_operating_plan_cycle, create_progress_review, update_task_status
-from backend.operations.operating_plan_builder import build_operating_plan_from_optimization
 
 router = APIRouter(prefix="/api/operations", tags=["operations"])
 
@@ -29,8 +28,8 @@ def create_plan(payload: dict[str, Any] = Body(default={} )):
             create_packets=bool(payload.get("create_packets", True)),
             create_review_cadence=bool(payload.get("create_review_cadence", True)),
         )
-    except Exception as exc:
-        return {"status": "failed", "errors": [str(exc)]}
+    except Exception:
+        return {"status": "failed", "errors": ["internal_error"]}
 
 
 @router.get("/plans")

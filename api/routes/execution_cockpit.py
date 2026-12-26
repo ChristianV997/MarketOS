@@ -15,7 +15,7 @@ def _limit(value, maximum): return max(1, min(int(value), maximum))
 @router.post("/tasks/{task_id}/resolve")
 def resolve_task(task_id: str):
     try: return {"status": "completed", "action": resolve_task_to_cockpit_action(task_id).to_dict()}
-    except Exception as exc: return {"status": "blocked", "task_id": task_id, "blocked_reasons": [str(exc)]}
+    except Exception: return {"status": "blocked", "task_id": task_id, "blocked_reasons": ["internal_error"]}
 
 @router.post("/plans/{plan_id}/preview")
 def preview_plan(plan_id: str): return preview_cockpit_plan(plan_id)
@@ -23,7 +23,7 @@ def preview_plan(plan_id: str): return preview_cockpit_plan(plan_id)
 @router.post("/plans/{plan_id}/resolve")
 def resolve_plan(plan_id: str, payload: dict[str, Any] = Body(default={} )):
     try: return {"status": "completed", "plan_id": plan_id, "actions": [x.to_dict() for x in resolve_plan_to_cockpit_actions(plan_id, bool(payload.get("include_blocked", True)))]}
-    except Exception as exc: return {"status": "blocked", "plan_id": plan_id, "blocked_reasons": [str(exc)]}
+    except Exception: return {"status": "blocked", "plan_id": plan_id, "blocked_reasons": ["internal_error"]}
 
 @router.get("/actions")
 def actions(workspace_id: str | None = None, status: str | None = None, action_type: str | None = None, source_task_id: str | None = None, limit: int = Query(100, le=500)):
@@ -38,12 +38,12 @@ def request_approval(action_id: str, payload: dict[str, Any] = Body(default={} )
     item = get_cockpit_registry().get_action(action_id)
     if item is None: return {"status": "not_found", "action_id": action_id}
     try: return {"status": "completed", "approval": create_pending_approval(item, str(payload.get("approver", "operator"))).to_dict()}
-    except Exception as exc: return {"status": "blocked", "action_id": action_id, "blocked_reasons": [str(exc)]}
+    except Exception: return {"status": "blocked", "action_id": action_id, "blocked_reasons": ["internal_error"]}
 
 @router.post("/approvals/{approval_id}/decide")
 def decide(approval_id: str, payload: dict[str, Any] = Body(default={} )):
     try: return {"status": "completed", "approval": decide_approval(approval_id, str(payload.get("decision", "")), str(payload.get("reason", "")), str(payload.get("approver", "operator"))).to_dict()}
-    except Exception as exc: return {"status": "blocked", "approval_id": approval_id, "blocked_reasons": [str(exc)]}
+    except Exception: return {"status": "blocked", "approval_id": approval_id, "blocked_reasons": ["internal_error"]}
 
 @router.get("/approvals")
 def approvals(workspace_id: str | None = None, action_id: str | None = None, decision: str | None = None, limit: int = Query(100, le=500)):

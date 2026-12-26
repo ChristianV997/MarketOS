@@ -18,8 +18,8 @@ def tiktok_launch(product: str, phase: str = "EXPLORE"):
         if not pb:
             return {"status": "error", "reason": "no_playbook", "product": product}
         return launch_from_playbook(vars(pb), phase=phase)
-    except Exception as exc:
-        return {"status": "error", "error": str(exc)}
+    except Exception:
+        return {"status": "error", "error": "internal_error"}
 
 
 @router.get("/tiktok/roas")
@@ -38,8 +38,8 @@ def tiktok_roas_report():
             cids = ["demo_campaign"]
         roas_map = fetch_roas(cids)
         return {"roas": roas_map, "campaign_count": len(cids)}
-    except Exception as exc:
-        return {"error": str(exc)}
+    except Exception:
+        return {"error": "internal_error"}
 
 
 @router.post("/tiktok/check")
@@ -49,8 +49,8 @@ def tiktok_check_and_act(campaign_id: str, spend: float, budget: float, roas: fl
         from backend.integrations.tiktok_ads import check_and_act
         action = check_and_act(campaign_id, spend, budget, roas)
         return {"campaign_id": campaign_id, "action": action}
-    except Exception as exc:
-        return {"error": str(exc)}
+    except Exception:
+        return {"error": "internal_error"}
 
 
 __all__ = ["router"]

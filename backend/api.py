@@ -495,7 +495,8 @@ def _integration_health_snapshot(*, force: bool = False) -> dict[str, dict[str, 
                 }
                 outcome = "reachable" if health.reachable else "unreachable"
             except Exception as exc:
-                record = {"configured": False, "reachable": False, "capabilities": [], "detail": str(exc), "observed_at": datetime.now(timezone.utc).isoformat()}
+                _api_log.warning("integration_health_probe_failed provider=%s error_type=%s", provider.name, type(exc).__name__)
+                record = {"configured": False, "reachable": False, "capabilities": [], "detail": "provider_health_unavailable", "observed_at": datetime.now(timezone.utc).isoformat()}
                 outcome = "error"
             duration = time.monotonic() - started
             if _prom_integration_configured is not None:
@@ -773,8 +774,8 @@ def evaluation_product(payload: dict[str, Any] = Body(...)):
             offer_quality = DataQuality(**offer_data.pop("quality", {}))
             offer = SupplierOffer(**offer_data, quality=offer_quality)
         return evaluate_product(product, offer).to_dict()
-    except Exception as exc:
-        return {"launchable": False, "reasons": ["invalid_evaluation_request", str(exc)]}
+    except Exception:
+        return {"launchable": False, "reasons": ["invalid_evaluation_request"]}
 
 
 @app.post("/commerce/cycle")
@@ -834,8 +835,8 @@ def commerce_cycle(payload: dict[str, Any] | None = Body(default=None)):
             dry_run=dry_run,
         )
         return report.to_dict()
-    except Exception as exc:
-        return {"launchable": False, "reasons": ["invalid_commerce_cycle_request", str(exc)]}
+    except Exception:
+        return {"launchable": False, "reasons": ["invalid_commerce_cycle_request"]}
 
 
 @app.post("/commerce/provider-cycle")
@@ -864,8 +865,8 @@ def commerce_provider_cycle(payload: dict[str, Any] | None = Body(default=None))
             dry_run=dry_run,
         )
         return report.to_dict()
-    except Exception as exc:
-        return {"launchable": False, "reasons": ["invalid_provider_cycle_request", str(exc)]}
+    except Exception:
+        return {"launchable": False, "reasons": ["invalid_provider_cycle_request"]}
 
 
 def _verify_integration_webhook(source: str, payload: dict[str, Any], signature: str | None) -> bool:
@@ -923,7 +924,7 @@ def integration_webhook(source: str, payload: dict[str, Any] = Body(...), x_webh
             "observation": observation.__dict__ if observation else None,
             "feedback": feedback,
         }
-    except Exception as exc:
+    except Exception:
         # Do not mark an event as permanently handled when downstream
         # publication failed; the source should be able to retry it.
         try:
@@ -935,7 +936,7 @@ def integration_webhook(source: str, payload: dict[str, Any] = Body(...), x_webh
             pass
         if _prom_webhook_events is not None:
             _prom_webhook_events.labels(source=source, outcome="failed").inc()
-        return JSONResponse({"accepted": False, "reason": "webhook_processing_failed", "detail": str(exc)}, status_code=503)
+        return JSONResponse({"accepted": False, "reason": "webhook_processing_failed", "detail": "webhook_processing_failed"}, status_code=503)
 
 
 @app.post("/commerce/publish")
@@ -956,8 +957,8 @@ def commerce_publish(payload: dict[str, Any] | None = Body(default=None)):
             approval_state="approved" if not dry_run else "not_required",
         )
         return {"published": bool(records), "dry_run": dry_run, "records": records, "artifact_id": bundle.artifact_id}
-    except Exception as exc:
-        return {"published": False, "reasons": ["invalid_publish_request", str(exc)]}
+    except Exception:
+        return {"published": False, "reasons": ["invalid_publish_request"]}
 
 
 @app.post("/integrations/postiz/analytics/reconcile")
@@ -982,8 +983,8 @@ def reconcile_postiz_analytics(payload: dict[str, Any] = Body(...)):
         )
         feedback = webhook_feedback_recorder.record_observation(observation)
         return {"reconciled": bool(feedback.get("recorded") or feedback.get("deduplicated")), "observation": _observation_dict(observation), "feedback": feedback}
-    except Exception as exc:
-        return {"reconciled": False, "reasons": ["postiz_analytics_reconcile_failed", str(exc)]}
+    except Exception:
+        return {"reconciled": False, "reasons": ["postiz_analytics_reconcile_failed"]}
 
 
 @app.post("/evaluation/campaign")
@@ -1001,8 +1002,8 @@ def evaluation_campaign(payload: dict[str, Any] = Body(...)):
             quality = DataQuality(**row.pop("quality", {}))
             observations.append(CampaignObservation(**row, quality=quality))
         return evaluate_campaign(campaign, observations).to_dict()
-    except Exception as exc:
-        return {"launchable": False, "reasons": ["invalid_evaluation_request", str(exc)]}
+    except Exception:
+        return {"launchable": False, "reasons": ["invalid_evaluation_request"]}
 
 
 # ── WebSocket live event stream ────────────────────────────────────────────────

@@ -28,8 +28,8 @@ def simulation_scores(limit: int = 20):
             "total": len(ranked),
             "model_info": simulation_engine.report().get("model", {}),
         }
-    except Exception as exc:
-        return {"error": str(exc), "scores": []}
+    except Exception:
+        return {"error": "internal_error", "scores": []}
 
 
 @router.get("/simulation/report")
@@ -38,8 +38,8 @@ def simulation_report():
     try:
         from simulation.engine import simulation_engine
         return simulation_engine.report()
-    except Exception as exc:
-        return {"error": str(exc)}
+    except Exception:
+        return {"error": "internal_error"}
 
 
 @router.get("/simulation/calibration")
@@ -48,8 +48,8 @@ def simulation_calibration():
     try:
         from simulation.calibration import calibration_store
         return calibration_store.summary()
-    except Exception as exc:
-        return {"error": str(exc)}
+    except Exception:
+        return {"error": "internal_error"}
 
 
 __all__ = ["router"]

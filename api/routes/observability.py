@@ -76,8 +76,8 @@ def snapshot():
         with _core._lock:
             snap = build_snapshot(_core._state)
         return snap.to_dict()
-    except Exception as exc:
-        return {"error": str(exc)}
+    except Exception:
+        return {"error": "internal_error"}
 
 
 @router.get("/runtime/tasks")
@@ -91,8 +91,8 @@ def runtime_tasks():
             "live_threads": task_registry.live_threads(),
             "tasks": task_registry.all(),
         }
-    except Exception as exc:
-        return {"error": str(exc)}
+    except Exception:
+        return {"error": "internal_error"}
 
 
 @router.get("/playbook")
@@ -109,8 +109,8 @@ def get_playbook(product: str = None):
             "playbooks": [vars(p) for p in playbooks],
             "patterns":  pattern_store.get_patterns(),
         }
-    except Exception as exc:
-        return {"error": str(exc)}
+    except Exception:
+        return {"error": "internal_error"}
 
 
 @router.get("/runtime/state")
@@ -121,8 +121,8 @@ def runtime_state():
         from backend.runtime.state import build_runtime_state
         rs = build_runtime_state(_core._state)
         return rs.to_dict()
-    except Exception as exc:
-        return {"error": str(exc)}
+    except Exception:
+        return {"error": "internal_error"}
 
 
 @router.get("/observability/snapshot")
@@ -131,8 +131,8 @@ def observability_snapshot(workspace: str = "default"):
     try:
         from backend.observability.exporters import cognition_json
         return cognition_json(workspace=workspace)
-    except Exception as exc:
-        return {"error": str(exc), "workspace": workspace}
+    except Exception:
+        return {"error": "internal_error", "workspace": workspace}
 
 
 @router.get("/observability/entropy")
@@ -141,8 +141,8 @@ def observability_entropy(workspace: str = "default"):
     try:
         from backend.observability.exporters import entropy_json
         return entropy_json(workspace=workspace)
-    except Exception as exc:
-        return {"error": str(exc), "workspace": workspace}
+    except Exception:
+        return {"error": "internal_error", "workspace": workspace}
 
 
 @router.get("/observability/traces")
@@ -151,8 +151,8 @@ def observability_traces(n: int = 20):
     try:
         from backend.observability.exporters import recent_traces_json
         return recent_traces_json(n=n)
-    except Exception as exc:
-        return {"error": str(exc)}
+    except Exception:
+        return {"error": "internal_error"}
 
 
 @router.get("/topology")
@@ -161,8 +161,8 @@ def topology(workspace: str = "default"):
     try:
         from backend.runtime.topology.topology_snapshot import capture_topology_snapshot
         return capture_topology_snapshot(workspace=workspace).to_dict()
-    except Exception as exc:
-        return {"error": str(exc), "workspace": workspace}
+    except Exception:
+        return {"error": "internal_error", "workspace": workspace}
 
 
 @router.get("/topology/cognition")
@@ -171,8 +171,8 @@ def topology_cognition(workspace: str = "default"):
     try:
         from backend.runtime.topology.cognition_map import cognition_map
         return cognition_map(workspace=workspace)
-    except Exception as exc:
-        return {"error": str(exc), "workspace": workspace}
+    except Exception:
+        return {"error": "internal_error", "workspace": workspace}
 
 
 @router.get("/topology/entropy")
@@ -181,8 +181,8 @@ def topology_entropy(workspace: str = "default"):
     try:
         from backend.runtime.topology.entropy_map import entropy_overlay
         return entropy_overlay(workspace=workspace)
-    except Exception as exc:
-        return {"error": str(exc), "workspace": workspace}
+    except Exception:
+        return {"error": "internal_error", "workspace": workspace}
 
 
 @router.get("/governance/schemas")
@@ -191,8 +191,8 @@ def governance_schemas():
     try:
         from backend.contracts.governance.registry import get_governance_registry
         return get_governance_registry().to_dict()
-    except Exception as exc:
-        return {"error": str(exc)}
+    except Exception:
+        return {"error": "internal_error"}
 
 
 @router.get("/runtime/inference/providers")

@@ -1,0 +1,94 @@
+"""Regression checks for the legacy FastAPI disclosure response boundaries."""
+
+import ast
+import json
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+CANARY = "private-path-and-token-canary"
+OWNED = (
+    "api/onboarding.py", "api/routes/commercial_intelligence.py",
+    "api/routes/execution_cockpit.py", "api/routes/observability.py",
+    "api/routes/operations.py", "api/routes/simulation.py", "api/routes/stack.py",
+    "api/routes/tiktok.py", "backend/api.py",
+)
+
+
+def test_owned_handlers_do_not_reflect_caught_exceptions():
+    for name in OWNED:
+        tree = ast.parse((ROOT / name).read_text(encoding="utf-8"))
+        for handler in (node for node in ast.walk(tree) if isinstance(node, ast.ExceptHandler) and node.name):
+            for node in ast.walk(handler):
+                if isinstance(node, (ast.Return, ast.Raise, ast.Assign)):
+                    expr = ast.unparse(node)
+                    assert f"str({handler.name})" not in expr, (name, node.lineno)
+                    assert f"repr({handler.name})" not in expr, (name, node.lineno)
+                    assert "{" + handler.name + "}" not in expr, (name, node.lineno)
+
+
+def _fail(*args, **kwargs):
+    raise RuntimeError(CANARY)
+
+
+@pytest.mark.parametrize("handler", ["snapshot", "observability_snapshot", "observability_entropy", "observability_traces"])
+def test_observability_failure_does_not_expose_exception(monkeypatch, handler):
+    from api.routes import observability
+    from backend.observability import exporters
+
+    for name in ("cognition_json", "entropy_json", "recent_traces_json"):
+        monkeypatch.setattr(exporters, name, _fail)
+    if handler == "snapshot":
+        from backend.runtime import state
+        monkeypatch.setattr(state, "build_snapshot", _fail)
+    result = getattr(observability, handler)()
+    assert result["error"] == "internal_error"
+    assert CANARY not in json.dumps(result)
+
+
+def test_commercial_analysis_failure_stays_partial(monkeypatch):
+    from api.routes import commercial_intelligence
+
+    monkeypatch.setattr(commercial_intelligence, "extract_evidence_features", _fail)
+    assert commercial_intelligence.features_extract({}) == {"status": "partial", "warnings": ["internal_error"]}
+
+
+def test_cockpit_failure_remains_blocked(monkeypatch):
+    from api.routes import execution_cockpit
+
+    monkeypatch.setattr(execution_cockpit, "resolve_task_to_cockpit_action", _fail)
+    result = execution_cockpit.resolve_task("task-1")
+    assert result["status"] == "blocked"
+    assert result["blocked_reasons"] == ["internal_error"]
+    assert CANARY not in json.dumps(result)
+
+
+def test_simulation_failure_preserves_scores_fallback(monkeypatch):
+    from api.routes import simulation
+    from simulation import engine
+
+    monkeypatch.setattr(engine.simulation_engine, "report", _fail)
+    result = simulation.simulation_report()
+    assert result == {"error": "internal_error"}
+    monkeypatch.setattr(engine.simulation_engine, "score_signals", _fail)
+    result = simulation.simulation_scores()
+    assert result == {"error": "internal_error", "scores": []}
+    assert CANARY not in json.dumps(result)
+
+
+def test_operations_failure_stays_failed(monkeypatch):
+    from api.routes import operations
+
+    monkeypatch.setattr(operations, "create_operating_plan_cycle", _fail)
+    result = operations.create_plan({})
+    assert result == {"status": "failed", "errors": ["internal_error"]}
+    assert CANARY not in json.dumps(result)
+
+
+def test_backend_invalid_evaluation_does_not_echo_input():
+    from backend import api
+
+    result = api.evaluation_product({"product": {CANARY: "invalid"}})
+    assert result == {"launchable": False, "reasons": ["invalid_evaluation_request"]}
+    assert CANARY not in json.dumps(result)
