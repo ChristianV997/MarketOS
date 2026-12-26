@@ -38,13 +38,17 @@ Missing amounts remain
 missing; explicit zero values remain explicit values. Currency conversion is
 never inferred or performed.
 
-The export envelope is produced only by
-`evaluation.trustos.client_workspace_isolation.export_client_evidence` and
-uses its existing metadata allowlist. Because that scan covers only the
-envelope, every client-visible value is also checked for another registered
-workspace id, secret-shaped text and absolute filesystem paths; any match
-rejects the report. Generic TrustOS words are not applied to this product text,
-so names such as "Cookie cutter set" pass. The projection excludes raw reports,
+The complete returned report is nested under
+`client_export.payload.evidence_required[0].report` and validated by
+`evaluation.trustos.client_workspace_isolation.export_client_evidence`.
+The returned JSON and markdown are derived from that accepted snapshot.
+The offline safety assertion `credentials_present: false` is projected as
+`access_material_present: false` to avoid a forbidden TrustOS key. TrustOS
+free-text rules are deliberately fail-closed: even ordinary names containing
+ambiguous words such as “cookie”, “strategy”, “prompt”, “token”, or “bearer”
+require a sanitized replacement. Slash-separated labels and SK-prefixed names
+can also be blocked by the canonical path/key rules. An additional narrow check rejects underscore-form
+provider keys. The projection excludes raw reports,
 prompts, formulas, heuristics, source code, raw provider payloads,
 credentials, filesystem paths, and cross-workspace data. It is deterministic,
 bounded, offline, read-only, and not evidence of supplier verification, legal
