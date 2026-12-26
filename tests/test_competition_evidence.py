@@ -1,6 +1,8 @@
 """Tests for backend.adapters.research.competition_evidence."""
 from __future__ import annotations
 
+import ipaddress
+import socket
 from unittest.mock import patch
 
 import pytest
@@ -40,6 +42,39 @@ def _no_real_robots_fetch():
         yield
 
 
+
+def _dns_record(address: str):
+    family = socket.AF_INET6 if ipaddress.ip_address(address).version == 6 else socket.AF_INET
+    sockaddr = (address, 0, 0, 0) if family == socket.AF_INET6 else (address, 0)
+    return (family, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", sockaddr)
+
+
+@pytest.fixture(autouse=True)
+def _offline_network(monkeypatch):
+    """All DNS and actual connections are fixture-only regardless of CI networking."""
+    def resolve(hostname, _port):
+        try:
+            address = str(ipaddress.ip_address(hostname))
+        except ValueError:
+            # Synthetic globally-routable resolver answers; no hosts are contacted.
+            addresses = {"example.com": "93.184.216.34", "www.etsy.com": "93.184.216.35"}
+            if hostname not in addresses:
+                raise AssertionError("unexpected DNS lookup in competition fixture")
+            address = addresses[hostname]
+        return [_dns_record(address)]
+
+    attempts = []
+    def no_connection(*args, **kwargs):
+        attempts.append(True)
+        raise AssertionError("actual network connection in competition fixture")
+
+    monkeypatch.setattr(mod.socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(socket.socket, "connect", no_connection)
+    monkeypatch.setattr(socket.socket, "connect_ex", no_connection)
+    yield
+    assert attempts == []
+
+
 class TestUrlSafety:
     def test_rejects_non_http_scheme(self):
         with pytest.raises(ValueError):
@@ -70,11 +105,22 @@ class TestUrlSafety:
 
 
 class TestDryRunGate:
-    def test_dry_run_never_performs_network_io(self):
-        with patch.object(mod, "_bounded_get", side_effect=AssertionError("must not be called in dry-run")):
-            offer = mod.fetch_competitor_offer("https://example.com/product/x", context=SidecarContext(dry_run=True))
+    def test_dry_run_never_performs_network_io(self, monkeypatch):
+        monkeypatch.setenv("MARKETOS_PHASE1_JS_RENDER", "1")
+        monkeypatch.setenv("CRAWL4AI_ALLOWED_DOMAINS", "example.com")
+        with patch.object(mod.socket, "getaddrinfo", side_effect=AssertionError("DNS forbidden in dry-run")) as dns:
+            with patch.object(mod, "_bounded_get", side_effect=AssertionError("must not be called in dry-run")) as fetch:
+                with patch.object(mod, "_check_robots", side_effect=AssertionError("robots forbidden in dry-run")) as robots:
+                    with patch.object(mod.Crawl4AIResearchAdapter, "discover_sync") as render:
+                        offer = mod.fetch_competitor_offer("https://example.com/product/x", context=SidecarContext(dry_run=True))
+        dns.assert_not_called()
+        fetch.assert_not_called()
+        robots.assert_not_called()
+        render.assert_not_called()
         assert offer.warnings == ("dry_run_simulated",)
         assert offer.extraction_method == "simulated"
+        assert offer.confidence == 0.0
+        assert all(status == "missing" for status in offer.field_status.values())
 
 
 class TestJsonLdExtraction:
@@ -189,6 +235,8 @@ class TestRedirectAndSizeSafety:
         with patch("requests.get") as mock_get:
             mock_get.return_value.status_code = 302
             offer = mod.fetch_competitor_offer("https://example.com/x", context=SidecarContext(dry_run=False))
+        mock_get.assert_called_once()
+        assert mock_get.call_args.kwargs["allow_redirects"] is False
         assert offer.warnings[0].startswith("fetch_failed:")
 
     def test_oversized_response_is_rejected(self):
@@ -263,3 +311,54 @@ class TestHealth:
         assert health.configured is True
         assert health.reachable is False
         assert "jsonld_extraction" in health.capabilities
+
+
+@pytest.mark.parametrize("url", [
+    "ftp://example.com/product/x",
+    "https:///product/x",
+    "https://example.com:65536/product/x",
+    "http://127.0.0.1/product/x",
+    "http://169.254.169.254/latest/meta-data/",
+    "http://[::1]/x",
+    "http://100.64.0.1/x",
+])
+def test_dry_run_rejects_unsafe_structural_or_literal_url_without_dns(url):
+    with patch.object(mod.socket, "getaddrinfo", side_effect=AssertionError("DNS forbidden")) as dns:
+        with patch.object(mod, "_bounded_get") as fetch:
+            offer = mod.fetch_competitor_offer(url, context=SidecarContext(dry_run=True))
+    dns.assert_not_called()
+    fetch.assert_not_called()
+    assert offer.warnings[0].startswith("rejected:")
+    assert offer.confidence == 0.0
+    assert all(status == "missing" for status in offer.field_status.values())
+
+
+@pytest.mark.parametrize("addresses", [
+    ["93.184.216.34", "127.0.0.1"],
+    ["10.0.0.1", "93.184.216.34"],
+    ["93.184.216.34", "fe80::1"],
+    ["93.184.216.34", "100.64.0.1"],
+    [],
+])
+def test_live_preflight_blocks_mixed_nonpublic_or_empty_dns_before_fetch(addresses):
+    with patch.object(mod.socket, "getaddrinfo", return_value=[_dns_record(ip) for ip in addresses]) as dns:
+        with patch.object(mod, "_bounded_get") as fetch:
+            with patch.object(mod, "_check_robots") as robots:
+                offer = mod.fetch_competitor_offer("https://example.com/product/x", context=SidecarContext(dry_run=False))
+    dns.assert_called_once()
+    fetch.assert_not_called()
+    robots.assert_not_called()
+    assert offer.warnings[0].startswith("rejected:")
+    assert offer.confidence == 0.0
+
+
+def test_live_preflight_blocks_unresolved_dns_before_fetch():
+    with patch.object(mod.socket, "getaddrinfo", side_effect=socket.gaierror(socket.EAI_NONAME, "fixture")) as dns:
+        with patch.object(mod, "_bounded_get") as fetch:
+            with patch.object(mod, "_check_robots") as robots:
+                offer = mod.fetch_competitor_offer("https://example.com/product/x", context=SidecarContext(dry_run=False))
+    dns.assert_called_once()
+    fetch.assert_not_called()
+    robots.assert_not_called()
+    assert offer.warnings[0].startswith("rejected:")
+    assert offer.confidence == 0.0
