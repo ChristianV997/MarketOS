@@ -293,18 +293,29 @@ def test_signed_noncommand_statement_preserves_ordinary_review():
     assert not review["send_authorized"]
 
 
-def test_reported_optout_revokes_prior_consent_and_blocks_followup():
+@pytest.mark.parametrize("message", [
+    "please don't message me again", "please don't email me again",
+    "Please don’t email me again!", "STOP ALL, please!",
+])
+def test_reported_optout_revokes_prior_consent_and_blocks_followup(message):
     first_payload = payload(message_id=15)
     first_payload["created_at"] = NOW - 11
     first = normalize(*signed(first_payload))
     consent = consent_for(first, ts=NOW - 100, event_id="prior-consent")
     assert replay([first, consent], as_of=NOW + 7200)["reviews"][0]["follow_up_draft"]
-    stopped = normalize(*signed(payload(content="please don't message me again", message_id=16)))
-    review = replay([stopped, consent, first], as_of=NOW + 7200)["reviews"][0]
-    assert review["follow_up_blocker"] == "opted_out"
-    assert review["consent_evidence_ref"] is None
-    assert review["draft"] is None and review["follow_up_draft"] is None
-    assert review["send_authorized"] is False
+    stopped = normalize(*signed(payload(content=message, message_id=16)))
+    later_payload = payload(content="What are your opening hours?", conversation_id=18, message_id=19)
+    later_payload["created_at"] = NOW - 1
+    later = normalize(*signed(later_payload))
+    regrant = consent_for(later, ts=NOW + 100, event_id="later-consent")
+    reviews = replay([stopped, consent, first, later, regrant], as_of=NOW + 7200)["reviews"]
+    assert len(reviews) == 2
+    for review in reviews:
+        assert review["follow_up_blocker"] == "opted_out"
+        assert review["consent_evidence_ref"] is None
+        assert review["draft"] is None and review["follow_up_draft"] is None
+        assert review["handoff"] is None
+        assert review["send_authorized"] is False
 
 
 @pytest.mark.parametrize("other_conversation", [13, 18])
