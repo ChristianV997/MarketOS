@@ -115,7 +115,8 @@ variable costs and ad spend). Margin uses net receipts; zero denominators are
 unknown. Platform claims are capped to gross captures and any difference is
 unattributed gross revenue. This is **not** causal ad attribution. The scale
 decision uses the scoped aggregate capped gross ROAS plus net contribution,
-never caller-reported ROAS. A positive scale proposal is incremental spend and must fit the remaining
+never caller-reported ROAS (the CLI `--roas` flag and API `roas` parameter are
+optional, ignored, and reported in `warnings` when supplied). A positive scale proposal is incremental spend and must fit the remaining
 experiment budget; reaching a configured test-spend threshold blocks further
 scale even at high ROAS. Invalid thresholds or risk-gate responses block.
 Non-USD proposed scale amounts require a reviewed FX step before the existing

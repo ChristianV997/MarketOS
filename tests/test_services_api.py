@@ -56,6 +56,18 @@ class TestUnitEconomicsRoute:
 
 
 class TestEcommerceOperatorRoute:
+    def test_supplied_roas_is_reported_ignored_and_has_no_effect(self, client):
+        def run(**extra):
+            resp = client.post("/api/services/ecommerce-operator", params={"product": "Widget", **extra})
+            assert resp.status_code == 200
+            return resp.json()
+
+        plain, supplied = run(), run(roas=99.0)
+        assert "warnings" not in plain
+        assert supplied["warnings"] == ["roas was ignored: only reviewed contribution evidence counts."]
+        assert supplied["decision"]["roas"] is None
+        assert supplied["decision"]["decision"] == plain["decision"]["decision"]
+
     def test_returns_readiness_contribution_decision(self, client):
         resp = client.post(
             "/api/services/ecommerce-operator",
