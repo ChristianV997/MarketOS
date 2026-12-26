@@ -28,8 +28,8 @@ def discover_products(limit: int = 10, min_signal_score: float = 0.5) -> list[di
         opportunity = signal_score * (1 - 0.5 * market_saturation)
 
     Fail-silent: any source error degrades to the remaining sources; an
-    empty signal engine yields its built-in mock signals so the pipeline
-    always produces candidates in dev/dry-run.
+    empty or unavailable signal feed produces no candidates, not evidence of
+    zero demand. Explicit offline demos remain outside this entrypoint.
 
     Signals come through the signal cache (SIGNAL_CACHE_TTL_H, default 6h)
     so back-to-back cycles don't re-query trend APIs that barely move.
@@ -43,7 +43,10 @@ def discover_products(limit: int = 10, min_signal_score: float = 0.5) -> list[di
 
     # Deduplicate by product name, keep the strongest signal per product
     by_product: dict[str, dict] = {}
+    from core.signals import eligible_operational_signal
     for s in signals:
+        if not eligible_operational_signal(s):
+            continue
         name = str(s.get("product", "")).strip()
         if not name:
             continue

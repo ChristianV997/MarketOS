@@ -45,8 +45,8 @@ def run_cycle_v3(signals: list | None = None, config: dict | None = None) -> lis
     Parameters
     ----------
     signals:
-        Pre-fetched signal list.  When *None*, the global ``SignalEngine``
-        mock is used so the loop can run offline during tests.
+        Pre-fetched signal list. When *None*, the isolated signal engine
+        has no configured source and produces no opportunities.
     config:
         Optional overrides for ``_DEFAULTS`` (e.g. ``{"max_concurrent_pods": 5}``).
 
