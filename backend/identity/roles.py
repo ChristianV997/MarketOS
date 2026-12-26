@@ -24,6 +24,7 @@ CANONICAL_EVENT_WRITE = "canonical_event:write"
 RUNTIME_CONTROL_WRITE = "runtime_control:write"
 # Commerce execution: cycles, publishing, and Postiz analytics reconciliation (outbound calls and feedback writes).
 COMMERCE_EXECUTION_WRITE = "commerce_execution:write"
+EVENT_STREAM_READ = "event_stream:read"
 # Intelligence runs: one permission per domain, so a grant covers only its own routes. A run persists analysis
 # state or reads internal evidence; none of them makes an outbound network or provider call.
 INTELLIGENCE_RUN = "intelligence:run"
@@ -43,6 +44,7 @@ ROLE_PERMISSIONS: Mapping[str, frozenset[str]] = {
             CANONICAL_EVENT_WRITE,
             RUNTIME_CONTROL_WRITE,
             COMMERCE_EXECUTION_WRITE,
+            EVENT_STREAM_READ,
             INTELLIGENCE_RUN,
             CREATIVE_INTELLIGENCE_RUN,
             COMMERCIAL_INTELLIGENCE_RUN,
