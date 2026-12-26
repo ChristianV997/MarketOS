@@ -14,11 +14,14 @@ FF_RESEARCH_SOURCE_AMAZON_BESTSELLERS=false
 FF_RESEARCH_SOURCE_TIKTOK_ORGANIC=false
 ```
 
-Staging credentials are loaded from AWS Secrets Manager when
-`MARKETOS_RESEARCH_SECRET_ID` is set. The secret is a JSON object containing
-only allowlisted research keys such as `TIKTOK_ACCESS_TOKEN` and
-`TIKTOK_ADVERTISER_ID`. Secret values are never returned by readiness APIs or
-written to ingestion history. Public sources do not require credentials.
+Live credential loading from AWS Secrets Manager is disabled. The only
+allowlisted research keys (`TIKTOK_ACCESS_TOKEN` and `TIKTOK_ADVERTISER_ID`)
+belong to the unavailable TikTok organic source, so setting
+`MARKETOS_RESEARCH_SECRET_ID` makes no AWS call: the readiness credential state
+reports `configured` but not `loaded` (`no_approved_live_source`). Sources that
+declare no credentials, which includes all public sources, are not degraded by
+that state. Secret values are never returned by readiness APIs or written to
+ingestion history.
 
 `FF_PILLAR_A_SOURCE_V1` remains a compatibility alias for Google Trends when
 the newer Google flag is unset. Reddit and MercadoLibre confidence baselines

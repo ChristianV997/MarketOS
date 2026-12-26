@@ -149,11 +149,6 @@ try:
     except ImportError:
         pass
     try:
-        from api.routes.workflows import router as _workflows_router
-        app.include_router(_workflows_router)
-    except ImportError:
-        pass
-    try:
         from api.routes.canonical_events import router as _canonical_events_router
         app.include_router(_canonical_events_router)
     except ImportError:
@@ -198,14 +193,14 @@ except Exception:
     # unavailable in a minimal deployment image.
     logging.getLogger(__name__).exception("governance routes unavailable")
 
-# Keep the synchronous workflow API independently mountable.  A legacy
-# optional route must not prevent inspection/recovery endpoints from loading.
-if not any(getattr(route, "path", "") == "/api/workflows/run" for route in app.routes):
-    try:
-        from api.routes.workflows import router as _workflow_router_fallback
-        app.include_router(_workflow_router_fallback)
-    except Exception:
-        logging.getLogger(__name__).exception("workflow routes unavailable")
+# Mount the synchronous workflow API once, independently of optional
+# governance imports. A legacy optional dependency must not prevent recovery
+# endpoints from loading; no route-list inspection is needed.
+try:
+    from api.routes.workflows import router as _workflows_router
+    app.include_router(_workflows_router)
+except Exception:
+    logging.getLogger(__name__).exception("workflow routes unavailable")
 
 try:
     from api.routes.optimization import router as _optimization_router
@@ -871,7 +866,8 @@ def commerce_provider_cycle(payload: dict[str, Any] | None = Body(default=None))
 def _verify_integration_webhook(source: str, payload: dict[str, Any], signature: str | None) -> bool:
     secret = os.getenv(f"{source.upper()}_WEBHOOK_SECRET", "")
     if not secret:
-        return True
+        # Fail closed: an unset secret never admits a payload (the route answers 503 before this is reached).
+        return False
     if not signature:
         return False
     body = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -887,6 +883,10 @@ def integration_webhook(source: str, payload: dict[str, Any] = Body(...), x_webh
         if _prom_webhook_events is not None:
             _prom_webhook_events.labels(source="unknown", outcome="unsupported").inc()
         return JSONResponse({"accepted": False, "reason": "unsupported_webhook_source"}, status_code=404)
+    if not os.getenv(f"{source.upper()}_WEBHOOK_SECRET", ""):
+        if _prom_webhook_events is not None:
+            _prom_webhook_events.labels(source=source, outcome="secret_unconfigured").inc()
+        return JSONResponse({"accepted": False, "reason": "webhook_secret_unconfigured"}, status_code=503)
     if not _verify_integration_webhook(source, payload, x_webhook_signature):
         if _prom_webhook_events is not None:
             _prom_webhook_events.labels(source=source, outcome="invalid_signature").inc()

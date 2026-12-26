@@ -37,3 +37,15 @@ def test_saved_to_artifact_store():
 def test_decision_criteria_present():
     plan, _ = build_digital_product_plan("Thing", price=99.0)
     assert {"kill", "iterate", "scale"} <= plan.decision_criteria.keys()
+
+
+def test_invalid_conversion_rate_blocks_paid_traffic_checklist_and_persists_unknown():
+    plan, envelope = build_digital_product_plan("Thing", price=99.0, assumed_conversion_rate_pct=0)
+    assert plan.validation["verdict"] == "unsafe"
+    assert plan.validation["required_traffic_estimate"] is None
+    assert plan.validation["traffic_estimate_status"] == "unavailable"
+    assert not next(item for item in plan.launch_checklist if "paid traffic" in item["item"])["done"]
+    assert not next(item for item in plan.launch_checklist if "scenario calculated" in item["item"])["done"]
+    workspace = get_workspace_registry().get(envelope.workspace_id)
+    saved = ArtifactStore(workspace).load(envelope.experiment_id, "result.json")
+    assert saved["validation"] == plan.validation

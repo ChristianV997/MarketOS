@@ -779,6 +779,22 @@ def sensitivity_matrix(
     return output
 
 
+def realized_contribution(
+    gross_captured: Money,
+    *, refunds: Money, chargebacks: Money, supplier_costs: Money,
+    payment_fees: Money, other_variable_costs: Money, ad_spend: Money,
+) -> tuple[Money, Money]:
+    """Net receipts and realized contribution; refund/chargeback totals must be disjoint."""
+    for value in (gross_captured, refunds, chargebacks, supplier_costs,
+                  payment_fees, other_variable_costs, ad_spend):
+        if value.amount < _ZERO:
+            raise EconomicsError("negative realized-contribution input")
+    net = gross_captured - refunds - chargebacks
+    if net.amount < _ZERO:
+        raise EconomicsError("refunds and chargebacks exceed gross receipts")
+    return net, net - supplier_costs - payment_fees - other_variable_costs - ad_spend
+
+
 def incremental_contribution(
     ad_spend: Money | Decimal | int | str | float,
     contribution_margin: Decimal | int | str | float,
