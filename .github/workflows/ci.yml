@@ -70,13 +70,20 @@ jobs:
 
       - name: Audit declared Python dependencies
         run: |
+          audit_status=0
           python -m pip install -r requirements-security.txt
           # Base requirements are already installed above. Audit the actual
           # resolved CI environment instead of resolving the large unpinned
           # graph a second time through `pip-audit -r`.
-          pip-audit --local --strict
-          python -m pip install -r requirements-oss-agents.txt
-          pip-audit --local --strict
+          if ! pip-audit --local --strict; then audit_status=1; fi
+          echo "Auditing optional agent profile"
+          if ! python -m pip install -r requirements-oss-agents.txt; then audit_status=1; fi
+          if ! pip-audit --local --strict; then audit_status=1; fi
+          echo "Auditing optional dashboard profile"
+          if ! python -m pip install -r requirements-dashboard.txt; then audit_status=1; fi
+          if ! pip-audit --local --strict; then audit_status=1; fi
+          # Every shipped profile is audited; any finding remains blocking.
+          exit "$audit_status"
 
   test:
     runs-on: ubuntu-latest

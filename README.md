@@ -184,6 +184,8 @@ No real multi-tenant auth or Postgres-backed persistence (workspaces are JSON fi
 
 ```bash
 # Requirements: Python 3.11+, pip install -r requirements.txt
+# Optional operator dashboard profile: install only after its strict audit is clean
+# python -m pip install -r requirements-dashboard.txt
 
 # Run the test suite (no credentials or network needed)
 python -m pytest -q                 # 2,495 passed, 4 skipped (2,499 collected)

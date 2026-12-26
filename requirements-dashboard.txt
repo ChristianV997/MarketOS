@@ -1,0 +1,7 @@
+# Optional operator dashboard profile. This is intentionally separate from
+# the core API, Docker, and blocking test profiles.
+-r requirements.txt
+
+# Keep the profile reproducible. Its transitive Pillow dependency remains
+# blocked by the strict dependency audit until an upstream fix is available.
+streamlit==1.69.0
