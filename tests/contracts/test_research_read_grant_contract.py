@@ -177,7 +177,7 @@ def test_runtime_entry_point_never_returns_contract_satisfied(registry):
     variants = [
         ({}, {}),
         ({"fields": ("price",)}, {"fields": ("title", "price")}),
-        ({"requested_calls": 0}, {}),
+        ({"requested_calls": 2}, {}),
     ]
     for request_over, grant_over in variants:
         decision = rrg.authorize_research_read(
@@ -186,6 +186,12 @@ def test_runtime_entry_point_never_returns_contract_satisfied(registry):
         )
         assert decision.status in {"not_wired", "blocked"}
         assert decision.status != "contract_satisfied"
+
+
+def test_zero_call_read_cannot_satisfy_zero_rate_cap(registry):
+    with pytest.raises(ValueError, match="positive"):
+        _decide(registry, request={"requested_calls": 0}, grant={"max_requests_per_window": 0},
+                authority=FakeAuthority())
 
 
 # Serialized and forged approval input.

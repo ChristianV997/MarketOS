@@ -36,6 +36,7 @@
 6. Reporting is sanitized. Reasons come from a fixed vocabulary (`DECISION_REASONS`). Validation errors never echo input values, and secret-like values are rejected by the registry's own `_secret_like` check.
 7. Cost caps and estimates must be finite nonnegative numbers, and counts must be nonnegative integers. Verification must return the boolean `True`. The credential's linked policy must match the grant, and its budget and rate limits also apply. A trusted usage result must include the requested window and the preceding minute and day counts; missing counters block the decision.
 8. An active credential reference also needs a timezone-aware ISO-8601 expiry strictly after the evaluation time. Unconfigured, malformed, naive, and expired values block the decision. Registry defaults remain unconfigured.
+9. A proposed read must request at least one call. Zero-call requests cannot satisfy a zero rate cap or bypass usage accounting.
 
 ## Status Vocabulary
 

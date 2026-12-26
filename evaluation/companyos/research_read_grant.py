@@ -179,8 +179,8 @@ class ReadRequest:
         })
         if not isinstance(self.fields, tuple):
             raise ValueError("request fields must be a tuple")
-        if not _amount_ok(self.estimated_cost) or not _count_ok(self.requested_calls):
-            raise ValueError("request cost and call counts must be non-negative")
+        if not _amount_ok(self.estimated_cost) or not _count_ok(self.requested_calls) or self.requested_calls == 0:
+            raise ValueError("request cost must be non-negative and call count must be positive")
 
 
 @dataclass(frozen=True)
