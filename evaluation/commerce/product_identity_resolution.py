@@ -491,6 +491,28 @@ def resolve_product_identity(
     review_peers: dict[str, set[str]] = {obs.observation_id: set() for obs in ordered}
     review_state: dict[str, str] = {}
 
+    def union_if_compatible(left: ProductObservation, right: ProductObservation) -> bool:
+        """Union two components only when every cross-component pair is compatible."""
+        left_root = uf.find(left.observation_id)
+        right_root = uf.find(right.observation_id)
+        if left_root == right_root:
+            return True
+        right_members = [o for o in ordered if uf.find(o.observation_id) == right_root]
+        compatible = True
+        for a in (o for o in ordered if uf.find(o.observation_id) == left_root):
+            for b in right_members:
+                conflicts = _attribute_conflict(a, b)
+                if not conflicts:
+                    continue
+                compatible = False
+                conflict_for[a.observation_id].update(conflicts)
+                conflict_for[b.observation_id].update(conflicts)
+                conflict_peers[a.observation_id].add(b.observation_id)
+                conflict_peers[b.observation_id].add(a.observation_id)
+        if compatible:
+            uf.union(left_root, right_root)
+        return compatible
+
     def consider_exact(group: Sequence[ProductObservation], basis: str) -> None:
         if len(group) < 2:
             return
@@ -500,13 +522,15 @@ def resolve_product_identity(
         for obs_id, peers in c_peers.items():
             conflict_peers[obs_id].update(peers)
         for cluster in clusters:
-            if len(cluster) < 2:
-                continue
+            anchors: list[ProductObservation] = []
             for member in cluster:
-                exact_basis[member.observation_id].add(basis)
-            root = cluster[0].observation_id
-            for member in cluster[1:]:
-                uf.union(root, member.observation_id)
+                for anchor in anchors:
+                    if union_if_compatible(anchor, member):
+                        exact_basis[anchor.observation_id].add(basis)
+                        exact_basis[member.observation_id].add(basis)
+                        break
+                else:
+                    anchors.append(member)
 
     by_workspace: dict[str, list[ProductObservation]] = {}
     for obs in ordered:
@@ -605,6 +629,7 @@ def resolve_product_identity(
 
     candidate_key_for: dict[str, str] = {}
     candidate_summaries: list[dict[str, Any]] = []
+    claimed_keys: set[str] = set()
 
     for (workspace_id, _root), members in sorted(
         components.items(), key=lambda item: (item[0][0], item[0][1])
@@ -629,16 +654,21 @@ def resolve_product_identity(
         else:
             material, namespace = members[0].observation_id, "provisional"
         key = _stable_key(workspace_id, namespace, material)
+        if key in claimed_keys:
+            # Incompatible components can share an identifier; never share a key.
+            key = _stable_key(workspace_id, namespace, f"{material}|{members[0].observation_id}")
+        claimed_keys.add(key)
         for member in members:
             candidate_key_for[member.observation_id] = key
 
         title = next((m.title for m in members if m.title), members[0].title)
         brand = next((m.brand for m in members if m.brand), "")
-        currency = next((m.currency for m in members if m.currency), "USD")
+        currencies = {m.currency.upper() for m in members if m.currency}
+        currency = "mixed" if len(currencies) > 1 else next(iter(currencies), "")
         product = ProductCandidate(
             product_id=key,
             name=title or key,
-            currency=currency or "USD",
+            currency=currency,
             source_signal_ids=tuple(m.observation_id for m in members),
             quality=DataQuality(
                 provenance=members[0].evidence_mode,

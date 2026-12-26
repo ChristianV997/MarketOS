@@ -568,3 +568,65 @@ def test_opportunity_synthesis_handoff_contract_for_pr_483():
     assert handoff["pillar_separation"]["product_identity_is_not_supplier_proof"] is True
     # Handoff is a pure projection — no synthesis module import side effects.
     assert "opportunity_synthesis" not in json.dumps(handoff)
+
+
+def test_unsized_bridge_record_cannot_transitively_merge_conflicting_variants():
+    small = _obs(observation_id="a-small", source_record_id="l-1", variant_size="S")
+    bridge = _obs(observation_id="b-bridge", source_record_id="l-2", asin="B00BRIDGE1")
+    large = _obs(
+        observation_id="c-large",
+        source_record_id="l-3",
+        gtin="",
+        asin="B00BRIDGE1",
+        variant_size="L",
+    )
+
+    report = resolve_product_identity([small, bridge, large])
+    by_id = {link.observation_id: link for link in report.links}
+
+    assert by_id["a-small"].candidate_key == by_id["b-bridge"].candidate_key
+    assert by_id["a-small"].match_state == "exact_match"
+    assert by_id["c-large"].candidate_key != by_id["a-small"].candidate_key
+    assert by_id["c-large"].match_state == "conflict"
+    assert "variant_or_pack_size_conflict" in by_id["c-large"].conflict_reasons
+    assert "a-small" in by_id["c-large"].suggested_peer_ids
+
+
+@pytest.mark.parametrize("shared", ["asin", "gtin"])
+def test_split_variant_components_never_share_a_candidate_key(shared: str):
+    ids = {"gtin": "", "asin": "", shared: {"asin": "B00SHARED1", "gtin": "012345678905"}[shared]}
+    observations = [
+        _obs(
+            observation_id=f"{size}-{n}",
+            source_record_id=f"{size}-{n}",
+            variant_size=size,
+            **ids,
+        )
+        for size in ("S", "L")
+        for n in (1, 2)
+    ]
+
+    report = resolve_product_identity(observations)
+    keys = {link.observation_id: link.candidate_key for link in report.links}
+
+    assert keys["S-1"] == keys["S-2"]
+    assert keys["L-1"] == keys["L-2"]
+    assert keys["S-1"] != keys["L-1"]
+    assert len({item["candidate_key"] for item in report.candidates}) == 2
+
+
+@pytest.mark.parametrize(
+    ("currencies", "expected"),
+    [(("", ""), ""), (("EUR", ""), "EUR"), (("usd", "USD"), "USD"), (("USD", "EUR"), "mixed")],
+)
+def test_candidate_summary_currency_is_never_fabricated(
+    currencies: tuple[str, str], expected: str
+):
+    observations = [
+        _obs(observation_id=f"cur-{n}", source_record_id=f"l-{n}", currency=currency)
+        for n, currency in enumerate(currencies)
+    ]
+
+    report = resolve_product_identity(observations)
+
+    assert [item["currency"] for item in report.candidates] == [expected]

@@ -60,6 +60,12 @@ conflicting pack size, variant size/color, brand, or model emits `conflict`
 | Missing identifiers | `unmatched` / name review only | n/a |
 
 Empty variant fields are treated as unknown (compatible), not as zero/default.
+A record with unknown fields cannot bridge two conflicting records: components
+merge only when every member of both is compatible, and split components never
+share a candidate key.
+
+The candidate summary `currency` is `""` when no source supplied one and
+`"mixed"` when sources disagree; it is never defaulted.
 
 ## Safety limits
 
