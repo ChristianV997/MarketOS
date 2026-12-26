@@ -15,6 +15,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+from backend.deployment.environment_contract import forbidden_frontend_names
 from backend.security.cors import explain_cors_readiness
 from backend.security.rate_limit import explain_rate_limit_status
 from backend.observability.phase1_telemetry import telemetry_readiness
@@ -135,7 +136,7 @@ def build_report(*, environ: dict[str, str] | None = None, env_file: str | None 
     bad_paths = [name for name, value in paths.items() if value and not _under_artifacts(value)]
     report["checks"].append({"name": "artifact_paths", "status": "passed" if not bad_paths else "failed", "paths": {name: _safe_value(name, value) for name, value in paths.items()}, "invalid": bad_paths})
     if bad_paths: report["status"] = "failed"
-    forbidden = contract.get("forbidden_frontend_variable_names") or contract.get("forbidden_frontend_secret_names", [])
+    forbidden = forbidden_frontend_names(contract)
     frontend_files = list((ROOT / "frontend").glob(".env*"))
     leaked_names: list[str] = []
     for file in frontend_files:
