@@ -56,17 +56,19 @@ That check covers API routes only. The orchestrator worker launch paths
 there depends on platform dry-run flags, credentials and, for the commerce cycle,
 `COMMERCE_LOOP_LIVE=true`. Leaving `COMMERCE_LOOP_LIVE` unset does not stop the
 playbook relaunch: with `TIKTOK_DRY_RUN=false` it can create a live campaign. The
-Adobe AJO calls (the worker's scale step and `POST /ajo/apply`) check neither
-approval nor the risk gate.
+Adobe AJO calls (the worker's scale step and `POST /ajo/apply`) check no
+approval; scale-ups stop under the kill switch but are not counted against the
+daily cap.
 
 Kill switch: `core/risk/global_risk_engine.py`. The operator-gated
 `/risk/killswitch/activate` and `/deactivate` routes set and clear a process-local
 flag. `MARKETOS_KILL_SWITCH`, or the file `state/KILL_SWITCH`
 (`MARKETOS_KILL_SWITCH_FILE` overrides the path), is a second, halt-only switch: it
 needs no API or identity provider, it can only stop spend, and no API call clears
-it. Both act only where a caller asks `backend.risk.gate.check_spend`. The
-commerce cycle's launcher (`backend/commerce/launch.py`) does not, so neither
-switch stops a live commerce-cycle launch.
+it. Both act only where a caller asks `backend.risk.gate.check_spend` (the launch
+paths, including the commerce cycle's launcher) or reads the switch (Adobe AJO
+scale-ups). Live TikTok launches are refused on every path until uploaded video
+ids can be supplied.
 
 Research-to-decision & service projections:
 `evaluation.commerce.opportunity_synthesis` is the canonical three-pillar fusion

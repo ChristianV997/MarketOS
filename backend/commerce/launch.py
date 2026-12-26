@@ -19,6 +19,10 @@ def _default_launch_backend() -> tuple[LaunchProvider, LaunchProvider, LaunchPro
     from backend.integrations import tiktok_ads
 
     def _campaign(*, name: str, budget: float) -> dict[str, Any]:
+        # Nothing supplies uploaded video ids yet, so a live campaign would be
+        # built around placeholder creatives. Refuse before creating anything.
+        if not tiktok_ads._DRY_RUN:
+            raise RuntimeError("video_ids_required")
         return {"campaign_id": tiktok_ads.create_campaign(name=name, budget=budget)}
 
     def _ad_group(*, campaign_id: str, name: str, budget: float) -> dict[str, Any]:
@@ -181,19 +185,37 @@ class LaunchExecutor:
         ad_ids = list(getattr(state, "ad_ids", ()) or ())
         _save_launch_state(bundle, plan, status=getattr(state, "launch_status", "planned"))
 
+        # The kill switch and daily cap apply here as on every other launch path.
+        # Resuming a campaign already counted only re-checks the kill switch.
+        budget = plan.budget
         if not campaign_id:
-            campaign_response = self.create_campaign(name=plan.campaign_name, budget=plan.budget)
+            from backend.risk.gate import check_spend
+            gate = check_spend(plan.budget)
+            if not gate["allowed"]:
+                raise RuntimeError(f"risk_gate_blocked: {gate['reason']}")
+            budget = min(plan.budget, gate["adjusted_amount"])
+        elif not (adgroup_id and ad_ids):
+            from core.risk.global_risk_engine import global_risk_engine
+            if global_risk_engine.kill_switch_active:
+                raise RuntimeError("risk_gate_blocked: kill switch active")
+
+        if not campaign_id:
+            campaign_response = self.create_campaign(name=plan.campaign_name, budget=budget)
             campaign_id = str(campaign_response.get("campaign_id", "") or "")
             if not campaign_id:
                 _save_launch_state(bundle, plan, status="campaign_failed", error="campaign provider returned no campaign_id")
                 raise RuntimeError("campaign provider returned no campaign_id")
             _save_launch_state(bundle, plan, status="campaign_created", campaign_id=campaign_id)
+            from backend.integrations import tiktok_ads
+            if not tiktok_ads._DRY_RUN:
+                from backend.risk.gate import record_spend
+                record_spend(budget)
 
         if not adgroup_id:
             adgroup_response = self.create_ad_group(
                 campaign_id=campaign_id,
                 name=f"{bundle.product_name[:32]}::{bundle.creative_id[:8]}",
-                budget=plan.budget,
+                budget=budget,
             )
             adgroup_id = str(adgroup_response.get("adgroup_id", "") or "")
             if not adgroup_id:
@@ -222,7 +244,7 @@ class LaunchExecutor:
             product_name=plan.product_name,
             creative_id=plan.creative_id,
             platform=plan.platform,
-            budget=plan.budget,
+            budget=budget,
             currency=plan.currency,
             campaign_name=plan.campaign_name,
             dry_run=False,

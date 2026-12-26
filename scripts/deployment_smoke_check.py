@@ -240,7 +240,8 @@ def build_report(*, environ: dict[str, str] | None = None, env_file: str | None 
         report["checks"].append({"name": "operator_endpoints", "status": operator_status})
         if operator_status == "gated":
             report["next_actions"].append(f"Operator endpoints were not verified, only refused. Set {OPERATOR_TOKEN_ENV} to verify them.")
-        if any(item["status"] == "failed" for item in endpoint_results): report["status"] = "partial" if report["status"] != "failed" else report["status"]
+        # A refusal proves the gate, not the endpoint: never report overall success for it.
+        if operator_status == "gated" or any(item["status"] == "failed" for item in endpoint_results): report["status"] = "partial" if report["status"] != "failed" else report["status"]
     if frontend_url:
         try:
             report["frontend_endpoint"] = {"status": "passed" if _get_status(frontend_url, "/operator/events") < 400 else "failed", "path": "/operator/events"}
