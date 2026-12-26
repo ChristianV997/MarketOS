@@ -32,13 +32,16 @@ from backend.identity.roles import (
     CANONICAL_EVENT_READ,
     CANONICAL_EVENT_WRITE,
     CLIENT_VIEWER,
+    COMMERCE_EXECUTION_WRITE,
     CREDENTIAL_TEST,
     CREDENTIAL_WRITE,
+    EVENT_STREAM_READ,
     INTERNAL_OPERATOR,
     PROFILE_CREATE,
     PROFILE_READ,
     PROFILE_UPDATE,
     ROLE_PERMISSIONS,
+    RUNTIME_CONTROL_WRITE,
     role_grants,
 )
 
@@ -1031,6 +1034,19 @@ def test_a_cors_preflight_for_the_credential_write_reaches_no_handler(wired, eff
 
 def test_the_credential_permissions_do_not_widen_the_client_profile_roles():
     assert ROLE_PERMISSIONS[CLIENT_VIEWER] == frozenset({PROFILE_READ})
+    # Operator-only runtime-control and commerce-execution permissions are granted to internal_operator alone.
     assert ROLE_PERMISSIONS[INTERNAL_OPERATOR] == frozenset(
-        {PROFILE_READ, PROFILE_CREATE, PROFILE_UPDATE, CREDENTIAL_WRITE, CREDENTIAL_TEST, CANONICAL_EVENT_READ, CANONICAL_EVENT_WRITE}
+        {
+            PROFILE_READ,
+            PROFILE_CREATE,
+            PROFILE_UPDATE,
+            CREDENTIAL_WRITE,
+            CREDENTIAL_TEST,
+            CANONICAL_EVENT_READ,
+            CANONICAL_EVENT_WRITE,
+            RUNTIME_CONTROL_WRITE,
+            COMMERCE_EXECUTION_WRITE,
+            EVENT_STREAM_READ,
+        }
     )
+    assert not role_grants(CLIENT_VIEWER, EVENT_STREAM_READ)
