@@ -109,14 +109,32 @@ def _provenance(pillar: str, source_family: str, source_ref: str, candidate_id: 
     )
 
 
-def _field_metadata(source: Mapping[str, Any], field_name: str, value: Any = None) -> tuple[Any, Any]:
-    """Read explicit metadata without assigning a currency or unit default."""
-    currency = source.get(f"{field_name}_currency") or source.get("currency_code") or source.get("currency")
-    unit = source.get(f"{field_name}_unit") or source.get("unit") or source.get("quantity_unit")
-    if isinstance(value, Mapping):
-        currency = currency or value.get("currency_code") or value.get("currency")
-        unit = unit or value.get("unit") or value.get("quantity_unit")
-    return currency, unit
+def _field_metadata(source: Mapping[str, Any], field_name: str) -> tuple[Any, Any]:
+    """Read outer metadata; nested aliases are checked by the comparator."""
+    def select(keys: tuple[str, ...], *, currency: bool = False) -> Any:
+        supplied = [source[key] for key in keys if source.get(key) is not None]
+        if not supplied:
+            return None
+        if len(supplied) > 1:
+            if any(not isinstance(item, str) for item in supplied):
+                return ""  # malformed aliases must not be silently discarded
+            normalized = [item.strip().upper() if currency else item.strip() for item in supplied]
+            if any(item != normalized[0] for item in normalized[1:]):
+                return ""  # fail closed on contradictory outer aliases
+        return supplied[0]
+
+    return (
+        select((f"{field_name}_currency", "currency_code", "currency"), currency=True),
+        select((f"{field_name}_unit", "unit", "quantity_unit")),
+    )
+
+
+def _compat_delta(delta: Any) -> Any:
+    """Keep legacy numbers only when their decimal representation round-trips."""
+    if not isinstance(delta, Decimal):
+        return delta
+    number = float(delta)
+    return number if Decimal(str(number)) == delta else str(delta)
 
 
 def _score_field_observations(pillar: str, report: Mapping[str, Any], candidate: Mapping[str, Any], *, candidate_id: str, workspace_id: str, as_of: str, missing_fields: list[str]) -> list[FieldObservation]:
@@ -132,7 +150,7 @@ def _score_field_observations(pillar: str, report: Mapping[str, Any], candidate:
         if value is None:
             missing_fields.append(f"{pillar}.{field_name}")
             value = MISSING
-        currency, unit = _field_metadata(candidate, field_name, value)
+        currency, unit = _field_metadata(candidate, field_name)
         observations.append(
             FieldObservation(
                 field=f"{pillar}.{field_name}",
@@ -156,7 +174,7 @@ def _supplier_shipping_observations(report: Mapping[str, Any], candidate: Mappin
     for offer in priced:
         source_ref = str(offer.get("source_ref") or offer.get("supplier") or offer.get("source_type") or "supplier_offer")
         observed_at = _observed_at(offer) or _observed_at(candidate)
-        currency, unit = _field_metadata(offer, "shipping_cost", offer["shipping_cost"])
+        currency, unit = _field_metadata(offer, "shipping_cost")
         observations.append(
             FieldObservation(
                 field="shipping_cost",
@@ -180,11 +198,11 @@ def _public_market_observations(report: Mapping[str, Any], candidate: Mapping[st
         observed_at = _observed_at(item) or _observed_at(candidate)
         if item.get("price") is not None:
             priced_any = True
-            currency, unit = _field_metadata(item, "price", item["price"])
+            currency, unit = _field_metadata(item, "price")
             observations.append(FieldObservation("price", item["price"], _provenance("public_market_benchmark", "public_market_benchmark", source_ref, candidate_id, workspace_id, "price", evidence_mode, observed_at, as_of), currency=currency, unit=unit))
         if item.get("shipping_cost") is not None:
             shipped_any = True
-            currency, unit = _field_metadata(item, "shipping_cost", item["shipping_cost"])
+            currency, unit = _field_metadata(item, "shipping_cost")
             observations.append(FieldObservation("shipping_cost", item["shipping_cost"], _provenance("public_market_benchmark", "public_market_benchmark", source_ref, candidate_id, workspace_id, "shipping_cost", evidence_mode, observed_at, as_of), currency=currency, unit=unit))
     if not priced_any:
         missing_fields.append("public_market_benchmark.price")
@@ -258,7 +276,7 @@ def build_evidence_integrity_report(
 
     comparison_results = compare_field_observations(candidate_id, tuple(field_observations))
     deterministic_conflicts = tuple(
-        replace(item, delta=float(item.delta) if isinstance(item.delta, Decimal) else item.delta)
+        replace(item, delta=_compat_delta(item.delta))
         for item in comparison_results
         if comparison_has_issue(item)
     )

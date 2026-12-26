@@ -31,6 +31,15 @@ legacy dimensionless numeric callers. New report consumers must use the strict
 `compare_field_observations` result and inspect its state before treating a
 value as reconciled.
 
+Serialized Money is validated through the canonical Money contract, including
+its evidence state and any evidence reference. Conflicting outer and nested
+currency/unit aliases fail closed. Monetary names include `unit_price`.
+Comparison inputs are bounded to 64 coefficient digits and an absolute decimal
+exponent of 64; subtraction uses a private exact context, not ambient precision.
+Downstream findings retain status, currency and unit. Legacy numeric deltas are
+used only when their decimal representation round-trips; otherwise the delta
+is serialized as a decimal string.
+
 The legacy `deterministic_conflicts` projection also retains
 `insufficient-evidence` results with at least two supplied values, so
 downstream `evidence_conflict` gates remain closed when comparison is

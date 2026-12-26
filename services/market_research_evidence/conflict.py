@@ -16,12 +16,12 @@ or resolves the disagreement, only reports it.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
+from decimal import Context, Decimal, DecimalException, Inexact, localcontext
 from typing import Any, Mapping
 
-from backend.economics.kernel import EconomicsError, Money
+from backend.economics.kernel import SUPPORTED_CURRENCIES, EconomicsError, Money
 
-from .schemas import ConflictFinding, FieldObservation
+from .schemas import ConflictFinding, FieldObservation, json_evidence_value
 
 DEFAULT_TOLERANCE = 1e-9
 DEFAULT_DECIMAL_TOLERANCE = Decimal("0.000000001")
@@ -34,6 +34,16 @@ COMPARISON_STATES = (
     "insufficient-evidence",
 )
 _COMPARISON_ISSUES = frozenset({"conflict", "currency-mismatch", "currency-missing", "unit-mismatch"})
+# Bound both coefficient size and exponent before arithmetic. The private
+# context can then represent the exact difference even at opposite bounds.
+MAX_DECIMAL_DIGITS = 64
+MAX_DECIMAL_EXPONENT = 64
+_EXACT_PRECISION = MAX_DECIMAL_DIGITS + 2 * MAX_DECIMAL_EXPONENT + 2
+_UNUSABLE_STATES = frozenset({"missing", "stale", "rejected", "unknown"})
+_MONEY_MARKERS = frozenset({
+    "evidence_state", "provenance", "source", "tax_inclusion_state",
+    "exchange_rate", "exchange_rate_timestamp", "uncertainty", "evidence_ref",
+})
 _MONEY_FIELD_NAMES = frozenset({
     "amount",
     "cogs",
@@ -56,23 +66,11 @@ class _ParsedValue:
 
 def _is_money_field(field: str) -> bool:
     name = field.rsplit(".", 1)[-1].lower()
-    return name in _MONEY_FIELD_NAMES or name.endswith(("_cost", "_fee", "_amount"))
+    return name in _MONEY_FIELD_NAMES or name.endswith(("_cost", "_fee", "_amount", "_price"))
 
 
 def _is_missing(value: Any) -> bool:
     return value is None or (isinstance(value, str) and (value == "" or value in {"missing", "unknown"}))
-
-
-def _json_value(value: Any) -> Any:
-    if isinstance(value, Decimal):
-        return str(value)
-    if isinstance(value, Money):
-        return value.to_dict()
-    if isinstance(value, Mapping):
-        return {str(key): _json_value(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_json_value(item) for item in value]
-    return value
 
 
 def _source_key(item: FieldObservation) -> tuple[str, str, str]:
@@ -82,19 +80,63 @@ def _source_key(item: FieldObservation) -> tuple[str, str, str]:
 
 def _sort_key(item: FieldObservation) -> tuple[str, str, str, str, str]:
     source = item.provenance.source
-    return (source.source_family, source.source_ref, source.fingerprint, item.provenance.observed_at, repr(item.value))
+    try:
+        value_key = repr(item.value)
+    except (ValueError, RecursionError):
+        value_key = "<invalid>"
+    return (source.source_family, source.source_ref, source.fingerprint, item.provenance.observed_at, value_key)
 
 
-def _metadata(item: FieldObservation) -> tuple[Any, Any]:
+def _bounded_decimal(value: Any) -> Decimal | None:
+    """Accept finite, bounded scalar decimals without ambient-context rounding."""
+    if isinstance(value, bool) or not isinstance(value, (Decimal, str, int, float)):
+        return None
+    if isinstance(value, str) and len(value) > 160:
+        return None
+    if isinstance(value, int) and value.bit_length() > 4 * MAX_DECIMAL_DIGITS:
+        return None
+    try:
+        result = value if isinstance(value, Decimal) else Decimal(str(value))
+        if not result.is_finite():
+            return None
+        parts = result.as_tuple()
+        if len(parts.digits) > MAX_DECIMAL_DIGITS or abs(parts.exponent) > MAX_DECIMAL_EXPONENT:
+            return None
+        return result
+    except (DecimalException, ValueError, OverflowError):
+        return None
+
+
+def _metadata(item: FieldObservation) -> tuple[str | None, str | None, str | None]:
+    """Reconcile every explicit alias; never let outer metadata mask inner data."""
     value = item.value
-    currency = item.currency
-    unit = item.unit
+    currencies = [item.currency] if item.currency is not None else []
+    units = [item.unit] if item.unit is not None else []
     if isinstance(value, Money):
-        currency = currency or value.currency
+        currencies.append(value.currency)
     elif isinstance(value, Mapping):
-        currency = currency or value.get("currency") or value.get("currency_code")
-        unit = unit or value.get("unit") or value.get("quantity_unit")
-    return currency, unit
+        currencies.extend(value[key] for key in ("currency", "currency_code") if value.get(key) is not None)
+        units.extend(value[key] for key in ("unit", "quantity_unit") if value.get(key) is not None)
+    if any(not isinstance(c, str) or c.strip().upper() not in SUPPORTED_CURRENCIES for c in currencies):
+        return None, None, "currency-missing"
+    normalized_currencies = {c.strip().upper() for c in currencies}
+    if len(normalized_currencies) > 1:
+        return None, None, "currency-mismatch"
+    currency = next(iter(normalized_currencies), None)
+    if any(
+        not isinstance(u, str) or not u.strip() or len(u) > 128
+        or not u.isprintable() or u.strip().lower() in {"unknown", "missing"}
+        for u in units
+    ):
+        return currency, None, "invalid-unit"
+    normalized_units = {u.strip() for u in units}
+    if len(normalized_units) > 1:
+        return currency, None, "unit-mismatch"
+    return currency, next(iter(normalized_units), None), None
+
+
+def _serialized_money(value: Any) -> bool:
+    return isinstance(value, Mapping) and bool(_MONEY_MARKERS.intersection(value))
 
 
 def _parse_value(item: FieldObservation, *, monetary: bool) -> tuple[_ParsedValue | None, str | None]:
@@ -102,46 +144,70 @@ def _parse_value(item: FieldObservation, *, monetary: bool) -> tuple[_ParsedValu
     if _is_missing(value):
         return None, None
 
-    currency, unit = _metadata(item)
+    currency, unit, metadata_error = _metadata(item)
+    if metadata_error:
+        return None, metadata_error
     if isinstance(value, Money):
-        if item.currency is not None and (not isinstance(item.currency, str) or item.currency.strip().upper() != value.currency):
-            return None, "currency-mismatch"
-        if value.evidence_state in {"missing", "stale", "rejected", "unknown"}:
+        if value.evidence_state in _UNUSABLE_STATES or (
+            value.evidence_ref is not None and value.evidence_ref.evidence_state in _UNUSABLE_STATES
+        ):
             return None, "stale"
-        return _ParsedValue(value.amount, value.currency, unit), None
+        amount = _bounded_decimal(value.amount)
+        return (_ParsedValue(amount, value.currency, unit), None) if amount is not None else (None, "invalid")
+
+    if _serialized_money(value):
+        if currency is None:
+            return None, "currency-missing"
+        amount = _bounded_decimal(value.get("amount"))
+        if amount is None:
+            return None, "invalid"
+        # Validate the same contract as a typed Money, including its state
+        # and any evidence reference. Missing state defaults to unknown.
+        for key in ("exchange_rate", "uncertainty"):
+            if value.get(key) not in (None, "unknown") and _bounded_decimal(value[key]) is None:
+                return None, "invalid"
+        ref = value.get("evidence_ref")
+        if ref is not None and (not isinstance(ref, Mapping) or not ref):
+            return None, "invalid"
+        if isinstance(ref, Mapping) and ref.get("confidence") not in (None, "unknown") and _bounded_decimal(ref["confidence"]) is None:
+            return None, "invalid"
+        try:
+            money = Money.from_dict({**value, "amount": amount, "currency": currency or ""})
+        except (EconomicsError, TypeError, ValueError, DecimalException):
+            return None, "invalid"
+        if money.evidence_state in _UNUSABLE_STATES or (
+            money.evidence_ref is not None and money.evidence_ref.evidence_state in _UNUSABLE_STATES
+        ):
+            return None, "stale"
+        return _ParsedValue(money.amount, money.currency, unit), None
 
     if isinstance(value, Mapping):
         if "amount" not in value:
             return None, "invalid"
         value = value["amount"]
 
+    amount = _bounded_decimal(value)
+    if amount is None:
+        return None, "invalid"
     if monetary:
         if not isinstance(currency, str) or not currency.strip():
             return None, "currency-missing"
         try:
-            money = Money(value, currency, source="comparison", provenance="comparison", evidence_state="observed")
+            money = Money(amount, currency, source="comparison", provenance="comparison", evidence_state="observed")
         except EconomicsError as error:
             return None, "currency-missing" if str(error) == "invalid currency" else "invalid"
         return _ParsedValue(money.amount, money.currency, unit), None
 
-    if isinstance(value, bool):
-        return None, "invalid"
-    try:
-        amount = value if isinstance(value, Decimal) else Decimal(str(value))
-    except (InvalidOperation, TypeError, ValueError):
-        return None, "invalid"
-    if not amount.is_finite():
-        return None, "invalid"
     return _ParsedValue(amount, None, unit), None
 
 
 def _render_observation(item: FieldObservation) -> dict[str, Any]:
     source = item.provenance.source
-    currency, unit = _metadata(item)
+    currency, unit, _ = _metadata(item)
     return {
         "pillar": item.provenance.pillar,
         "source_ref": source.source_ref,
-        "value": _json_value(item.value),
+        "value": json_evidence_value(item.value),
         "currency": currency,
         "unit": unit,
         "freshness_status": item.provenance.freshness_status,
@@ -160,6 +226,16 @@ def _finding(
     unit: str | None = None,
     note: str,
 ) -> ConflictFinding:
+    # Preserve only metadata explicitly shared by every observation. An
+    # unresolved status is still not permission to compute a delta.
+    if status not in {"comparable", "conflict"} and items:
+        metadata = [_metadata(item) for item in items]
+        currencies = [entry[0] for entry in metadata]
+        units = [entry[1] for entry in metadata]
+        if currency is None and currencies[0] is not None and all(c == currencies[0] for c in currencies):
+            currency = currencies[0]
+        if unit is None and units[0] is not None and all(u == units[0] for u in units):
+            unit = units[0]
     return ConflictFinding(
         candidate_id=candidate_id,
         field=field,
@@ -248,11 +324,8 @@ def compare_field_observations(
     current. The existing ``detect_field_conflicts`` function remains the
     legacy dimensionless float path for callers that have not migrated.
     """
-    try:
-        decimal_tolerance = tolerance if isinstance(tolerance, Decimal) else Decimal(str(tolerance))
-    except (InvalidOperation, TypeError, ValueError):
-        raise ValueError("invalid comparison tolerance") from None
-    if decimal_tolerance < 0 or not decimal_tolerance.is_finite():
+    decimal_tolerance = _bounded_decimal(tolerance)
+    if decimal_tolerance is None or decimal_tolerance < 0:
         raise ValueError("invalid comparison tolerance")
 
     by_field: dict[str, list[FieldObservation]] = {}
@@ -275,10 +348,16 @@ def compare_field_observations(
             )
             continue
 
+        monetary = _is_money_field(field) or any(
+            isinstance(item.value, Money) or _serialized_money(item.value)
+            or (isinstance(item.value, Mapping) and "amount" in item.value
+                and any(key in item.value for key in ("currency", "currency_code")))
+            for item in present
+        )
         parsed: list[tuple[FieldObservation, _ParsedValue]] = []
         parse_errors: set[str] = set()
         for item in present:
-            value, error = _parse_value(item, monetary=_is_money_field(field))
+            value, error = _parse_value(item, monetary=monetary)
             if error:
                 parse_errors.add(error)
             elif value is not None:
@@ -289,6 +368,12 @@ def compare_field_observations(
             continue
         if "currency-missing" in parse_errors:
             results.append(_finding(candidate_id, field, items, status="currency-missing", note="every monetary observation needs a valid explicit currency"))
+            continue
+        if "unit-mismatch" in parse_errors:
+            results.append(_finding(candidate_id, field, items, status="unit-mismatch", note="unit metadata disagrees within an observation"))
+            continue
+        if "invalid-unit" in parse_errors:
+            results.append(_finding(candidate_id, field, items, status="insufficient-evidence", note="unknown or malformed unit cannot support comparison"))
             continue
         if "stale" in parse_errors:
             results.append(
@@ -325,7 +410,7 @@ def compare_field_observations(
                 )
             )
             continue
-        if _is_money_field(field) and None in units:
+        if monetary and None in units:
             results.append(_finding(candidate_id, field, items, status="insufficient-evidence", note="monetary comparison requires an explicit unit"))
             continue
 
@@ -348,12 +433,15 @@ def compare_field_observations(
         # disagreement. Money construction still validates the extremes.
         low = min(amounts)
         high = max(amounts)
-        if _is_money_field(field):
-            left = Money(low, currency, source="comparison", provenance="comparison", evidence_state="observed")
-            right = Money(high, currency, source="comparison", provenance="comparison", evidence_state="observed")
-            delta = abs((left - right).amount)
-        else:
-            delta = high - low
+        exact_context = Context(prec=_EXACT_PRECISION, Emin=-999999, Emax=999999)
+        exact_context.traps[Inexact] = True
+        with localcontext(exact_context):
+            if monetary:
+                left = Money(low, currency, source="comparison", provenance="comparison", evidence_state="observed")
+                right = Money(high, currency, source="comparison", provenance="comparison", evidence_state="observed")
+                delta = (right - left).amount
+            else:
+                delta = high - low
         status = "comparable" if delta <= decimal_tolerance else "conflict"
         results.append(
             _finding(

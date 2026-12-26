@@ -10,7 +10,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 from decimal import Decimal
-from typing import Any
+from typing import Any, Mapping
 
 from backend.economics.kernel import Money
 
@@ -18,15 +18,20 @@ MISSING = "missing"
 UNKNOWN = "unknown"
 
 
-def _json_value(value: Any) -> Any:
+def json_evidence_value(value: Any) -> Any:
+    # Extremely large integers cannot be encoded by Python's JSON encoder
+    # under its integer-string safety limit. They are invalid comparison
+    # inputs anyway; retain a marker rather than failing report generation.
+    if isinstance(value, int) and value.bit_length() > 256:
+        return "invalid-numeric-value"
     if isinstance(value, Decimal):
         return str(value)
     if isinstance(value, Money):
         return value.to_dict()
-    if isinstance(value, dict):
-        return {str(key): _json_value(item) for key, item in value.items()}
+    if isinstance(value, Mapping):
+        return {str(key): json_evidence_value(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
-        return [_json_value(item) for item in value]
+        return [json_evidence_value(item) for item in value]
     return value
 
 FRESHNESS_STATUSES = ("supplied", "stale", "future", "unknown", "missing")
@@ -105,7 +110,7 @@ class FieldObservation:
     def to_dict(self) -> dict[str, Any]:
         return {
             "field": self.field,
-            "value": _json_value(self.value),
+            "value": json_evidence_value(self.value),
             "currency": self.currency,
             "unit": self.unit,
             "provenance": self.provenance.to_dict(),

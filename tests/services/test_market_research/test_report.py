@@ -430,6 +430,62 @@ def test_same_currency_prices_without_units_remain_blocked_downstream():
     assert any("explicit unit" in note for note in result.source_conflicts)
 
 
+@pytest.mark.parametrize("unit,expected_status", [("item", "conflict"), (None, "insufficient-evidence")])
+def test_downstream_conflict_projection_preserves_comparison_metadata(unit, expected_status):
+    public_market = {
+        "evidence_mode": "sanitized_report",
+        "candidate_results": [{
+            "candidate_id": "c1",
+            "observed_at": "2026-09-21",
+            "evidence": [
+                {"source_ref": "market-a", "price": "10", "currency": "USD", "unit": unit},
+                {"source_ref": "market-b", "price": "12", "currency": "USD", "unit": unit},
+            ],
+        }],
+    }
+    result = build_market_research_report(_bound_request(public_market_benchmark_report=public_market))
+    finding = next(item for item in result.conflict_findings if item["field"] == "price")
+    projected = next(item for item in result.client_safe_projection["conflict_findings"] if item["field"] == "price")
+    assert projected["status"] == finding["status"] == expected_status
+    assert projected["currency"] == finding["currency"] == "USD"
+    assert projected["unit"] == finding["unit"] == unit
+    assert projected["delta"] == finding["delta"] == (2.0 if unit else None)
+
+
+def test_downstream_does_not_round_unrepresentable_decimal_delta():
+    public_market = {
+        "candidate_results": [{
+            "candidate_id": "c1",
+            "observed_at": "2026-09-21",
+            "evidence": [
+                {"source_ref": "a", "price": "0", "currency": "USD", "unit": "item"},
+                {"source_ref": "b", "price": "0.123456789123456789", "currency": "USD", "unit": "item"},
+            ],
+        }],
+    }
+    result = build_market_research_report(_bound_request(public_market_benchmark_report=public_market))
+    finding = next(item for item in result.conflict_findings if item["field"] == "price")
+    projected = next(item for item in result.client_safe_projection["conflict_findings"] if item["field"] == "price")
+    assert finding["delta"] == projected["delta"] == "0.123456789123456789"
+
+
+def test_report_rejects_contradictory_outer_currency_aliases():
+    public_market = {
+        "candidate_results": [{
+            "candidate_id": "c1",
+            "observed_at": "2026-09-21",
+            "evidence": [
+                {"source_ref": "a", "price": "10", "price_currency": "USD", "currency": "MXN", "unit": "item"},
+                {"source_ref": "b", "price": "12", "currency": "USD", "unit": "item"},
+            ],
+        }],
+    }
+    result = build_market_research_report(_bound_request(public_market_benchmark_report=public_market))
+    finding = next(item for item in result.conflict_findings if item["field"] == "price")
+    assert finding["status"] == "currency-missing"
+    assert finding["delta"] is None
+
+
 def test_missing_and_explicit_zero_shipping_remain_distinct():
     missing = build_market_research_report(_bound_request(supplier_report=_SUPPLIER))
     explicit_zero = {

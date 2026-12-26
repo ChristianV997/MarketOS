@@ -1,5 +1,5 @@
 import json
-from decimal import Decimal
+from decimal import Decimal, localcontext
 
 import pytest
 
@@ -230,6 +230,115 @@ def test_single_supplied_value_is_not_a_conflict():
 
     assert result.status == "insufficient-evidence"
     assert not comparison_has_issue(result)
+
+
+@pytest.mark.parametrize("state", ["stale", "rejected", "unknown", "missing"])
+def test_serialized_money_cannot_bypass_evidence_state(state):
+    value = Money("10", "USD", evidence_state=state).to_dict()
+    result = _status(_observation(value, "a"), _observation("12", "b"))
+    assert result.status == "insufficient-evidence"
+    assert result.delta is None
+    assert comparison_has_issue(result)
+
+
+def test_serialized_money_matches_typed_money_and_requires_state():
+    money = Money("10", "USD", evidence_state="observed")
+    other = _observation("12", "b")
+    typed = _status(_observation(money, "a"), other)
+    serialized = _status(_observation(money.to_dict(), "a"), other)
+    assert (serialized.status, serialized.delta, serialized.currency, serialized.unit) == (
+        typed.status, typed.delta, typed.currency, typed.unit
+    )
+    incomplete = money.to_dict()
+    del incomplete["evidence_state"]
+    assert _status(_observation(incomplete, "a"), other).status == "insufficient-evidence"
+
+
+def test_serialized_money_rejects_malformed_or_stale_evidence_reference():
+    value = Money("10", "USD", evidence_state="observed").to_dict()
+    value["evidence_ref"] = {"evidence_id": "ref", "evidence_state": "stale"}
+    assert _status(_observation(value, "a"), _observation("12", "b")).status == "insufficient-evidence"
+    value["evidence_ref"] = []
+    assert _status(_observation(value, "a"), _observation("12", "b")).status == "insufficient-evidence"
+
+
+@pytest.mark.parametrize(
+    "value,currency,unit,status",
+    [
+        ({"amount": "10", "currency": "MXN"}, "USD", "shipment", "currency-mismatch"),
+        ({"amount": "10", "currency": "USD", "currency_code": "MXN"}, "USD", "shipment", "currency-mismatch"),
+        ({"amount": "10", "currency": "USD", "unit": "item"}, "USD", "shipment", "unit-mismatch"),
+        ({"amount": "10", "unit": "shipment", "quantity_unit": "item"}, "USD", "shipment", "unit-mismatch"),
+    ],
+)
+def test_nested_metadata_cannot_be_overridden(value, currency, unit, status):
+    result = _status(_observation(value, "a", currency=currency, unit=unit), _observation("12", "b"))
+    assert result.status == status
+    assert result.delta is None
+
+
+@pytest.mark.parametrize("unit", [[], {}, 7, False, "  ", "UNKNOWN"])
+def test_malformed_units_fail_closed_without_crashing(unit):
+    result = _status(_observation("10", "a", unit=unit), _observation("12", "b", unit=unit))
+    assert result.status == "insufficient-evidence"
+    assert result.delta is None
+
+
+def test_unit_price_requires_currency_and_unit():
+    result = _status(
+        _observation("10", "a", field="unit_price", currency=None, unit=None),
+        _observation("12", "b", field="unit_price", currency=None, unit=None),
+    )
+    assert result.status == "currency-missing"
+    assert result.delta is None
+
+
+@pytest.mark.parametrize("field", ["price", "score"])
+def test_comparison_is_exact_under_low_ambient_decimal_precision(field):
+    with localcontext() as context:
+        context.prec = 3
+        result = _status(
+            _observation("123456789.000000001", "a", field=field),
+            _observation("123456789.000000003", "b", field=field),
+        )
+    assert result.status == "conflict"
+    assert result.delta == Decimal("0.000000002")
+
+
+@pytest.mark.parametrize("field", ["price", "score"])
+def test_exact_difference_at_opposite_exponent_bounds(field):
+    with localcontext() as context:
+        context.prec = 2
+        context.Emax = 3
+        result = _status(_observation("1e64", "a", field=field), _observation("1e-64", "b", field=field))
+    assert result.status == "conflict"
+    assert result.delta == Decimal("9" * 128 + "e-64")
+
+
+@pytest.mark.parametrize("amount", ["1e999999", "1e-999999", "9" * 200])
+def test_out_of_bounds_decimal_inputs_fail_closed(amount):
+    result = _status(_observation(amount, "a"), _observation("12", "b"))
+    assert result.status == "insufficient-evidence"
+    assert result.delta is None
+
+
+def test_oversized_integer_cannot_break_json_projection():
+    huge = 10 ** 5000
+    result = _status(_observation(huge, "a"), _observation("12", "b"))
+    assert result.status == "insufficient-evidence"
+    json.dumps(result.to_dict())
+
+
+def test_duplicate_source_order_is_stable_for_long_values():
+    first = _observation({"padding": "x" * 300, "amount": "10", "currency": "USD"}, "a")
+    second = _observation({"padding": "x" * 300, "amount": "12", "currency": "USD"}, "a")
+    assert _status(first, second).to_dict() == _status(second, first).to_dict()
+
+
+@pytest.mark.parametrize("tolerance", ["NaN", "sNaN", "Infinity", "-1", "1e999999", "9" * 200])
+def test_invalid_or_unbounded_tolerance_is_rejected(tolerance):
+    with pytest.raises(ValueError, match="invalid comparison tolerance"):
+        compare_field_observations("cand-1", (), tolerance=tolerance)
 
 
 def test_conflicting_typed_money_metadata_fails_closed():
