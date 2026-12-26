@@ -286,7 +286,13 @@ def test_skipped(): pass
 def test_xfail(): assert False
 @pytest.mark.xfail(strict=True)
 def test_xpass_strict(): pass
-@pytest.mark.parametrize("value", ["a b", "<&>", "x" * 700, "x" * 700 + "y"])
+# Explicit long IDs keep this comparator boundary exercise independent of pytest's
+# automatic parameter ID shortening strategy (pytest 9.2+).
+@pytest.mark.parametrize("value", [
+    "a b", "<&>",
+    pytest.param("x" * 700, id="x" * 700),
+    pytest.param("x" * 700 + "y", id="x" * 700 + "y"),
+])
 def test_param(value): pass
 '''
 _PYTEST_CANDIDATE = _PYTEST_BASE.replace(
