@@ -1,4 +1,4 @@
-import random
+import re
 import os
 import threading
 import time
@@ -54,6 +54,32 @@ except ImportError:
     _prom_signal_source_refresh_duration = None
 
 
+# A labelled offline signal can be useful in a research demo, but never
+# silently contributes to the registered operational discovery stream.
+_NON_OPERATIONAL_LABELS = frozenset({
+    "mock", "fixture", "synthetic", "simulated", "simulation", "proxy",
+    "stale", "demo", "fake", "unverified",
+})
+
+
+def eligible_operational_signal(signal: dict) -> bool:
+    """Exclude explicit non-operational labels; not a live-proof validator."""
+    if not isinstance(signal, dict):
+        return False
+    for field in ("source", "source_type", "evidence_mode", "confidence_tier",
+                  "authenticity", "freshness_status", "cache_status", "status"):
+        value = signal.get(field)
+        if isinstance(value, str):
+            tokens = set(re.findall(r"[a-z]+", value.lower()))
+            if tokens & _NON_OPERATIONAL_LABELS:
+                return False
+    return not (
+        signal.get("stale") is True
+        or signal.get("synthetic") is True
+        or signal.get("is_fixture") is True
+    )
+
+
 class SignalEngine:
     """Aggregates external demand signals and scores product opportunities."""
 
@@ -68,6 +94,7 @@ class SignalEngine:
         self._refresh_lock = threading.Lock()
         self._cached_signals: list[dict] = []
         self._cache_updated_at = 0.0
+        self._has_cached_result = False
         self._cache_lookups = 0
         self._cache_hits = 0
         self._refresh_count = 0
@@ -87,6 +114,7 @@ class SignalEngine:
         """Discard the latest aggregated result before an explicit ingestion."""
         self._cached_signals = []
         self._cache_updated_at = 0.0
+        self._has_cached_result = False
 
     def cache_stats(self) -> dict:
         """Return operational cache and source-health telemetry."""
@@ -102,6 +130,8 @@ class SignalEngine:
             "last_refresh_duration_s": round(self._last_refresh_duration_s, 4),
             "last_refresh_at": self._last_refresh_at or None,
             "cached_signal_count": len(self._cached_signals),
+            "feed_status": ("not_refreshed" if not self._has_cached_result else
+                            "available" if self._cached_signals else "unavailable"),
             "source_failures": dict(self._source_failures),
             "source_successes": dict(self._source_successes),
             "source_refresh_duration_s": dict(self._source_refresh_duration_s),
@@ -115,12 +145,14 @@ class SignalEngine:
         return [dict(signal) for signal in signals]
 
     def _mock_signals(self) -> list:
-        """Fallback mock signals when no real sources are configured."""
+        """Explicit deterministic offline demo; never called by get()."""
         return [
             {
                 "product": f"product_{i}",
-                "score": round(random.uniform(0.3, 1.0), 2),
+                "score": round(0.9 - i * 0.2, 2),
                 "source": "mock",
+                "evidence_mode": "fixture",
+                "confidence_tier": "mock_only",
                 "market": "global",
                 "platform": "meta",
             }
@@ -140,7 +172,7 @@ class SignalEngine:
             _prom_signal_cache_lookups.inc()
         if (
             not force_refresh
-            and self._cached_signals
+            and self._has_cached_result
             and now - self._cache_updated_at < self._cache_ttl_s
         ):
             self._cache_hits += 1
@@ -155,12 +187,12 @@ class SignalEngine:
         self._refresh_lock.acquire()
         try:
             now = time.monotonic()
-            if self._cached_signals and self._cache_updated_at != refresh_generation:
+            if self._has_cached_result and self._cache_updated_at != refresh_generation:
                 self._refresh_lock.release()
                 return self._copy_signals(self._cached_signals)
             if (
                 not force_refresh
-                and self._cached_signals
+                and self._has_cached_result
                 and now - self._cache_updated_at < self._cache_ttl_s
             ):
                 self._cache_hits += 1
@@ -177,9 +209,10 @@ class SignalEngine:
 
         refresh_started = time.monotonic()
         if not self._sources:
-            signals = self._mock_signals()
+            signals = []
             self._cached_signals = self._copy_signals(signals)
             self._cache_updated_at = now
+            self._has_cached_result = True
             self._refresh_count += 1
             self._record_refresh_metrics(time.monotonic() - refresh_started)
             self._last_refresh_at = time.time()
@@ -195,9 +228,20 @@ class SignalEngine:
             started = time.monotonic()
             try:
                 fetched = source["fetch"]() or []
-                signals = [dict(signal) for signal in fetched]
-                for signal in signals:
+                candidates = []
+                for raw in fetched:
+                    if not isinstance(raw, dict):
+                        continue
+                    signal = dict(raw)
                     signal.setdefault("source", source_name)
+                    if (eligible_operational_signal({"source": source_name})
+                            and eligible_operational_signal(signal)):
+                        candidates.append(signal)
+                signals = candidates
+                if fetched and not signals:
+                    error = "nonoperational_source_rows_excluded"
+                    discovery_registry.record_fetch(source_name, 0, error=error)
+                    return source_name, [], time.monotonic() - started, error
                 discovery_registry.record_fetch(source_name, len(signals))
                 return source_name, signals, time.monotonic() - started, None
             except (KeyboardInterrupt, SystemExit):
@@ -232,9 +276,10 @@ class SignalEngine:
         finally:
             executor.shutdown(wait=False, cancel_futures=True)
 
-        signals = all_signals if all_signals else self._mock_signals()
+        signals = all_signals
         self._cached_signals = self._copy_signals(signals)
         self._cache_updated_at = now
+        self._has_cached_result = True
         self._refresh_count += 1
         self._record_refresh_metrics(time.monotonic() - refresh_started)
         self._last_refresh_at = time.time()

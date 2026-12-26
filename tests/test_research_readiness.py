@@ -49,17 +49,18 @@ def test_secret_loader_reports_provider_failure_without_secret_values(monkeypatc
     assert "token-value" not in str(status.public_dict())
 
 
-def test_tiktok_readiness_fails_closed_without_required_credentials(monkeypatch):
+def test_tiktok_readiness_unavailable_even_with_synthetic_credentials(monkeypatch):
     monkeypatch.setenv("FF_PILLAR_A_INGESTION", "true")
     monkeypatch.setenv("FF_RESEARCH_SOURCE_TIKTOK_ORGANIC", "true")
-    monkeypatch.delenv("TIKTOK_ACCESS_TOKEN", raising=False)
-    monkeypatch.delenv("TIKTOK_ADVERTISER_ID", raising=False)
-    monkeypatch.delenv("MARKETOS_RESEARCH_SECRET_ID", raising=False)
+    monkeypatch.setenv("TIKTOK_ACCESS_TOKEN", "synthetic")
+    monkeypatch.setenv("TIKTOK_ADVERTISER_ID", "synthetic")
 
     readiness = source_readiness("tiktok_organic")
-
-    assert readiness["status"] == "missing_credentials"
-    assert set(readiness["missing_credentials"]) == {"TIKTOK_ACCESS_TOKEN", "TIKTOK_ADVERTISER_ID"}
+    assert readiness["status"] == "unavailable"
+    assert readiness["enabled"] is False
+    assert readiness["required_credentials"] == []
+    assert readiness["evidence_mode"] == "unavailable"
+    assert readiness["reason"] == "no_approved_live_source"
 
 
 def test_all_source_readiness_reports_disabled_sources_and_recent_coverage(monkeypatch):
@@ -105,3 +106,46 @@ def test_source_reliability_requires_three_quality_runs_and_fresh_records():
     assert result["reliable"] is True
     assert result["consecutive_successful_runs"] == 3
     assert all(check["rejection_rate_ok"] for check in result["quality_checks"])
+
+
+def test_configured_research_secret_store_does_not_activate_default_transport(monkeypatch):
+    import sys
+    from types import ModuleType
+    from unittest.mock import Mock
+
+    monkeypatch.setenv("MARKETOS_RESEARCH_SECRET_ID", "synthetic-secret-name")
+    boto3 = ModuleType("boto3")
+    boto3.client = Mock(side_effect=AssertionError("AWS transport forbidden"))
+    monkeypatch.setitem(sys.modules, "boto3", boto3)
+
+    status = load_research_credentials(force=True)
+    assert status.configured is True
+    assert status.loaded is False
+    assert status.error_type == "no_approved_live_source"
+    boto3.client.assert_not_called()
+
+
+def test_historical_tiktok_runs_cannot_promote_unavailable_source():
+    from backend.research.readiness import source_reliability
+
+    now = datetime.now(timezone.utc)
+    runs = [{"payload": {"sources": {"tiktok_organic": {
+        "status": "succeeded", "fetched": 20, "rejected": 0,
+    }}}}] * 3
+    result = source_reliability(
+        "tiktok_organic", runs=runs,
+        summary={"record_count": 20, "freshness_ts": now.isoformat()},
+        now=now,
+    )
+    assert result["reliable"] is False
+
+
+def test_unavailable_credential_store_does_not_degrade_public_sources(monkeypatch):
+    monkeypatch.setenv("MARKETOS_RESEARCH_SECRET_ID", "synthetic-secret-name")
+    monkeypatch.setenv("FF_PILLAR_A_INGESTION", "true")
+    monkeypatch.setenv("FF_RESEARCH_SOURCE_REDDIT", "true")
+
+    readiness = source_readiness("reddit", credentials=load_research_credentials(force=True))
+
+    assert readiness["status"] == "ready"
+    assert readiness["reason"] == "configured"

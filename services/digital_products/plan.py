@@ -36,6 +36,7 @@ def build_digital_product_plan(
     price: float = 0.0,
     target_buyers: int = 10,
     has_existing_audience: bool = False,
+    assumed_conversion_rate_pct: float | None = None,
     workspace: ClientWorkspace | None = None,
 ) -> tuple[DigitalProductPlan, CommercialRunEnvelope]:
     """Never raises: every function above is individually fail-soft."""
@@ -60,7 +61,10 @@ def build_digital_product_plan(
     )
     funnel = build_funnel_plan(offer)
     content_plan = generate_content_plan(offer)
-    validation = validate_digital_product(offer, target_buyers=target_buyers, has_existing_audience=has_existing_audience)
+    validation = validate_digital_product(
+        offer, target_buyers=target_buyers, has_existing_audience=has_existing_audience,
+        assumed_conversion_rate_pct=assumed_conversion_rate_pct,
+    )
     margin = estimate_digital_product_margin(price)
     checklist = build_launch_checklist(offer, funnel, validation)
 

@@ -90,6 +90,15 @@ class MercadoLibreResearchAdapter(_SignalResearchAdapter):
     fetcher = staticmethod(fetch_mercadolibre)
     confidence_env = "PILLAR_A_SOURCE_MERCADOLIBRE_CONFIDENCE_BASELINE"
 
+    def to_canonical(
+        self,
+        raw_record: dict[str, Any],
+        *,
+        fetched_at: datetime | None = None,
+    ) -> dict[str, Any]:
+        # Listing observations cannot fill the trend store's numeric velocity.
+        raise AdapterFetchError("unavailable", "listing_evidence_is_not_sales_velocity")
+
 
 class YouTubeResearchAdapter(_SignalResearchAdapter):
     name = "youtube_trends"
@@ -124,9 +133,28 @@ class AmazonBestsellersResearchAdapter(_RealOnlySignalResearchAdapter):
     synthetic_sources = frozenset({"amazon_bestsellers_mock"})
     confidence_env = "PILLAR_A_SOURCE_AMAZON_CONFIDENCE_BASELINE"
 
+    def fetch(self) -> list[dict[str, Any]]:
+        records = super().fetch()
+        if not records:
+            raise AdapterFetchError("unavailable", "amazon_bestsellers_unavailable")
+        return records
+
 
 class TikTokOrganicResearchAdapter(_RealOnlySignalResearchAdapter):
     name = "tiktok_organic"
     fetcher = staticmethod(fetch_tiktok_organic)
-    synthetic_sources = frozenset({"tiktok_mock"})
+    synthetic_sources = frozenset({"tiktok_mock", "trendspyg_proxy"})
     confidence_env = "PILLAR_A_SOURCE_TIKTOK_CONFIDENCE_BASELINE"
+
+    def fetch(self) -> list[dict[str, Any]]:
+        raise AdapterFetchError("unavailable", "tiktok_organic_live_access_blocked")
+
+    def to_canonical(
+        self,
+        raw_record: dict[str, Any],
+        *,
+        fetched_at: datetime | None = None,
+    ) -> dict[str, Any]:
+        # Old cached rows, proxies and arbitrary caller-labelled signals do not
+        # become eligible commercial TikTok evidence through normalization.
+        raise AdapterFetchError("unavailable", "tiktok_organic_live_access_blocked")
