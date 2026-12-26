@@ -12,6 +12,14 @@ import pytest
 pytestmark = pytest.mark.usefixtures("live_approved")
 
 
+@pytest.fixture(autouse=True)
+def _no_leftover_capital(monkeypatch):
+    """Other tests can leave a drawdown in the shared state; these are not about it."""
+    from backend.risk import gate
+
+    monkeypatch.setattr(gate, "_capital_context", lambda: (0.0, 0.0))
+
+
 LIVE_ATTRIBUTED = DataQuality(provenance="live", attribution="attributed")
 SYNTHETIC = DataQuality(provenance="simulated", attribution="unattributed")
 
