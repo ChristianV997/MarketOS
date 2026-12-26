@@ -1,16 +1,16 @@
 """Opt-in live-API integration tests.
 
-These only run when real (sandbox) credentials are present in the
-environment — in CI and dev machines without credentials every test here
-skips.  Run them against a Meta test ad account / TikTok sandbox to verify
-auth and payload shapes before flipping DRY_RUN off in production:
-
-    META_DRY_RUN=false META_ACCESS_TOKEN=... META_AD_ACCOUNT_ID=... \
-        python -m pytest tests/test_real_api_integration.py -v
+These can create real campaigns/ad sets or products. Ordinary pytest always
+skips this module regardless of inherited provider credentials or DRY_RUN flags.
+Intentionally running the isolated file requires explicit operator authorization,
+a direct --marketos-live-integration option, sandbox credentials and explicit
+provider dry-run disablement. Never run this lane against production accounts.
 """
 import os
 
 import pytest
+
+pytestmark = pytest.mark.marketos_live_integration
 
 _HAS_META = bool(os.getenv("META_ACCESS_TOKEN") and os.getenv("META_AD_ACCOUNT_ID")
                  and os.getenv("META_DRY_RUN", "true").lower() == "false")
