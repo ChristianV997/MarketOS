@@ -11,12 +11,12 @@ const post = <T>(path: string, body?: unknown) =>
     body: body != null ? JSON.stringify(body) : undefined,
   });
 
-// api/routes/services.py's scalar params (product, category, price, ...)
+// Scalar params of the API's routes (product, action, category, price, ...)
 // are plain FastAPI function args, which bind from the query string, not a
 // JSON body — dict-typed params (validation, kill_criteria, ...) are the
 // only ones that bind from a JSON body. This helper sends both: scalars as
 // a query string, an optional dict payload as the JSON body.
-async function postServiceCall<T>(
+async function postWithQuery<T>(
   path: string,
   query: Record<string, string | number | boolean | undefined>,
   body?: Record<string, unknown>
@@ -81,11 +81,11 @@ export function useDeactivateKillSwitch() {
 }
 export function useCampaignOverride() {
   const qc = useQueryClient();
-  return useMutation({ mutationFn: ({ id, action }: { id: string; action: string }) => post(`/campaigns/${id}/override`, { action }), onSuccess: () => qc.invalidateQueries({ queryKey: ["campaigns"] }) });
+  return useMutation({ mutationFn: ({ id, action }: { id: string; action: string }) => postWithQuery(`/campaigns/${encodeURIComponent(id)}/override`, { action }), onSuccess: () => qc.invalidateQueries({ queryKey: ["campaigns"] }) });
 }
 export function useTikTokLaunch() {
   const qc = useQueryClient();
-  return useMutation({ mutationFn: () => post("/tiktok/launch"), onSuccess: () => qc.invalidateQueries() });
+  return useMutation({ mutationFn: (product: string) => postWithQuery<AnyData>("/tiktok/launch", { product }), onSuccess: () => qc.invalidateQueries() });
 }
 
 // ── services.* module routes (api/routes/services.py) ───────────────────
@@ -99,7 +99,7 @@ export interface UnitEconomicsInput {
 export function useUnitEconomics() {
   return useMutation({
     mutationFn: (input: UnitEconomicsInput) =>
-      postServiceCall<AnyData>("/api/services/unit-economics", { ...input }),
+      postWithQuery<AnyData>("/api/services/unit-economics", { ...input }),
   });
 }
 
@@ -115,7 +115,7 @@ export function useEcommerceOperator() {
     mutationFn: ({
       validation, unit_economics, supplier_assumptions, kill_criteria, ...query
     }: EcommerceOperatorInput) =>
-      postServiceCall<AnyData>("/api/services/ecommerce-operator", query, {
+      postWithQuery<AnyData>("/api/services/ecommerce-operator", query, {
         validation, unit_economics, supplier_assumptions, kill_criteria,
       }),
   });
@@ -127,7 +127,7 @@ export interface ProductAuditInput {
 export function useProductAudit() {
   return useMutation({
     mutationFn: (input: ProductAuditInput) =>
-      postServiceCall<AnyData>("/api/services/product-audit", { ...input }),
+      postWithQuery<AnyData>("/api/services/product-audit", { ...input }),
   });
 }
 
@@ -137,7 +137,7 @@ export interface CreativeGrowthInput {
 export function useCreativeGrowth() {
   return useMutation({
     mutationFn: (input: CreativeGrowthInput) =>
-      postServiceCall<AnyData>("/api/services/creative-growth", { ...input }),
+      postWithQuery<AnyData>("/api/services/creative-growth", { ...input }),
   });
 }
 
@@ -148,7 +148,7 @@ export interface CustomerIntelligenceInput {
 export function useCustomerIntelligence() {
   return useMutation({
     mutationFn: (input: CustomerIntelligenceInput) =>
-      postServiceCall<AnyData>("/api/services/customer-intelligence", { ...input }),
+      postWithQuery<AnyData>("/api/services/customer-intelligence", { ...input }),
   });
 }
 
@@ -160,7 +160,7 @@ export interface DigitalProductInput {
 export function useDigitalProduct() {
   return useMutation({
     mutationFn: (input: DigitalProductInput) =>
-      postServiceCall<AnyData>("/api/services/digital-product", { ...input }),
+      postWithQuery<AnyData>("/api/services/digital-product", { ...input }),
   });
 }
 
@@ -170,7 +170,7 @@ export interface SalesAutomationInput {
 export function useSalesAutomation() {
   return useMutation({
     mutationFn: ({ vertical, workspace }: SalesAutomationInput) =>
-      postServiceCall<AnyData>("/api/services/sales-automation", { vertical, workspace }),
+      postWithQuery<AnyData>("/api/services/sales-automation", { vertical, workspace }),
   });
 }
 
@@ -184,6 +184,6 @@ export interface ProfitStackAdvisorInput {
 export function useProfitStackAdvisor() {
   return useMutation({
     mutationFn: (input: ProfitStackAdvisorInput) =>
-      postServiceCall<AnyData>("/api/services/profit-stack-advisor", { ...input }),
+      postWithQuery<AnyData>("/api/services/profit-stack-advisor", { ...input }),
   });
 }
