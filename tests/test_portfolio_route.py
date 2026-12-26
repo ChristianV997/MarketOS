@@ -133,3 +133,33 @@ def test_opportunities_failure_is_unavailable_and_bounded(
     }
     assert len(response.text) < 512
     assert "/private/server/path" not in response.text
+
+
+def _store_with_records(monkeypatch: pytest.MonkeyPatch, product: str, count: int):
+    from simulation import calibration
+
+    store = calibration.CalibrationStore()
+    for _ in range(count):
+        store.record(product, predicted=1.5, actual=1.2)
+    monkeypatch.setattr(calibration, "calibration_store", store)
+    return store
+
+
+def test_opportunities_reads_real_calibration_records(monkeypatch: pytest.MonkeyPatch) -> None:
+    from core.signals import signal_engine
+
+    _store_with_records(monkeypatch, "offline-widget", 5)
+    monkeypatch.setattr(signal_engine, "get", lambda **_: [{"product": "offline-widget", "score": 0.9}])
+
+    (item,) = portfolio_routes.opportunities(limit=5)["opportunities"]
+
+    assert (item["calibrated"], item["calibration_records"]) == (True, 5)
+
+
+def test_intelligence_loop_sees_a_calibrated_product(monkeypatch: pytest.MonkeyPatch) -> None:
+    from core import intelligence_loop
+
+    _store_with_records(monkeypatch, "offline-widget", 5)
+
+    assert intelligence_loop._is_calibrated("offline-widget") is True
+    assert intelligence_loop._is_calibrated("never-recorded") is False

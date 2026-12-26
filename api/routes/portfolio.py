@@ -62,7 +62,7 @@ def opportunities(limit: int = Query(default=20, ge=1, le=100)):
         )
 
         cal_summary = calibration_store.summary()
-        by_product  = cal_summary.get("by_product", {})
+        by_product  = {e["product"]: e for e in cal_summary.get("by_product") or []}
 
         results = []
         for r in ranked[:limit]:
