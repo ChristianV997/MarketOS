@@ -7,9 +7,12 @@ python scripts/run_operator_dashboard.py
 ```
 
 The server binds only to `127.0.0.1`, chooses an ephemeral port by default,
-and prints a per-process random session-token URL. Every page request requires
-that token. The server has no POST/PUT/DELETE routes, provider calls, action
-buttons, persistence writes, or FastAPI/public-network mount.
+and prints a per-process random session-token URL. The first request exchanges
+that nonce for a strict, same-origin HTTP-only cookie; the page removes the
+bootstrap query from browser history, and every subsequent page request
+requires the cookie. Responses set `Referrer-Policy: no-referrer`. The server
+has no POST/PUT/DELETE routes, provider calls, action buttons, persistence
+writes, or FastAPI/public-network mount.
 
 It reads only the repository's trusted `state/state.db` path through DuckDB's
 read-only connection. A CLI `--state-path` or `STATE_PATH` value that does not

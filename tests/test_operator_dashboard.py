@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from threading import Thread
 from urllib.error import HTTPError
-from urllib.request import urlopen
+from urllib.request import HTTPCookieProcessor, build_opener, urlopen
 
 import pytest
 
@@ -18,6 +18,15 @@ def test_state_path_is_confined_to_trusted_repository_location(tmp_path: Path):
         resolve_trusted_state_path("../outside.db", repo_root=tmp_path)
     with pytest.raises(ValueError):
         resolve_trusted_state_path("state/other.db", repo_root=tmp_path)
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    try:
+        (tmp_path / "state").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("native symlink creation is unavailable")
+    with pytest.raises(ValueError):
+        resolve_trusted_state_path("state/state.db", repo_root=tmp_path)
 
 
 def test_rendered_dashboard_escapes_values_and_has_no_action_controls():
@@ -34,7 +43,8 @@ def test_rendered_dashboard_escapes_values_and_has_no_action_controls():
     assert "&lt;script&gt;" in rendered
     assert "<script>alert(1)</script>" not in rendered
     assert "Cycle" not in rendered and "Pause" not in rendered and "Resume" not in rendered
-    assert "opaque-token" in rendered
+    assert "opaque-token" not in rendered
+    assert "history.replaceState" in rendered
 
 
 def test_server_requires_session_token_and_returns_empty_state(tmp_path: Path):
@@ -50,6 +60,13 @@ def test_server_requires_session_token_and_returns_empty_state(tmp_path: Path):
             body = response.read().decode("utf-8")
         assert response.status == 200
         assert "Live state is unavailable" in body
+        assert response.headers["Set-Cookie"].startswith("marketos_dashboard_nonce=test-token;")
+        assert response.headers["Referrer-Policy"] == "no-referrer"
+        opener = build_opener(HTTPCookieProcessor())
+        with opener.open(f"http://{host}:{port}/?auth=test-token", timeout=2):
+            pass
+        with opener.open(f"http://{host}:{port}/", timeout=2) as cookie_response:
+            assert cookie_response.status == 200
     finally:
         server.shutdown()
         server.server_close()

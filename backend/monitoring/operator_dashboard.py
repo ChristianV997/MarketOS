@@ -14,6 +14,7 @@ import json
 import math
 import os
 import secrets
+from http.cookies import SimpleCookie
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -37,14 +38,29 @@ def resolve_trusted_state_path(raw: str | os.PathLike[str] | None, *, repo_root:
     """
 
     root = (repo_root or Path.cwd()).resolve()
-    trusted = (root / "state" / TRUSTED_STATE_NAME).resolve()
+    trusted = root / "state" / TRUSTED_STATE_NAME
+    _assert_no_symlink_components(trusted, root=root)
     candidate = Path(raw or os.environ.get("STATE_PATH", str(trusted)))
     if not candidate.is_absolute():
         candidate = root / candidate
-    candidate = candidate.resolve(strict=False)
-    if candidate != trusted:
+    _assert_no_symlink_components(candidate, root=root)
+    if candidate.resolve(strict=False) != trusted.resolve(strict=False):
         raise ValueError("state path must be the repository state/state.db file")
-    return candidate
+    return trusted.resolve(strict=False)
+
+
+def _assert_no_symlink_components(path: Path, *, root: Path) -> None:
+    """Reject symlinks in every existing component below the trusted root."""
+
+    try:
+        relative = path.absolute().relative_to(root.absolute())
+    except ValueError as exc:
+        raise ValueError("path is outside the trusted repository root") from exc
+    current = root.absolute()
+    for component in relative.parts:
+        current /= component
+        if current.is_symlink():
+            raise ValueError("symlink components are not allowed")
 
 
 def _safe_float(value: Any) -> float | None:
@@ -58,6 +74,7 @@ def _safe_float(value: Any) -> float | None:
 def _read_drift_report(state_path: Path) -> dict[str, Any]:
     path = state_path.parent / "drift_report.json"
     try:
+        _assert_no_symlink_components(path, root=state_path.parent.parent)
         if not path.is_file() or path.stat().st_size > MAX_DRIFT_BYTES:
             return {}
         value = json.loads(path.read_text(encoding="utf-8"))
@@ -77,7 +94,11 @@ def load_dashboard_data(state_path: Path, *, limit: int = DEFAULT_EVENT_LIMIT) -
         "edges": [],
         "drift": _read_drift_report(state_path),
     }
-    if not state_path.is_file():
+    try:
+        _assert_no_symlink_components(state_path, root=state_path.parent.parent)
+    except ValueError:
+        return empty
+    if not state_path.is_file() or state_path.is_symlink():
         return empty
 
     connection = None
@@ -85,6 +106,7 @@ def load_dashboard_data(state_path: Path, *, limit: int = DEFAULT_EVENT_LIMIT) -
         import duckdb
 
         connection = duckdb.connect(str(state_path), read_only=True)
+        _assert_no_symlink_components(state_path, root=state_path.parent.parent)
         rows = connection.execute(
             """
             SELECT id, roas, prediction, error, pred_width, interval_conf,
@@ -185,7 +207,7 @@ def render_dashboard(data: dict[str, Any], *, nonce: str, refresh_seconds: int =
         if isinstance(info, dict):
             drift_rows.append([name, info.get("p_value"), "Yes" if info.get("drifted") else "No"])
     state_message = "Live state is unavailable or empty; no measurements are shown." if not data.get("available") or not rows else ""
-    refresh_url = f"/?auth={html.escape(nonce, quote=True)}"
+    refresh_url = "/"
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta http-equiv="refresh" content="{max(5, int(refresh_seconds))}">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>MarketOS operator dashboard</title>
@@ -201,7 +223,7 @@ def render_dashboard(data: dict[str, Any], *, nonce: str, refresh_seconds: int =
 {_table("Drift detection", ["Feature", "P-value", "Drifted"], drift_rows)}
 {_table("Latest 20 events", ["ID", "ROAS", "Prediction", "Error", "Cost", "Revenue"], event_rows)}
 <section class="panel"><h3>System metadata</h3><pre>{_text(json.dumps(meta, sort_keys=True, default=str, indent=2))}</pre></section>
-</body></html>"""
+</body><script>if (location.search) history.replaceState({{}}, document.title, "/");</script></html>"""
 
 
 class OperatorDashboardHandler(BaseHTTPRequestHandler):
@@ -210,21 +232,41 @@ class OperatorDashboardHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802 - stdlib handler API
         query = parse_qs(urlsplit(self.path).query)
         supplied = query.get("auth", [""])[0]
-        if not hmac.compare_digest(supplied, self.server.session_nonce):
+        cookie = SimpleCookie(self.headers.get("Cookie", ""))
+        cookie_nonce = cookie.get("marketos_dashboard_nonce")
+        supplied_cookie = cookie_nonce.value if cookie_nonce else ""
+        authorized_by_query = bool(supplied) and hmac.compare_digest(supplied, self.server.session_nonce)
+        authorized_by_cookie = bool(supplied_cookie) and hmac.compare_digest(supplied_cookie, self.server.session_nonce)
+        if not authorized_by_query and not authorized_by_cookie:
             self._send(HTTPStatus.FORBIDDEN, "forbidden")
             return
         if urlsplit(self.path).path not in {"/", "/index.html"}:
             self._send(HTTPStatus.NOT_FOUND, "not found")
             return
         body = render_dashboard(load_dashboard_data(self.server.state_path), nonce=self.server.session_nonce)
-        self._send(HTTPStatus.OK, body, content_type="text/html; charset=utf-8")
+        headers = {}
+        if authorized_by_query:
+            headers["Set-Cookie"] = (
+                f"marketos_dashboard_nonce={self.server.session_nonce}; Path=/; HttpOnly; SameSite=Strict; Max-Age=3600"
+            )
+        self._send(HTTPStatus.OK, body, content_type="text/html; charset=utf-8", headers=headers)
 
-    def _send(self, status: HTTPStatus, body: str, *, content_type: str = "text/plain; charset=utf-8") -> None:
+    def _send(
+        self,
+        status: HTTPStatus,
+        body: str,
+        *,
+        content_type: str = "text/plain; charset=utf-8",
+        headers: dict[str, str] | None = None,
+    ) -> None:
         payload = body.encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(payload)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(payload)
 
