@@ -38,6 +38,9 @@ from backend.risk.gate import spend_lock
 
 _log = logging.getLogger(__name__)
 
+# How long a transaction waits for each platform launch.
+_LAUNCH_JOIN_SECONDS = 120.0
+
 
 @dataclass
 class TransactionResult:
@@ -163,7 +166,14 @@ class LaunchTransaction:
             for t in threads:
                 t.start()
             for t in threads:
-                t.join(timeout=120)
+                t.join(timeout=_LAUNCH_JOIN_SECONDS)
+
+            # A launch still running may yet go live, so its budget counts now.
+            for platform, thread in zip(healthy, threads):
+                if thread.is_alive():
+                    self._record_live_spend([{"platform": platform, "budget": budgets[platform]}])
+                    results.setdefault(platform, {"platform": platform, "status": "error",
+                                                  "error": "launch_timeout"})
 
             live = [r for r in results.values() if r.get("status") == "live"]
             failed = [r for r in results.values() if r.get("status") != "live"]
