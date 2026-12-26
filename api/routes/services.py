@@ -7,6 +7,7 @@ onboarding is still future SaaS-lite work — see docs/SERVICE_MODULES.md.
 """
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from fastapi import APIRouter
@@ -14,11 +15,14 @@ from fastapi.responses import JSONResponse
 
 from services.reporting import json_safe
 
+_log = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/api/services")
 
 
-def _service_failure_response() -> JSONResponse:
+def _service_failure_response(operation: str, exc: BaseException) -> JSONResponse:
     """Return a stable server-error contract without reflecting exception data."""
+    _log.error("%s failed error_type=%s", operation, type(exc).__name__)
     return JSONResponse(status_code=500, content={"error": "service_unavailable"})
 
 
@@ -47,8 +51,8 @@ def product_audit(product: str, category: str = "general", price: float | None =
             product, category=category, retail_price=price, workspace=_resolve_workspace(workspace),
         )
         return json_safe({"result": result.to_dict(), "experiment_id": envelope.experiment_id})
-    except Exception:  # noqa: BLE001
-        return _service_failure_response()
+    except Exception as exc:  # noqa: BLE001
+        return _service_failure_response("product_audit", exc)
 
 
 @router.post("/ecommerce-operator")
@@ -99,8 +103,8 @@ def ecommerce_operator(
             "decision": decision.to_dict(),
             "experiment_id": envelope.experiment_id,
         })
-    except Exception:  # noqa: BLE001
-        return _service_failure_response()
+    except Exception as exc:  # noqa: BLE001
+        return _service_failure_response("ecommerce_operator", exc)
 
 
 @router.post("/unit-economics")
@@ -116,8 +120,8 @@ def unit_economics(
             category=category, geo=geo, workspace=_resolve_workspace(workspace),
         )
         return json_safe({"result": result.to_dict(), "experiment_id": envelope.experiment_id})
-    except Exception:  # noqa: BLE001
-        return _service_failure_response()
+    except Exception as exc:  # noqa: BLE001
+        return _service_failure_response("unit_economics", exc)
 
 
 @router.post("/creative-growth")
@@ -130,8 +134,8 @@ def creative_growth(product: str, category: str = "general", workspace: str | No
             product, category=category, workspace=_resolve_workspace(workspace),
         )
         return json_safe({"result": result.to_dict(), "experiment_id": envelope.experiment_id})
-    except Exception:  # noqa: BLE001
-        return _service_failure_response()
+    except Exception as exc:  # noqa: BLE001
+        return _service_failure_response("creative_growth", exc)
 
 
 @router.post("/customer-intelligence")
@@ -148,8 +152,8 @@ def customer_intelligence(
             category=category, workspace=_resolve_workspace(workspace),
         )
         return json_safe({"result": result.to_dict(), "experiment_id": envelope.experiment_id})
-    except Exception:  # noqa: BLE001
-        return _service_failure_response()
+    except Exception as exc:  # noqa: BLE001
+        return _service_failure_response("customer_intelligence", exc)
 
 
 @router.post("/digital-product")
@@ -169,8 +173,8 @@ def digital_product(
             workspace=_resolve_workspace(workspace),
         )
         return json_safe({"result": result.to_dict(), "experiment_id": envelope.experiment_id})
-    except Exception:  # noqa: BLE001
-        return _service_failure_response()
+    except Exception as exc:  # noqa: BLE001
+        return _service_failure_response("digital_product", exc)
 
 
 @router.post("/sales-automation")
@@ -195,8 +199,8 @@ def sales_automation(
             "real_handoff": envelope.outputs.get("real_handoff"),
             "commercial_status": envelope.outputs.get("commercial_status"),
         })
-    except Exception:  # noqa: BLE001
-        return _service_failure_response()
+    except Exception as exc:  # noqa: BLE001
+        return _service_failure_response("sales_automation", exc)
 
 
 @router.post("/profit-stack-advisor")
@@ -227,5 +231,5 @@ def profit_stack_advisor(
             supplier_cost=supplier_cost, retail_price=retail_price, workspace=_resolve_workspace(workspace),
         )
         return json_safe({"result": result.to_dict(), "experiment_id": envelope.experiment_id})
-    except Exception:  # noqa: BLE001
-        return _service_failure_response()
+    except Exception as exc:  # noqa: BLE001
+        return _service_failure_response("profit_stack_advisor", exc)

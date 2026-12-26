@@ -218,3 +218,5 @@ class TestServicesRouteNeverRaises:
         assert resp.json() == {"error": "service_unavailable"}
         assert exception_text not in resp.text
         assert exception_text not in caplog.text
+        operation = path.rsplit("/", 1)[1].replace("-", "_")
+        assert f"{operation} failed error_type=RuntimeError" in caplog.text
