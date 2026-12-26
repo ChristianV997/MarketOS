@@ -217,7 +217,17 @@ def _review_time_complete(review: ReviewedEventSource) -> bool:
         return False
 
 
-def _row_reference(event: Event, source_ref: EvidenceRef) -> None:
+def _captured_after(reference: EvidenceRef, reviewed: datetime) -> bool:
+    """A declared capture time later than the review, or one that cannot be read."""
+    if not reference.captured_at:
+        return False
+    try:
+        return _aware_instant(reference.captured_at) > reviewed
+    except ReviewedEventError:
+        return True
+
+
+def _row_reference(event: Event, source_ref: EvidenceRef, reviewed: datetime) -> None:
     try:
         ref = EvidenceRef.from_dict(event.payload["evidence_ref"])
     except (KeyError, ValueError, TypeError):
@@ -227,10 +237,13 @@ def _row_reference(event: Event, source_ref: EvidenceRef) -> None:
             or not ref.document_ref or ref.document_ref != source_ref.document_ref
             or not _hex_digest(ref.snapshot_hash)
             or event.payload.get("evidence_class") not in {None, "manual", "observed"}
-            or event.metadata.get("import_mode") == "fixture"
-            or event.metadata.get("synthetic") is True
+            or (event.metadata.get("import_mode") is not None
+                and not _reviewable_source_type(event.metadata.get("import_mode")))
+            or event.metadata.get("synthetic") not in (None, False)
             or event.payload.get("live_authority") is True or event.metadata.get("live_authority") is True):
         raise ReviewedEventError("unreviewable_row_evidence")
+    if _captured_after(ref, reviewed):
+        raise ReviewedEventError("row_captured_after_review")
 
 
 def _campaign_key(event: Event) -> tuple[str, str, str]:
@@ -264,6 +277,10 @@ def validate_reviewed_event_source(
             or not _hex_digest(source.snapshot_hash) or not _review_time_complete(review)):
         raise ReviewedEventError("independent_review_missing")
     cutoff = _source_cutoff(role, review)
+    # _review_time_complete has already proved this timestamp is timezone-aware.
+    reviewed = _aware_instant(reviewer.captured_at)
+    if _captured_after(source, reviewed):
+        raise ReviewedEventError("source_captured_after_review")
     monetary = role != "leads"
     if monetary:
         if (not isinstance(review.expected_amount, Money) or review.expected_amount.currency != review.scope.currency
@@ -291,7 +308,7 @@ def validate_reviewed_event_source(
             raise ReviewedEventError("event_scope_mismatch")
         if review.campaign_key is not None and _campaign_key(event) != review.campaign_key:
             raise ReviewedEventError("event_campaign_scope_mismatch")
-        _row_reference(event, source)
+        _row_reference(event, source, reviewed)
         previous = unique.get(event.event_id)
         if previous is not None:
             if previous.replay_hash() != event.replay_hash():

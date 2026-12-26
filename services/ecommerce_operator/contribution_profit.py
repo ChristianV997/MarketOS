@@ -27,11 +27,14 @@ def _reviewable_source_type(value: Any) -> bool:
     """
     if not isinstance(value, str) or not value.strip():
         return False
-    tokens = set(re.split(r"[^a-z0-9]+", re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", value).lower()))
-    return not tokens.intersection({
-        "unknown", "fixture", "fixtures", "simulated", "simulation", "synthetic", "mock", "fake",
-        "demo", "test", "assumed", "modeled", "modelled", "estimated",
-    })
+    tokens = re.split(r"[^a-z0-9]+", re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", value).lower())
+    # Run-together compounds ("fixturedata", "testexport") must not slip through.
+    return not any(
+        any(root in token for root in ("fixture", "simulat", "synthetic", "mock", "fake"))
+        or token.startswith(("unknown", "assumed", "modeled", "modelled", "estimated"))
+        or re.fullmatch(r"(demo|test)(data|export|mode|run|rows?)?\d*", token)
+        for token in tokens
+    )
 
 
 

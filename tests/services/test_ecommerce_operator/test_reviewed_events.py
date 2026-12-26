@@ -9,9 +9,11 @@ import pytest
 
 from backend.contracts.events import Event
 from backend.economics.kernel import EvidenceRef, Money
+from services.ecommerce_operator.contribution_profit import _reviewable_source_type
 from services.ecommerce_operator.experiment import create_commerce_experiment
 from services.ecommerce_operator.reviewed_events import (
-    ReviewedEventSource, build_reviewed_event_statement, reconcile_reviewed_events, source_review_hash,
+    ReviewedEventError, ReviewedEventSource, build_reviewed_event_statement, reconcile_reviewed_events,
+    source_review_hash, validate_reviewed_event_source,
 )
 from services.ecommerce_operator.schemas import ContributionScope
 from services.ecommerce_operator.scale_decision import make_kill_scale_decision
@@ -658,3 +660,55 @@ def test_scale_decision_refuses_a_future_cutoff_at_decision_time(case, monkeypat
     result.reconciliation["cohort_cutoff_at"] = FUTURE
     result.reconciliation["reviewed_event_aggregation"]["cohort_cutoff_at"] = FUTURE
     assert make_kill_scale_decision(env, result, roas=999).decision == "blocked"
+
+
+def _payments_with(scope, mutate):
+    rows = [mutate(event) for event in fixture_rows(scope)["payments"]]
+    return create_manifest(scope, "payments", rows, *CONTROLS["payments"]), rows
+
+
+@pytest.mark.parametrize("metadata", [
+    {"import_mode": "fixture_replay"}, {"import_mode": "local_fixture"}, {"import_mode": "simulated"},
+    {"import_mode": "Fixture"}, {"synthetic": "true"},
+])
+def test_compound_fixture_or_simulated_rows_are_unreviewable(case, metadata):
+    _envelope, scope, _groups = case
+    review, rows = _payments_with(scope, lambda e: replace(e, metadata={**e.metadata, **metadata}))
+
+    with pytest.raises(ReviewedEventError, match="unreviewable_row_evidence"):
+        validate_reviewed_event_source("payments", review, rows)
+
+
+@pytest.mark.parametrize("label,accepted", [
+    ("fixturedata", False), ("FIXTUREDATA", False), ("simulateddata", False), ("fixture2", False),
+    ("mockexport", False), ("testdata", False), ("demo2", False), ("manual_export", True),
+    ("latest_export", True), ("attested_statement", True),
+])
+def test_run_together_labels(label, accepted):
+    assert _reviewable_source_type(label) is accepted
+
+
+@pytest.mark.parametrize("captured_at", ["2026-03-01T00:00:00Z", "not-a-time", "2026-01-15T00:00:00"])
+def test_rows_captured_after_or_without_a_readable_time_are_refused(case, captured_at):
+    _envelope, scope, _groups = case
+
+    def mutate(event):
+        ref = {**event.payload["evidence_ref"], "captured_at": captured_at}
+        return replace(event, payload={**event.payload, "evidence_ref": ref})
+
+    review, rows = _payments_with(scope, mutate)
+
+    with pytest.raises(ReviewedEventError, match="row_captured_after_review"):
+        validate_reviewed_event_source("payments", review, rows)
+
+
+def test_source_snapshot_taken_after_the_review_is_refused(case):
+    _envelope, scope, groups = case
+    review = create_manifest(scope, "payments", groups["payments"], *CONTROLS["payments"])
+    late = replace(review, source_reference=replace(review.source_reference, captured_at="2026-03-01T00:00:00Z"),
+                   review_reference=replace(review.review_reference, snapshot_hash=""))
+    late = replace(late, review_reference=replace(late.review_reference,
+                                                  snapshot_hash=source_review_hash("payments", late)))
+
+    with pytest.raises(ReviewedEventError, match="source_captured_after_review"):
+        validate_reviewed_event_source("payments", late, groups["payments"])
