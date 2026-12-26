@@ -55,6 +55,7 @@ GATED_ROUTES = [
     pytest.param("/tiktok/launch?product=p-1", None, True, id="tiktok-launch"),
     pytest.param("/tiktok/check?campaign_id=camp-1&spend=130&budget=100&roas=0.5", None, True, id="tiktok-check"),
     pytest.param("/ajo/apply?campaign_id=camp-1&action=pause", None, True, id="ajo-apply"),
+    pytest.param("/runtime/skills/safe_command/execute", {"command": "pwd"}, True, id="skill-execute"),
 ]
 
 # (wiring, headers, expected status, expected code). Wiring says which identity providers the app has:
@@ -142,6 +143,7 @@ def effects(api, monkeypatch) -> Effects:
     from backend.commerce.feedback import webhook_feedback_recorder
     from backend.integrations import adobe_ajo, tiktok_ads
     from backend.integrations.postiz import publisher
+    from backend.runtime import skills as runtime_skills
     from core.content.playbook import playbook_memory
 
     rec = Effects()
@@ -192,6 +194,8 @@ def effects(api, monkeypatch) -> Effects:
 
         return run
 
+    monkeypatch.setattr(runtime_skills, "get_skill_registry",
+                        lambda: SimpleNamespace(execute=outbound("skill.execute", {"status": "ok"})))
     monkeypatch.setattr(tiktok_ads, "_DRY_RUN", True)
     monkeypatch.setattr(playbook_memory, "get", lambda _product: SimpleNamespace(product="p-1"))
     monkeypatch.setattr(tiktok_ads, "launch_from_playbook", outbound("tiktok.launch", {"status": "ok", "dry_run": True}))
@@ -392,6 +396,14 @@ def test_tiktok_and_ajo_actions_run_once_for_operator(api, store, effects, monke
     ):
         assert client.post(path, headers=OPERATOR_HEADERS).status_code == 200
     assert effects.names() == ["tiktok.launch", "tiktok.check", "ajo.apply"]
+
+
+def test_skill_runs_once_for_operator(api, store, effects, monkeypatch):
+    _wire(api, monkeypatch, store, "wired")
+    response = TestClient(api.app).post(
+        "/runtime/skills/safe_command/execute", json={"command": "pwd"}, headers=OPERATOR_HEADERS)
+    assert response.json() == {"status": "ok"}
+    assert effects.names() == ["skill.execute"]
 
 
 def test_operator_identity_is_not_live_approval_for_tiktok(api, store, effects, monkeypatch):

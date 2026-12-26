@@ -185,7 +185,9 @@ def sales_automation(
     vertical: str, messages: list[str] | None = None, workspace: str | None = None,
     attempt_real_handoff: bool = False,
 ):
-    """Run qualification locally, with an optional explicit Chatwoot draft path."""
+    """Run qualification locally. This unauthenticated route never writes to Chatwoot."""
+    if attempt_real_handoff:
+        return JSONResponse(status_code=403, content={"error": "live_action_not_approved"})
     from services.sales_automation.simulate import run_sales_bot_simulation
     try:
         scripted = messages or [
@@ -194,7 +196,6 @@ def sales_automation(
         ]
         session, handoff, flow, envelope = run_sales_bot_simulation(
             vertical, scripted, workspace=_resolve_workspace(workspace),
-            attempt_real_handoff=attempt_real_handoff,
         )
         return json_safe({
             "session": session.to_dict(), "handoff": handoff.to_dict(),

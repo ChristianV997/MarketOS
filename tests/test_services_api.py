@@ -232,3 +232,17 @@ class TestServicesRouteNeverRaises:
         assert exception_text not in caplog.text
         operation = path.rsplit("/", 1)[1].replace("-", "_")
         assert f"{operation} failed error_type=RuntimeError" in caplog.text
+
+
+def test_sales_automation_route_refuses_a_real_handoff(client, monkeypatch):
+    from services.sales_automation import simulate
+
+    calls: list = []
+    monkeypatch.setattr(simulate, "run_sales_bot_simulation", lambda *a, **k: calls.append(a))
+
+    response = client.post(
+        "/api/services/sales-automation", params={"vertical": "car_sales", "attempt_real_handoff": True})
+
+    assert response.status_code == 403
+    assert response.json() == {"error": "live_action_not_approved"}
+    assert calls == []
