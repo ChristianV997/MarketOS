@@ -15,10 +15,11 @@ import {
 import { safeDisplayText } from "./safeText.ts";
 
 const SECRET_KEY = /(password|secret|token|api[_-]?key|apikey|private[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|authorization|cookie|raw[_-]?payload|raw[_-]?html)/i;
-const SECRET_VALUE = /sk-live-|sk-test-|ghp_|github_pat_|AKIA[0-9A-Z]{16}|bearer\s+[a-z0-9._-]{10,}|-----begin |xoxb-|aiza/i;
+const SECRET_VALUE = /sk[-_](?:live|test)[-_]|ghp_|github_pat_|AKIA[0-9A-Z]{16}|bearer\s+[a-z0-9._-]{10,}|-----begin |xoxb-|aiza/i;
 const LEAK = /(cross[ _-]?client|cross[ _-]?workspace|another[ _-]?client|internal[ _-]?prompt|internal[ _-]?formula)/i;
 /** Boolean safety flags from the ledger contract that mention "secret" by name. */
 const ALLOWED_META_KEYS = new Set(["secrets_stored"]);
+export const MAX_LEAK_SCAN_DEPTH = 64;
 const STATUS_SET = new Set<string>(REQUEST_STATUSES);
 const CLASS_SET = new Set<string>(DECISION_CLASSES);
 
@@ -38,14 +39,15 @@ function record(value: unknown): Record<string, unknown> | null {
   return value as Record<string, unknown>;
 }
 
-function leaky(value: unknown): boolean {
+function leaky(value: unknown, depth = 0): boolean {
+  if (depth > MAX_LEAK_SCAN_DEPTH) return true;
   if (typeof value === "string") return SECRET_VALUE.test(value) || LEAK.test(value);
-  if (Array.isArray(value)) return value.some(leaky);
+  if (Array.isArray(value)) return value.some((item) => leaky(item, depth + 1));
   if (!value || typeof value !== "object") return false;
   return Object.entries(value as Record<string, unknown>).some(([key, item]) => {
     const normalized = key.toLowerCase().replace(/-/g, "_");
     if (!ALLOWED_META_KEYS.has(normalized) && (SECRET_KEY.test(key) || LEAK.test(key))) return true;
-    return leaky(item);
+    return leaky(item, depth + 1);
   });
 }
 
