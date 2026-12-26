@@ -3,13 +3,14 @@ import threading
 import time
 
 
-def test_get_returns_mock_when_no_sources():
+def test_get_returns_empty_when_no_sources():
     engine = SignalEngine()
     signals = engine.get()
     assert isinstance(signals, list)
-    assert len(signals) > 0
-    assert all("product" in s for s in signals)
-    assert all("score" in s for s in signals)
+    assert signals == []
+    demo = engine._mock_signals()
+    assert demo == engine._mock_signals()
+    assert all(row["evidence_mode"] == "fixture" for row in demo)
 
 
 def test_get_uses_registered_source():
@@ -68,7 +69,7 @@ def test_cache_stats_report_hits_refreshes_and_source_failures():
     assert stats["last_refresh_duration_s"] >= 0
 
 
-def test_get_falls_back_on_source_error():
+def test_get_returns_empty_on_source_error():
     engine = SignalEngine()
 
     def bad_source():
@@ -77,7 +78,7 @@ def test_get_falls_back_on_source_error():
     engine.register_source("bad", bad_source)
     signals = engine.get()
     assert isinstance(signals, list)
-    assert len(signals) > 0
+    assert signals == []
 
 
 def test_get_attaches_source_name():
@@ -175,3 +176,36 @@ def test_concurrent_refreshes_share_one_provider_call():
     assert len(calls) == 1
     assert len(results) == 2
     assert all(result[0]["product"] == "shared" for result in results)
+
+
+def test_explicitly_nonoperational_signals_do_not_enter_default_stream(monkeypatch):
+    from backend.discovery.registry import discovery_registry
+    monkeypatch.setattr(discovery_registry, "_sources", {})
+    engine = SignalEngine()
+    engine.register_source("alibaba", lambda: [{
+        "product": "synthetic product", "source": "alibaba_mock", "score": 0.99,
+        "confidence_tier": "mock_only",
+    }])
+    engine.register_source("legacy", lambda: [
+        {"product": "proxy product", "source": "trendspyg_proxy", "score": 0.9},
+        {"product": "fixture product", "evidence_mode": "fixture", "score": 0.9},
+        {"product": "stale product", "stale": True, "score": 0.9},
+        {"product": "manual observation", "source": "manual_import",
+         "evidence_mode": "manual_import", "score": 0.7},
+    ])
+    actual = engine.get(force_refresh=True)
+    assert [row["product"] for row in actual] == ["manual observation"]
+    assert engine.get() == actual
+    health = next(row for row in discovery_registry.status_report() if row["name"] == "alibaba")
+    assert health["status"] == "error"
+    assert health["last_fetch_count"] == 0
+    assert health["last_error"] == "nonoperational_source_rows_excluded"
+
+
+def test_only_fixture_sources_do_not_trigger_random_replacement():
+    engine = SignalEngine()
+    engine.register_source("offline", engine._mock_signals)
+    assert engine.get(force_refresh=True) == []
+    assert engine.get() == []
+    assert engine.cache_stats()["cache_hits"] == 1
+    assert engine.cache_stats()["feed_status"] == "unavailable"
