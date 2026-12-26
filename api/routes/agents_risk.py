@@ -1,7 +1,7 @@
 """api.routes.agents_risk — agent hierarchy performance panel + global risk engine controls."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 
 from agents.arbitration import arbitrate
 from backend import api as _core
@@ -59,9 +59,26 @@ def risk_engine_status():
     return _core._global_risk_engine.status()
 
 
+async def _body_reason(request: Request) -> str | None:
+    """``reason`` from a JSON body, as the dashboard sends it. An unusable body never blocks the halt."""
+    try:
+        reason = (await request.json())["reason"]
+    except Exception:
+        return None
+    return reason if isinstance(reason, str) else None
+
+
 @router.post("/risk/killswitch/activate")
-def activate_kill_switch(reason: str = "manual", _access: WorkspaceAccess = Depends(runtime_control_gate)):
-    """Activate the global kill-switch — halts all new spend immediately."""
+def activate_kill_switch(
+    reason: str | None = None,
+    _access: WorkspaceAccess = Depends(runtime_control_gate),
+    body_reason: str | None = Depends(_body_reason),
+):
+    """Activate the global kill-switch — halts all new spend immediately.
+
+    ``reason`` comes from the query string or else a JSON body.
+    """
+    reason = reason if reason is not None else body_reason or "manual"
     _core._global_risk_engine.activate_kill_switch(reason=reason)
     return {"kill_switch_active": True, "reason": reason}
 
