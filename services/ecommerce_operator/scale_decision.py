@@ -62,7 +62,7 @@ def _cohort_mature_for_scale(contribution: ContributionProfitResult, criteria: d
         scope = contribution.measurement_scope
         close = datetime.combine(date.fromisoformat(scope["period_end"]), time.min,
                                  tzinfo=ZoneInfo(scope["timezone"])).astimezone(timezone.utc)
-        return cutoff.astimezone(timezone.utc) >= close + timedelta(days=days)
+        return close + timedelta(days=days) <= cutoff.astimezone(timezone.utc) <= datetime.now(timezone.utc)
     except (ValueError, TypeError, AttributeError, KeyError, OverflowError):
         return False
 

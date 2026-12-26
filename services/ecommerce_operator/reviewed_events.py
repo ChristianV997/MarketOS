@@ -19,7 +19,7 @@ from backend.economics.kernel import EvidenceRef, Money, realized_contribution
 from backend.experiments.envelope import CommercialRunEnvelope
 from backend.metrics.attribution import reconcile_revenue
 
-from .contribution_profit import _reviewable_source_type, _save, reconcile_reviewed_statement
+from .contribution_profit import _reconcile_statement, _reviewable_source_type, _save
 from .schemas import ContributionProfitResult, ContributionScope
 
 EVENT_ROLES = {
@@ -183,6 +183,9 @@ def _source_cutoff(role: str, review: ReviewedEventSource) -> datetime | None:
     reviewed = _aware_instant(review.review_reference.captured_at)
     if not cutoff <= observed <= reviewed:
         raise ReviewedEventError("cohort_cutoff_source_or_review_predates_coverage")
+    # Coverage cannot have been observed yet if the review is later than now.
+    if reviewed > datetime.now(timezone.utc):
+        raise ReviewedEventError("cohort_cutoff_or_review_in_future")
     return cutoff
 
 
@@ -641,4 +644,4 @@ def reconcile_reviewed_events(
         ))
     statement = dict(aggregation.statement)
     statement.pop("cohort_cutoff_at", None)  # typed event path carries the verified basis separately
-    return reconcile_reviewed_statement(envelope, statement, _event_aggregation=aggregation.diagnostics)
+    return _reconcile_statement(envelope, statement, aggregation.diagnostics)

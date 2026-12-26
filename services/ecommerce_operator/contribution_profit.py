@@ -58,15 +58,24 @@ def _save(envelope: CommercialRunEnvelope, result: ContributionProfitResult) -> 
     return result
 
 
-def reconcile_contribution_profit(
-    envelope: CommercialRunEnvelope, *, campaign_revenue: dict[str, float],
+def reconcile_contribution_profit(envelope: CommercialRunEnvelope, **inputs: Any) -> ContributionProfitResult:
+    """Public entry point; keyword inputs are those of ``_reconcile_contribution_profit``.
+
+    Cohort maturity cannot be passed in: only ``reviewed_events`` derives it,
+    from reviewed rows, and calls the private path with it.
+    """
+    return _reconcile_contribution_profit(envelope, None, **inputs)
+
+
+def _reconcile_contribution_profit(
+    envelope: CommercialRunEnvelope, _event_aggregation: Mapping[str, Any] | None, /, *,
+    campaign_revenue: dict[str, float],
     ground_truth_revenue: float | None, actual_spend: float | None = None,
     actual_orders: int | None = None, refunds: float | None = None,
     supplier_costs: float | None = None, payment_fees: float | None = None,
     has_data: bool = True, chargebacks: float | None = None,
     other_variable_costs: float | None = None, scope: ContributionScope | None = None,
     evidence: Mapping[str, ScopedContributionEvidence] | None = None,
-    _event_aggregation: Mapping[str, Any] | None = None,
 ) -> ContributionProfitResult:
     """Ground truth is gross captures; refunds/chargebacks are separate disjoint amounts.
 
@@ -183,9 +192,14 @@ def reconcile_contribution_profit(
     return _save(envelope, result)
 
 
-def reconcile_reviewed_statement(envelope: CommercialRunEnvelope, statement: Mapping[str, Any], *,
-                                 _event_aggregation: Mapping[str, Any] | None = None) -> ContributionProfitResult:
+def reconcile_reviewed_statement(envelope: CommercialRunEnvelope,
+                                 statement: Mapping[str, Any]) -> ContributionProfitResult:
     """Offline operator-reviewed statement adapter for the existing Python service."""
+    return _reconcile_statement(envelope, statement, None)
+
+
+def _reconcile_statement(envelope: CommercialRunEnvelope, statement: Mapping[str, Any],
+                         event_aggregation: Mapping[str, Any] | None) -> ContributionProfitResult:
     try:
         if not isinstance(statement, Mapping) or set(statement) - (set(_FIELDS) | {"scope", "evidence"}):
             raise ValueError("unexpected statement field")
@@ -201,8 +215,7 @@ def reconcile_reviewed_statement(envelope: CommercialRunEnvelope, statement: Map
             product_name=(envelope.inputs or {}).get("product_name", ""),
             evidence_blockers=["invalid_reviewed_statement"],
         ))
-    return reconcile_contribution_profit(envelope, **values, scope=scope, evidence=evidence,
-                                         _event_aggregation=_event_aggregation)
+    return _reconcile_contribution_profit(envelope, event_aggregation, **values, scope=scope, evidence=evidence)
 
 
 def from_ledger(envelope: CommercialRunEnvelope) -> ContributionProfitResult:

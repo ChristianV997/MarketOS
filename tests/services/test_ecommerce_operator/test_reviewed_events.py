@@ -614,3 +614,47 @@ def test_private_order_lineage_updates_for_late_full_reversal_and_never_persists
     public=reconcile_reviewed_events(env,scope=scope,events=flatten(groups),source_reviews=reviews)
     assert public.measurement_verified
     assert "order_lineage" not in public.reconciliation["reviewed_event_aggregation"]
+
+
+FUTURE = "2099-01-01T00:00:00+00:00"
+
+
+def test_public_adapters_refuse_a_caller_authored_maturity_claim(case):
+    from services.ecommerce_operator.contribution_profit import (
+        reconcile_contribution_profit, reconcile_reviewed_statement,
+    )
+    env, scope, groups = case
+    statement = dict(build_reviewed_event_statement(scope, flatten(groups), reviews_for(scope, groups)).statement)
+    forged = {"cohort_coverage_complete_through_cutoff": True, "cohort_cutoff_at": CUTOFF,
+              "cohort_measurement_basis": "reviewed_capture_cohort_through_cutoff"}
+    with pytest.raises(TypeError):
+        reconcile_reviewed_statement(env, statement, _event_aggregation=forged)
+    with pytest.raises(TypeError):
+        reconcile_contribution_profit(env, campaign_revenue={}, ground_truth_revenue=None, _event_aggregation=forged)
+    assert "reviewed_event_aggregation" not in reconcile_reviewed_statement(env, statement).reconciliation
+
+
+@pytest.mark.parametrize("stamps", [
+    {"cutoff": FUTURE, "observed": "2099-01-02T00:00:00+00:00", "reviewed": "2099-01-03T00:00:00+00:00"},
+    {"reviewed": "2099-01-03T00:00:00+00:00"},
+])
+def test_cutoff_or_review_in_the_future_is_refused(case, stamps):
+    env, scope, groups = case
+    reviews = reviews_for(scope, groups)
+    for role in LATE_ROLES:
+        reviews[role] = with_cohort_cutoff(reviews[role], role, **stamps)
+    result = reconcile_reviewed_events(env, scope=scope, events=flatten(groups), source_reviews=reviews)
+    assert not result.measurement_verified
+    assert any(code.endswith(":cohort_cutoff_or_review_in_future") for code in result.evidence_blockers)
+
+
+def test_scale_decision_refuses_a_future_cutoff_at_decision_time(case, monkeypatch):
+    env, scope, groups = case
+    monkeypatch.setattr("services.ecommerce_operator.scale_decision._MIN_EVIDENCE_ORDERS", 1)
+    env.inputs["kill_criteria"] = {"minimum_cohort_maturation_days": 3}
+    result = reconcile_reviewed_events(env, scope=scope, events=flatten(groups),
+                                       source_reviews=mature_reviews_for(scope, groups))
+    assert make_kill_scale_decision(env, result, roas=999).decision == "scale_approved"
+    result.reconciliation["cohort_cutoff_at"] = FUTURE
+    result.reconciliation["reviewed_event_aggregation"]["cohort_cutoff_at"] = FUTURE
+    assert make_kill_scale_decision(env, result, roas=999).decision == "blocked"
