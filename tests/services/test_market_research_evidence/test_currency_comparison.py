@@ -277,6 +277,47 @@ def test_nested_metadata_cannot_be_overridden(value, currency, unit, status):
     assert result.delta is None
 
 
+@pytest.mark.parametrize(
+    "value,status",
+    [
+        ({"amount": "10", "currency": "USD", "price_currency": "MXN"}, "currency-mismatch"),
+        ({"amount": "10", "currency_code": "USD", "price_currency": "MXN"}, "currency-mismatch"),
+        ({"amount": "10", "unit": "item", "price_unit": "shipment"}, "unit-mismatch"),
+        ({"amount": "10", "quantity_unit": "item", "price_unit": "shipment"}, "unit-mismatch"),
+        ({"amount": "10", "price_currency": [], "unit": "item"}, "currency-missing"),
+        ({"amount": "10", "price_unit": [], "currency": "USD"}, "insufficient-evidence"),
+    ],
+)
+def test_nested_field_specific_aliases_cannot_hide_conflicts(value, status):
+    result = _status(_observation(value, "a", field="benchmark.price", unit="item"),
+                     _observation("12", "b", field="benchmark.price", unit="item"))
+    assert result.status == status
+    assert result.delta is None
+
+
+def test_matching_nested_field_specific_aliases_are_accepted():
+    value = {"amount": "10", "currency": "usd", "price_currency": " USD ",
+             "unit": "item", "price_unit": " item "}
+    result = _status(_observation(value, "a", field="benchmark.price", unit="item"),
+                     _observation("12", "b", field="benchmark.price", unit="item"))
+    assert (result.status, result.currency, result.unit) == ("conflict", "USD", "item")
+
+
+@pytest.mark.parametrize("second_currency,status", [("MXN", "currency-mismatch"), (None, "currency-missing"), ("usd", "conflict")])
+def test_scalar_explicit_currency_is_not_ignored_for_nonstandard_fields(second_currency, status):
+    result = _status(_observation("10", "a", field="landed_total", currency="USD"),
+                     _observation("12", "b", field="landed_total", currency=second_currency))
+    assert result.status == status
+    assert (result.delta is None) == (status != "conflict")
+
+
+def test_nested_field_specific_currency_without_generic_is_recognized():
+    value = {"amount": "10", "landed_total_currency": "USD", "landed_total_unit": "item"}
+    result = _status(_observation(value, "a", field="landed_total", currency=None, unit=None),
+                     _observation("12", "b", field="landed_total", currency="USD", unit="item"))
+    assert (result.status, result.currency, result.unit) == ("conflict", "USD", "item")
+
+
 @pytest.mark.parametrize("unit", [[], {}, 7, False, "  ", "UNKNOWN"])
 def test_malformed_units_fail_closed_without_crashing(unit):
     result = _status(_observation("10", "a", unit=unit), _observation("12", "b", unit=unit))
@@ -398,6 +439,34 @@ def test_report_preserves_currency_state_and_serializes_deterministically():
     assert shipping[0]["status"] == "currency-mismatch"
     assert shipping[0]["delta"] is None
     json.dumps(data)
+
+
+@pytest.mark.parametrize(
+    "outer,inner",
+    [
+        ({"shipping_cost_currency": "USD", "currency": "MXN"}, {"amount": "10", "currency": "USD"}),
+        ({"currency": "USD"}, {"amount": "10", "shipping_cost_currency": "MXN"}),
+        ({"shipping_cost_unit": "item", "unit": "shipment"}, {"amount": "10", "unit": "item"}),
+        ({"unit": "item"}, {"amount": "10", "shipping_cost_unit": "shipment"}),
+    ],
+)
+def test_report_rejects_outer_and_nested_alias_conflicts(outer, inner):
+    supplier = {
+        "evidence_mode": "manual",
+        "candidates": [{
+            "candidate_id": "cand-1", "observed_at": "2026-09-01",
+            "offers": [
+                {"supplier": "a", "shipping_cost": inner, **outer},
+                {"supplier": "b", "shipping_cost": "12", "currency": "USD", "unit": "item"},
+            ],
+        }],
+    }
+    data = build_evidence_integrity_report(
+        candidate_id="cand-1", workspace_id="ws-1", as_of="2026-09-02", supplier_report=supplier
+    ).to_dict()
+    result = next(item for item in data["comparison_results"] if item["field"] == "shipping_cost")
+    assert result["status"] in {"currency-mismatch", "currency-missing", "unit-mismatch", "insufficient-evidence"}
+    assert result["delta"] is None
 
 
 def test_report_keeps_legacy_conflict_delta_numeric_and_strict_delta_exact():

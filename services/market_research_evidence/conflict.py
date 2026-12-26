@@ -69,6 +69,14 @@ def _is_money_field(field: str) -> bool:
     return name in _MONEY_FIELD_NAMES or name.endswith(("_cost", "_fee", "_amount", "_price"))
 
 
+def _currency_aliases(field: str) -> tuple[str, ...]:
+    return (f"{field.rsplit('.', 1)[-1]}_currency", "currency", "currency_code")
+
+
+def _unit_aliases(field: str) -> tuple[str, ...]:
+    return (f"{field.rsplit('.', 1)[-1]}_unit", "unit", "quantity_unit")
+
+
 def _is_missing(value: Any) -> bool:
     return value is None or (isinstance(value, str) and (value == "" or value in {"missing", "unknown"}))
 
@@ -115,8 +123,14 @@ def _metadata(item: FieldObservation) -> tuple[str | None, str | None, str | Non
     if isinstance(value, Money):
         currencies.append(value.currency)
     elif isinstance(value, Mapping):
-        currencies.extend(value[key] for key in ("currency", "currency_code") if value.get(key) is not None)
-        units.extend(value[key] for key in ("unit", "quantity_unit") if value.get(key) is not None)
+        currencies.extend(
+            value[key] for key in _currency_aliases(item.field)
+            if value.get(key) is not None
+        )
+        units.extend(
+            value[key] for key in _unit_aliases(item.field)
+            if value.get(key) is not None
+        )
     if any(not isinstance(c, str) or c.strip().upper() not in SUPPORTED_CURRENCIES for c in currencies):
         return None, None, "currency-missing"
     normalized_currencies = {c.strip().upper() for c in currencies}
@@ -350,8 +364,11 @@ def compare_field_observations(
 
         monetary = _is_money_field(field) or any(
             isinstance(item.value, Money) or _serialized_money(item.value)
-            or (isinstance(item.value, Mapping) and "amount" in item.value
-                and any(key in item.value for key in ("currency", "currency_code")))
+            or item.currency is not None
+            or (isinstance(item.value, Mapping) and any(
+                item.value.get(key) is not None
+                for key in _currency_aliases(field)
+            ))
             for item in present
         )
         parsed: list[tuple[FieldObservation, _ParsedValue]] = []
