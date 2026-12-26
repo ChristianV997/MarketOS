@@ -22,28 +22,26 @@ def open_caps(monkeypatch):
 
 @pytest.fixture
 def live_tiktok(monkeypatch):
-    """A live TikTok client whose SDK calls are recorded, never sent."""
-    from business_api_client.api.ad_api import AdApi
-    from business_api_client.api.adgroup_api import AdgroupApi
-    from business_api_client.api.campaign_creation_api import CampaignCreationApi
+    """A live TikTok client on the real SDK with only the HTTP transport faked.
+
+    Returns the write calls that would have left the machine. The campaign's
+    budget on the platform is 10.
+    """
+    import json
+
+    from business_api_client import rest
 
     sent: list[str] = []
 
-    def read_budget(*_args, **_kwargs):
-        rows = [{"campaign_id": "1", "budget": 10.0}]
-        return type("Resp", (), {"code": 0, "message": "OK", "data": {"list": rows}})()
+    def transport(_self, method, url, *_args, **_kwargs):
+        if method != "GET":
+            sent.append(url.rstrip("/").split("/open_api/")[-1].split("/", 1)[-1])
+        data = {"list": [{"campaign_id": "1", "budget": 10.0}]}
+        body = json.dumps({"code": 0, "message": "OK", "data": data, "request_id": "r"})
+        return type("Raw", (), {"status": 200, "data": body, "getheaders": lambda _: {},
+                                "getheader": lambda _, name, default=None: default})()
 
-    monkeypatch.setattr(CampaignCreationApi, "campaign_get", read_budget)
-
-    def record(name):
-        def call(*_args, **_kwargs):
-            sent.append(name)
-            return type("Resp", (), {"code": 0, "message": "OK", "data": {}})()
-        return call
-
-    for api, method in ((CampaignCreationApi, "campaign_create"), (CampaignCreationApi, "campaign_status_update"),
-                        (CampaignCreationApi, "campaign_update"), (AdgroupApi, "adgroup_create"), (AdApi, "ad_create")):
-        monkeypatch.setattr(api, method, record(method))
+    monkeypatch.setattr(rest.RESTClientObject, "request", transport)
     monkeypatch.setattr(tiktok_ads, "_DRY_RUN", False)
     monkeypatch.setenv("TIKTOK_ACCESS_TOKEN", "test-token")
     return sent
@@ -97,7 +95,7 @@ def test_tiktok_creates_nothing(live_tiktok):
 def test_tiktok_can_still_pause_and_cut(live_tiktok):
     assert tiktok_ads.pause_campaign("1") is True
     assert tiktok_ads.scale_budget("1", 5.0, current_budget=10.0) is True
-    assert live_tiktok == ["campaign_status_update", "campaign_update"]
+    assert live_tiktok == ["campaign/status/update", "campaign/update"]
 
 
 def test_meta_creates_nothing(live_meta):
@@ -141,9 +139,10 @@ def test_adobe_refuses_a_scale_up_only(monkeypatch):
     assert adobe_ajo.apply_decision("c1", "scale")["error"] == "live_action_not_approved"
     assert adobe_ajo.scale_campaign("c1", budget_multiplier=1.0)["error"] == "live_action_not_approved"
     adobe_ajo.apply_decision("c1", "scale", budget_multiplier=0.5)
+    adobe_ajo.scale_campaign("c1", budget_multiplier=0.0)
     adobe_ajo.apply_decision("c1", "pause")
 
-    assert patched == [{"budgetMultiplier": 0.5}, {"status": "STOPPED"}]
+    assert patched == [{"budgetMultiplier": 0.5}, {"budgetMultiplier": 0.0}, {"status": "STOPPED"}]
 
 
 def test_kill_switch_does_not_block_an_adobe_cut(monkeypatch, open_caps):
@@ -247,3 +246,13 @@ def test_half_built_commerce_campaign_is_not_finished(monkeypatch):
         _executor(calls).execute(_bundle(), budget=20.0, dry_run=False)
 
     assert calls == []
+
+
+@pytest.mark.parametrize("provider", ["create_campaign", "create_ad_group", "create_ad"])
+def test_any_injected_launch_provider_counts_as_live(monkeypatch, provider):
+    from backend.commerce import launch
+
+    monkeypatch.setattr(tiktok_ads, "_DRY_RUN", True)
+
+    assert launch.LaunchExecutor(**{provider: lambda **_: {}})._injected_provider is True
+    assert launch.LaunchExecutor()._injected_provider is False

@@ -72,18 +72,21 @@ def is_configured() -> bool:
 
 
 def _unwrap(resp) -> dict:
-    """Normalize an SDK InlineResponse200 back into the plain
-    {"code", "message", "data"} shape the raw-REST response used to have,
-    so every caller's `.get("data", {}).get(...)` parsing is unchanged.
-    `resp.data` is already a plain dict (typed 'object' in the SDK's
-    swagger schema, never further model-parsed) — no bracket-only gotcha
-    here the way there was for Meta's/Stripe's SDK objects.
+    """Normalize an SDK response into {"code", "message", "data"}, the shape
+    every caller parses with `.get("data", {}).get(...)`.
+
+    SDK 1.1.x returns a {"data", "request_id"} dict and raises on a non-zero
+    code itself. A response object carrying its own code is checked here.
     """
-    if resp.code != 0:
+    if isinstance(resp, dict):
+        code, message, data = resp.get("code", 0), resp.get("message", "OK"), resp.get("data")
+    else:
+        code, message, data = resp.code, resp.message, resp.data
+    if code != 0:
         # A successful HTTP response can still contain a provider rejection.
         # Do not propagate the provider's potentially sensitive message.
         raise RuntimeError("tiktok_provider_rejected")
-    return {"code": resp.code, "message": resp.message, "data": resp.data or {}}
+    return {"code": code, "message": message, "data": data or {}}
 
 
 def _post(path: str, payload: dict) -> dict:

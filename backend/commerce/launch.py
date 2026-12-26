@@ -172,7 +172,7 @@ class LaunchExecutor:
 
     def __post_init__(self) -> None:
         # An injected provider's mode is unknown here, so its spend always counts.
-        self._injected_provider = self.create_campaign is not None
+        self._injected_provider = any((self.create_campaign, self.create_ad_group, self.create_ad))
         if not (self.create_campaign and self.create_ad_group and self.create_ad and self.metrics_provider):
             campaign, ad_group, ad, metrics = _default_launch_backend()
             self.create_campaign = self.create_campaign or campaign

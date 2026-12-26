@@ -125,7 +125,7 @@ def scale_campaign(campaign_id: str, budget_multiplier: float = 1.5) -> dict:
     """
     # Raising a budget is new spend, so the kill switch applies. Cuts and pausing stay open.
     from core.risk.global_risk_engine import global_risk_engine
-    is_cut = 0 < budget_multiplier < 1
+    is_cut = 0 <= budget_multiplier < 1
     if not is_cut and global_risk_engine.kill_switch_active:
         return {"status": "blocked", "error": "kill_switch_active", "campaign_id": campaign_id}
     if not _is_configured():
