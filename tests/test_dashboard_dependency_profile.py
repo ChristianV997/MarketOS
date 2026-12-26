@@ -28,7 +28,7 @@ def test_dashboard_documentation_states_loopback_and_read_only_boundaries():
 
     assert "127.0.0.1" in documentation
     assert "read-only" in documentation.lower()
-    assert "session token" in documentation.lower()
+    assert "session-token" in documentation.lower()
 
 
 def test_dependency_audit_covers_shipped_python_profiles_without_waiver():
