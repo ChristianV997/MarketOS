@@ -126,6 +126,12 @@ def _launch_tiktok(product: str, page_url: str, budget: float,
                    copy: dict[str, Any]) -> dict[str, Any]:
     from backend.integrations import tiktok_ads
 
+    video_ids = [v.strip() for v in (copy.get("video_ids") or [])
+                 if isinstance(v, str) and v.strip()]
+    # Never create a paid campaign around placeholder creative ids.
+    if not tiktok_ads._DRY_RUN and not video_ids:
+        return {"platform": "tiktok", "status": "error", "error": "video_ids_required"}
+
     campaign_id = tiktok_ads.create_campaign(
         name=f"ds_{product[:40]}_tiktok", budget=budget)
     if not campaign_id:
@@ -138,7 +144,7 @@ def _launch_tiktok(product: str, page_url: str, budget: float,
     angles = copy.get("angles") or ["problem-solution"]
     ad_specs = [
         {
-            "creative_id": f"ds_{product[:30]}_{i}",
+            "creative_id": video_ids[i % len(video_ids)] if video_ids else f"ds_{product[:30]}_{i}",
             "name": f"ad_{product[:30]}_{i}",
             "hook": hook,
             "angle": angles[i % len(angles)],
@@ -146,6 +152,9 @@ def _launch_tiktok(product: str, page_url: str, budget: float,
         for i, hook in enumerate(hooks[:3])
     ]
     ad_ids = [aid for aid in tiktok_ads.create_ads_batch(adgroup_id, ad_specs) if aid]
+    if not ad_ids:
+        # A campaign with no ads must not stay enabled; pausing only reduces spend.
+        tiktok_ads.pause_campaign(campaign_id)
 
     return {
         "platform": "tiktok",
