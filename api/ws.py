@@ -17,9 +17,9 @@ providers, closes with 1008 and sends no envelope.
 
 Once the gate passes, the server-resolved ``WorkspaceAccess`` is handed to
 ``backend.ws.stream.ws_stream``. Delivery is scoped to that workspace: replay is not
-offered, and a live envelope reaches the socket only when its server-set
-``workspace_id`` equals the session's workspace. No client-supplied workspace value
-is read as authority.
+offered, and a live envelope reaches the socket only when its separate,
+server-bound workspace attribution matches the session. Payload fields never
+provide attribution.
 """
 from __future__ import annotations
 
