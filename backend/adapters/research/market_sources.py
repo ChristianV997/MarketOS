@@ -137,5 +137,18 @@ class AmazonBestsellersResearchAdapter(_RealOnlySignalResearchAdapter):
 class TikTokOrganicResearchAdapter(_RealOnlySignalResearchAdapter):
     name = "tiktok_organic"
     fetcher = staticmethod(fetch_tiktok_organic)
-    synthetic_sources = frozenset({"tiktok_mock"})
+    synthetic_sources = frozenset({"tiktok_mock", "trendspyg_proxy"})
     confidence_env = "PILLAR_A_SOURCE_TIKTOK_CONFIDENCE_BASELINE"
+
+    def fetch(self) -> list[dict[str, Any]]:
+        raise AdapterFetchError("unavailable", "tiktok_organic_live_access_blocked")
+
+    def to_canonical(
+        self,
+        raw_record: dict[str, Any],
+        *,
+        fetched_at: datetime | None = None,
+    ) -> dict[str, Any]:
+        # Old cached rows, proxies and arbitrary caller-labelled signals do not
+        # become eligible commercial TikTok evidence through normalization.
+        raise AdapterFetchError("unavailable", "tiktok_organic_live_access_blocked")

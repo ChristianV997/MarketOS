@@ -403,7 +403,6 @@ def test_registry_uses_configured_research_database(monkeypatch, tmp_path):
     [
         (YouTubeResearchAdapter, "youtube_trends"),
         (AmazonBestsellersResearchAdapter, "amazon_bestsellers"),
-        (TikTokOrganicResearchAdapter, "tiktok_organic"),
     ],
 )
 def test_additional_research_adapters_have_canonical_source_names(adapter_class, source):
@@ -419,6 +418,7 @@ def test_additional_research_adapters_have_canonical_source_names(adapter_class,
     [
         (AmazonBestsellersResearchAdapter, "amazon_bestsellers_mock"),
         (TikTokOrganicResearchAdapter, "tiktok_mock"),
+        (TikTokOrganicResearchAdapter, "trendspyg_proxy"),
     ],
 )
 def test_synthetic_fallbacks_are_not_research_evidence(adapter_class, synthetic_source):
@@ -612,12 +612,12 @@ def test_fanout_timeout_is_bounded_by_worker_batches(monkeypatch, tmp_path):
     assert metrics.snapshot["adapter_fetch_errors_total"] == 5
 
 
-def test_enabled_tiktok_source_is_skipped_before_fetch_when_credentials_missing(monkeypatch, tmp_path):
+def test_enabled_tiktok_source_is_skipped_before_fetch_even_with_credentials(monkeypatch, tmp_path):
     monkeypatch.setenv("FF_PILLAR_A_INGESTION", "true")
     monkeypatch.setenv("FF_RESEARCH_SOURCE_TIKTOK_ORGANIC", "true")
     monkeypatch.delenv("MARKETOS_RESEARCH_SECRET_ID", raising=False)
-    monkeypatch.delenv("TIKTOK_ACCESS_TOKEN", raising=False)
-    monkeypatch.delenv("TIKTOK_ADVERTISER_ID", raising=False)
+    monkeypatch.setenv("TIKTOK_ACCESS_TOKEN", "synthetic")
+    monkeypatch.setenv("TIKTOK_ADVERTISER_ID", "synthetic")
 
     class MustNotFetch:
         name = "tiktok_organic"
@@ -641,4 +641,16 @@ def test_enabled_tiktok_source_is_skipped_before_fetch_when_credentials_missing(
     result = registry.handler()
 
     assert result["status"] == "skipped"
-    assert result["sources"]["tiktok_organic"]["reason"] == "missing_credentials"
+    assert result["sources"]["tiktok_organic"]["reason"] == "unavailable"
+
+
+def test_tiktok_canonical_ingestion_rejects_old_or_caller_labelled_rows():
+    adapter = TikTokOrganicResearchAdapter()
+    def must_not_fetch():
+        raise AssertionError("unapproved fetch forbidden")
+    adapter.fetcher = must_not_fetch
+    with pytest.raises(AdapterFetchError, match="tiktok_organic_live_access_blocked"):
+        adapter.fetch()
+    for source in ("tiktok_mock", "trendspyg_proxy", "tiktok_creative_center", "tiktok_organic"):
+        with pytest.raises(AdapterFetchError, match="tiktok_organic_live_access_blocked"):
+            adapter.to_canonical({"product": "old row", "source": source, "velocity": 0.5})
