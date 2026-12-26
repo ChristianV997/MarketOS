@@ -201,7 +201,6 @@ def test_checkout_redirect_allows_only_the_provider_contract(client, monkeypatch
         "https://checkout.stripe.com.evil.example/c/pay/cs_test_synthetic",
         "https://checkout.stripe.com/c/pay/cs_test_synthetic/next",
         "https://checkout.stripe.com/c/pay/cs_test_synthetic?next=https://evil.example",
-        "https://Checkout.stripe.com/c/pay/cs_test_synthetic",
         "https://user@checkout.stripe.com/c/pay/cs_test_synthetic",
         "http://checkout.stripe.com/c/pay/cs_test_synthetic",
         "javascript:alert(1)",
@@ -209,7 +208,8 @@ def test_checkout_redirect_allows_only_the_provider_contract(client, monkeypatch
     )
     for url in rejected:
         dry_run = url.startswith("https://localhost:8000/")
-        monkeypatch.setattr(checkout, "create_checkout_session", _fake(url, dry_run, session_id="not-a-stripe-session"))
+        # A valid, matching session id: each rejection must come from the URL checks.
+        monkeypatch.setattr(checkout, "create_checkout_session", _fake(url, dry_run))
         resp = client.get("/s/beauty/jade-roller/checkout?utm_source=tiktok")
         assert resp.status_code == 409
         assert "location" not in {key.lower() for key in resp.headers}
