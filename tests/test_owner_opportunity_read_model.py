@@ -10,6 +10,10 @@ from backend.commerce.owner_opportunity_read_model import (
     OwnerOpportunityReadModelError,
     build_owner_opportunity_read_model,
 )
+from evaluation.commerce.consumer_attention import (
+    ConsumerAttentionEvidence,
+    build_report as build_attention_report,
+)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -389,3 +393,75 @@ def test_empty_candidates_are_unavailable_and_distinct_from_missing_payload() ->
     assert empty["snapshot_resolution"]["resolver"] == "unavailable"
     with pytest.raises(OwnerOpportunityReadModelError, match="payload_must_be_object"):
         build_owner_opportunity_read_model("evaluate", None)
+
+
+@pytest.mark.parametrize(
+    ("observed_at", "row_status", "coverage_status"),
+    [
+        ("2020-01-01T00:00:00Z", "stale", "stale"),
+        ("2027-01-01T00:00:00Z", "future_dated", "future"),
+        ("2026-09-30T00:00:00Z", "fresh", "current"),
+        (None, "unavailable", "unknown"),
+    ],
+)
+def test_coverage_reads_freshness_from_a_built_consumer_report(
+    observed_at: str | None, row_status: str, coverage_status: str
+) -> None:
+    record = ConsumerAttentionEvidence(
+        candidate_id="desk-lamp",
+        query="desk lamp",
+        source="operator-note",
+        source_type="fixture_demo",
+        observed_at=observed_at,
+    )
+    built = build_attention_report([record], as_of="2026-10-01T00:00:00Z").to_dict()
+    assert built["candidates"][0]["freshness_statuses"] == [row_status]
+    payload = product_payload()
+    payload["candidates"][0]["reports"]["consumer"] = built
+
+    result = build_owner_opportunity_read_model("evaluate", payload).to_dict()
+    coverage = result["opportunities"][0]["evidence_coverage"]["consumer_attention"]
+
+    assert coverage["freshness_statuses"] == [coverage_status]
+    assert coverage["stale"] is (coverage_status == "stale")
+
+
+def test_stale_built_report_is_selected_as_the_next_research_pillar() -> None:
+    payload = product_payload()
+    payload["candidates"][0]["evidence"].append(
+        {
+            "evidence_id": "attention-manual-1",
+            "area": "consumer_attention",
+            "status": "observed_fact",
+            "evidence_class": "manual",
+            "source_type": "operator",
+            "source_ref": "manual://attention/desk-lamp",
+            "freshness": "current",
+        }
+    )
+    record = ConsumerAttentionEvidence(
+        candidate_id="desk-lamp",
+        query="desk lamp",
+        source="operator-note",
+        source_type="fixture_demo",
+        observed_at="2020-01-01T00:00:00Z",
+    )
+    payload["candidates"][0]["reports"]["consumer"] = build_attention_report(
+        [record], as_of="2026-10-01T00:00:00Z"
+    ).to_dict()
+
+    result = build_owner_opportunity_read_model("evaluate", payload).to_dict()
+
+    assert result["next_research_pillar"] == "consumer_attention"
+
+
+def test_unrecognized_row_freshness_is_never_reported_as_current() -> None:
+    payload = product_payload()
+    payload["candidates"][0]["reports"]["consumer"]["candidates"][0]["freshness_statuses"] = [
+        "brand_new"
+    ]
+
+    result = build_owner_opportunity_read_model("evaluate", payload).to_dict()
+    coverage = result["opportunities"][0]["evidence_coverage"]["consumer_attention"]
+
+    assert coverage["freshness_statuses"] == ["unknown"]

@@ -182,10 +182,13 @@ def test_composed_route_denies_before_provider_execution():
     from fastapi.testclient import TestClient
 
     from api.routes.tiktok import router
+    from backend.identity.operator_gates import commerce_execution_gate
     from backend.integrations import tiktok_ads
 
     app = FastAPI()
     app.include_router(router)
+    # An authorized operator is still not a live approval.
+    app.dependency_overrides[commerce_execution_gate] = lambda: None
     client = TestClient(app)
 
     calls: list[str] = []

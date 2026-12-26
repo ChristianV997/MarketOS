@@ -2,7 +2,7 @@
 
 Combines contribution profit (not just ROAS) with the existing kill-signal
 primitive (agents.auto_kill.should_kill) and the real spend risk gate
-(backend.risk.gate.check_spend, read-only here — never calls record_spend,
+(backend.risk.gate.check_caps, read-only here — never calls record_spend,
 since this module only evaluates scale feasibility, it doesn't execute a
 live scale-up). Decision values match the task spec exactly: kill,
 iterate_offer, iterate_creative, continue_test, scale_cautiously,
@@ -62,7 +62,7 @@ def _cohort_mature_for_scale(contribution: ContributionProfitResult, criteria: d
         scope = contribution.measurement_scope
         close = datetime.combine(date.fromisoformat(scope["period_end"]), time.min,
                                  tzinfo=ZoneInfo(scope["timezone"])).astimezone(timezone.utc)
-        return cutoff.astimezone(timezone.utc) >= close + timedelta(days=days)
+        return close + timedelta(days=days) <= cutoff.astimezone(timezone.utc) <= datetime.now(timezone.utc)
     except (ValueError, TypeError, AttributeError, KeyError, OverflowError):
         return False
 
@@ -173,8 +173,8 @@ def make_kill_scale_decision(
         risk_check = {"allowed": True, "adjusted_amount": proposed_scale_amount, "reason": "no_scale_requested"}
         if proposed_scale_amount > 0:
             try:
-                from backend.risk.gate import check_spend
-                risk_check = check_spend(proposed_scale_amount)
+                from backend.risk.gate import check_caps
+                risk_check = check_caps(proposed_scale_amount)
                 if not (isinstance(risk_check, dict)
                         and type(risk_check.get("allowed")) is bool
                         and _finite_number(risk_check.get("adjusted_amount"), minimum=0, maximum=proposed_scale_amount)

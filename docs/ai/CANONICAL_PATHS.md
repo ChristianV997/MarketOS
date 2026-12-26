@@ -1,6 +1,6 @@
 # Canonical Paths
 
-Updated: 2026-10-11
+Updated: 2026-12-26
 
 | Concern | Inspect first |
 |---|---|
@@ -8,7 +8,12 @@ Updated: 2026-10-11
 | Event spine & envelope | `backend/contracts/events.py` |
 | Replay certification & identity | `backend/events/replay_certification.py` |
 | Operator identity & route authorization | `backend/identity/http.py` (`require_workspace_permission`), `backend/identity/operator_gates.py` (runtime-control, commerce-execution and intelligence gates), `docs/IDENTITY_WORKSPACE_FOUNDATION.md` |
-| Operator identity & route authorization | `backend/identity/http.py` (`require_workspace_permission`), `backend/identity/operator_gates.py` (runtime-control and commerce-execution gates), `docs/IDENTITY_WORKSPACE_FOUNDATION.md` |
+| Event read/write gates, read rate limit, event-file size bound | `api/routes/event_access.py` |
+| Binding intelligence requests to the verified workspace | `api/routes/_workspace_binding.py` |
+| Live commerce dispatch decision (API routes only) | `backend/commerce/live_authority.py` |
+| Kill switch and spend caps | `core/risk/global_risk_engine.py`, `backend/risk/gate.py` |
+| Secret-shaped text detection | `evaluation/secret_markers.py` |
+| Offline reconciliation of merchant/event evidence (no runtime caller) | `services/ecommerce_operator/reviewed_events.py`, `backend/ecommerce/merchant_readonly.py` |
 | Live `/ws` event stream gate | `api/ws.py` (`event_stream`, operator permission `event_stream:read`) |
 | Client export & isolation boundary | `evaluation/trustos/client_workspace_isolation.py` |
 | Resource execution governance | `evaluation/companyos/resource_execution_governor.py` |
@@ -17,12 +22,12 @@ Updated: 2026-10-11
 | Service projection contracts | `evaluation/companyos/service_delivery_artifact.py`, `evaluation/companyos/service_engagement.py` |
 | Frontend API client & base URL | `frontend/src/lib/apiBase.ts` |
 | API and readiness | `backend/api.py`, `api/` |
-| Main execution | `orchestrator/`, `execution/`, `backend/execution/` |
-| Signals and ingestion | `signals/`, `backend/adapters/`, `backend/signal_cache/` |
+| Main execution | `orchestrator/`, `backend/execution/` |
+| Signals and ingestion | `signals/`, `backend/signals/`, `backend/adapters/` |
 | Product ranking/economics | `evaluation/`, `backend/validation/`, `backend/decision/` |
 | Ads and publishing | `backend/integrations/`, `backend/launch/`, `backend/organic/` |
 | Commerce state | `backend/commerce/`, `connectors/` |
-| Metrics/alerts | `backend/observability/`, `metrics/`, `monitoring/` |
+| Metrics/alerts | `backend/observability/`, `backend/metrics/`, `monitoring/` |
 | Tests | `tests/` |
 | Deployment | `.github/`, `docker-compose*.yml`, `Dockerfile*` |
 | AI workflow memory | `docs/ai/` |

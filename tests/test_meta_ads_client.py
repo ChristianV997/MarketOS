@@ -2,6 +2,10 @@
 Meta's mirror of tiktok_ads.scale_budget (Tier 2)."""
 import os
 
+import pytest
+
+pytestmark = pytest.mark.usefixtures("live_approved")
+
 os.environ.setdefault("META_DRY_RUN", "true")
 
 

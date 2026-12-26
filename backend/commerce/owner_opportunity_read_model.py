@@ -19,6 +19,7 @@ from typing import Any, Mapping
 from backend.identity.workspaces import WorkspaceAccess
 from backend.workspaces.client_workspace import ClientWorkspace
 from backend.workspaces.registry import WorkspaceRegistry
+from evaluation.commerce.opportunity_synthesis import NEXT_RESEARCH_PILLAR_ORDER
 from services.opportunity_discovery.service import (
     DISCOVERY_MODES,
     DiscoveryRun,
@@ -49,8 +50,10 @@ _EVIDENCE_MODES = frozenset(
     }
 )
 _FRESHNESS_STATUSES = frozenset({"current", "stale", "future", "unknown"})
+# Report builders label a candidate row's freshness in their own vocabulary.
+_ROW_FRESHNESS = {"fresh": "current", "stale": "stale", "future_dated": "future", "unavailable": "unknown"}
 _PILLARS = (
-    ("marketplace", "marketplace", frozenset({"competition", "demand", "marketplace", "price"})),
+    ("marketplace", "marketplace", frozenset({"competition", "demand", "market", "marketplace", "price"})),
     ("supplier", "supplier", frozenset({"economics", "supplier", "supply"})),
     (
         "consumer_attention",
@@ -58,6 +61,9 @@ _PILLARS = (
         frozenset({"attention", "consumer", "consumer_attention", "creative", "engagement"}),
     ),
 )
+
+# The one evidence-area-to-pillar map; client projections import it.
+PILLAR_AREAS = {pillar: areas for pillar, _, areas in _PILLARS}
 
 _ECONOMIC_OUTPUT_FIELDS = frozenset(
     {
@@ -191,22 +197,22 @@ def _evidence_view(candidate: OpportunityCandidate) -> tuple[dict[str, Any], ...
     )
 
 
-def _report_evidence(report: Any, candidate_id: str) -> tuple[Mapping[str, Any], ...]:
-    """Read only bounded evidence metadata from a supplied report row."""
-    if not isinstance(report, Mapping):
-        return ()
-    candidates = report.get("candidates")
-    if not isinstance(candidates, list):
-        return ()
-    row = next(
+def _report_row(report: Any, candidate_id: str) -> Mapping[str, Any] | None:
+    if not isinstance(report, Mapping) or not isinstance(report.get("candidates"), list):
+        return None
+    return next(
         (
             item
-            for item in candidates
+            for item in report["candidates"]
             if isinstance(item, Mapping) and item.get("candidate_id") == candidate_id
         ),
         None,
     )
-    if not isinstance(row, Mapping):
+
+
+def _report_evidence(row: Mapping[str, Any] | None) -> tuple[Mapping[str, Any], ...]:
+    """Read only bounded evidence metadata from a supplied report row."""
+    if row is None:
         return ()
     entries: list[Mapping[str, Any]] = []
     for field in ("evidence", "offers"):
@@ -216,16 +222,22 @@ def _report_evidence(report: Any, candidate_id: str) -> tuple[Mapping[str, Any],
     return tuple(entries)
 
 
-def _report_has_candidate(report: Any, candidate_id: str) -> bool:
-    if not isinstance(report, Mapping) or not isinstance(report.get("candidates"), list):
-        return False
-    return any(
-        isinstance(item, Mapping) and item.get("candidate_id") == candidate_id
-        for item in report["candidates"]
+def _row_freshness(row: Mapping[str, Any] | None) -> tuple[str, ...]:
+    """Map a row's ``freshness_statuses``; an unrecognized label is unknown, never current."""
+    if row is None or "freshness_statuses" not in row:
+        return ()
+    raw = row["freshness_statuses"]
+    if not isinstance(raw, list):
+        return ("unknown",)
+    return tuple(
+        _ROW_FRESHNESS.get(item) or _allowed_reference_value(item, _FRESHNESS_STATUSES) or "unknown"
+        if isinstance(item, str)
+        else "unknown"
+        for item in raw
     )
 
 
-def _reference_text(value: Any) -> str | None:
+def reference_text(value: Any) -> str | None:
     """Keep only bounded, printable reference metadata from a report mapping."""
     if not isinstance(value, str) or not value.isprintable():
         return None
@@ -246,12 +258,12 @@ def _evidence_reference(item: Any) -> dict[str, Any] | None:
         value = item.get
     else:
         value = lambda key: getattr(item, key, None)
-    evidence_id = _reference_text(value("evidence_id"))
-    source_type = _reference_text(value("source_type"))
-    source_ref = _reference_text(value("source_ref"))
+    evidence_id = reference_text(value("evidence_id"))
+    source_type = reference_text(value("source_type"))
+    source_ref = reference_text(value("source_ref"))
     if evidence_id is None and source_type is None and source_ref is None:
         return None
-    status = _reference_text(value("status"))
+    status = reference_text(value("status"))
     return {
         "evidence_id": evidence_id,
         "source_type": source_type,
@@ -270,7 +282,8 @@ def _evidence_coverage(candidate: OpportunityCandidate) -> dict[str, dict[str, A
     coverage: dict[str, dict[str, Any]] = {}
     for pillar, report_key, areas in _PILLARS:
         report = candidate.reports.get(report_key)
-        report_entries = _report_evidence(report, candidate.candidate_id)
+        row = _report_row(report, candidate.candidate_id)
+        report_entries = _report_evidence(row)
         candidate_entries = tuple(item for item in candidate.evidence if item.area in areas)
         entries = (*candidate_entries, *report_entries)
         evidence_refs: list[dict[str, Any]] = []
@@ -325,6 +338,7 @@ def _evidence_coverage(candidate: OpportunityCandidate) -> dict[str, dict[str, A
                     _allowed_reference_value(item.get("freshness"), _FRESHNESS_STATUSES)
                     for item in report_entries
                 ),
+                *_row_freshness(row),
             )
             if value is not None
         }
@@ -332,11 +346,7 @@ def _evidence_coverage(candidate: OpportunityCandidate) -> dict[str, dict[str, A
             item.conflicting is True
             for item in candidate_entries
         ) or any(item.get("conflicting") is True for item in report_entries)
-        supplied = bool(
-            candidate_entries
-            or report_entries
-            or _report_has_candidate(report, candidate.candidate_id)
-        )
+        supplied = bool(candidate_entries or report_entries or row is not None)
         incomplete = supplied and not evidence_refs
         if not supplied:
             evidence_mode = "missing"
@@ -373,7 +383,7 @@ def _evidence_coverage(candidate: OpportunityCandidate) -> dict[str, dict[str, A
 def _next_research_pillar(coverage: Mapping[str, Mapping[str, Any]]) -> str | None:
     """Choose one stable research target; this never starts a fetch."""
     for state in ("missing", "incomplete", "conflicting", "stale"):
-        for pillar in ("supplier", "marketplace", "consumer_attention"):
+        for pillar in NEXT_RESEARCH_PILLAR_ORDER:
             if coverage.get(pillar, {}).get(state) is True:
                 return pillar
     return None
@@ -630,8 +640,10 @@ __all__ = [
     "MAX_READ_MODEL_BYTES",
     "OwnerOpportunityReadModel",
     "OwnerOpportunityReadModelError",
+    "PILLAR_AREAS",
     "READ_MODEL_VERSION",
     "SNAPSHOT_RESOLUTION",
     "SYNTHESIS_AUTHORITY",
     "build_owner_opportunity_read_model",
+    "reference_text",
 ]
