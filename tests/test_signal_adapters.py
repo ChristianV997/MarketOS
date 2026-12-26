@@ -4,6 +4,8 @@ from types import ModuleType
 
 from unittest.mock import patch
 
+import pytest
+
 
 def _install_firecrawl_stub(monkeypatch, client):
     """Exercise the optional client path without requiring its package in CI."""
@@ -22,18 +24,23 @@ def _install_firecrawl_stub(monkeypatch, client):
     monkeypatch.setitem(sys.modules, "firecrawl.v2.types", firecrawl_types)
 
 
-def test_amazon_fetch_returns_mock_when_network_unavailable():
-    from backend.adapters.amazon_bestsellers import fetch
-    # Force a fresh cache miss with no network
+def test_amazon_fetch_unavailable_without_network_or_fixture_fallback(monkeypatch):
     import backend.adapters.amazon_bestsellers as mod
-    mod._CACHE = []
-    mod._CACHE_TS = 0.0
-    with patch("requests.get", side_effect=Exception("no network")):
-        results = fetch()
-    assert isinstance(results, list)
-    assert len(results) > 0
-    assert all("product" in r for r in results)
-    assert all("score" in r for r in results)
+
+    # No documented live category-bestseller surface is enabled. A production
+    # fetch must not manufacture demand evidence or attempt a scrape.
+    monkeypatch.setattr(mod, "_CACHE", [])
+    monkeypatch.setattr(mod, "_CACHE_TS", 0.0)
+    with patch("requests.get", side_effect=AssertionError("network forbidden")) as request:
+        results = mod.fetch()
+        request.assert_not_called()
+
+    assert results == []
+    status = mod.last_fetch_status()
+    assert status["status"] == "unavailable"
+    assert status["network_calls"] is False
+    assert status["live_validated"] is False
+    assert status["records_returned"] == 0
 
 
 def test_amazon_fetch_cached():
@@ -55,71 +62,82 @@ def test_amazon_register():
     assert any(s["name"] == "amazon_bestsellers" for s in engine._sources)
 
 
-def test_tiktok_fetch_returns_mock_when_no_credentials():
-    import backend.adapters.tiktok_organic as mod
-    mod._CACHE = []
-    mod._CACHE_TS = 0.0
-    mod._ACCESS_TOKEN = ""
-    results = mod.fetch()
-    assert isinstance(results, list)
-    assert len(results) > 0
-    assert all("product" in r for r in results)
-    assert all("score" in r for r in results)
+def test_tiktok_fetch_is_unavailable_without_credentials_network_or_cache(monkeypatch):
+    import importlib
+    import os
+    import socket
+    import unittest.mock
+    import requests
+
+    # Inject synthetic values before installing the tripwire. Neither import
+    # nor fetch is allowed to resolve these, or try any provider/proxy.
+    keys = {"TIKTOK_ACCESS_TOKEN", "TIKTOK_ADVERTISER_ID", "TIKTOK_RESEARCH_ACCESS_TOKEN"}
+    for key in keys:
+        monkeypatch.setenv(key, "synthetic-test-only")
+    reads = []
+    original = type(os.environ).__getitem__
+
+    def guarded_read(env, key):
+        if key in keys:
+            reads.append(key)
+            raise AssertionError("credential read forbidden")
+        return original(env, key)
+
+    monkeypatch.setattr(type(os.environ), "__getitem__", guarded_read)
+    with (
+        patch.object(requests.sessions.Session, "request", side_effect=AssertionError("HTTP forbidden")) as http,
+        patch.object(socket, "getaddrinfo", side_effect=AssertionError("DNS forbidden")) as dns,
+        patch.object(socket.socket, "connect", side_effect=AssertionError("socket forbidden")) as connect,
+    ):
+        fake_proxy = ModuleType("trendspyg")
+        fake_proxy.download_google_trends_rss = unittest.mock.Mock(side_effect=AssertionError("proxy forbidden"))
+        monkeypatch.setitem(sys.modules, "trendspyg", fake_proxy)
+        mod = importlib.reload(importlib.import_module("backend.adapters.tiktok_organic"))
+        from backend.adapters.research.trend_source_v1 import AdapterFetchError
+
+        monkeypatch.setattr(mod, "_CACHE", [{"product": "old cached row"}], raising=False)
+        monkeypatch.setattr(mod, "_CACHE_TS", float("inf"), raising=False)
+        from pytest import raises
+        with raises(AdapterFetchError, match="tiktok_organic_live_access_blocked") as exc:
+            mod.fetch()
+        assert exc.value.error_type == "unavailable"
+        assert exc.value.retryable is False
+        assert exc.value.context == {"code": "tiktok_organic_live_access_blocked"}
+        http.assert_not_called()
+        dns.assert_not_called()
+        connect.assert_not_called()
+        fake_proxy.download_google_trends_rss.assert_not_called()
+    assert reads == []
 
 
-def test_tiktok_fetch_uses_trendspyg_proxy_when_creative_center_fails(monkeypatch):
-    import backend.adapters.tiktok_organic as mod
-    mod._CACHE = []
-    mod._CACHE_TS = 0.0
-    monkeypatch.setattr(mod, "_fetch_creative_center", lambda: [])
-
-    fake_trends = [{"trend": f"term{i}"} for i in range(3)]
-    trendspyg = ModuleType("trendspyg")
-    trendspyg.download_google_trends_rss = lambda **kw: fake_trends
-    monkeypatch.setitem(sys.modules, "trendspyg", trendspyg)
-
-    results = mod.fetch()
-    assert len(results) == 3
-    assert all(r["source"] == "trendspyg_proxy" for r in results)
-    assert all(r["platform"] == "tiktok" for r in results)
-    assert {r["product"] for r in results} == {"term0", "term1", "term2"}
-
-
-def test_tiktok_fetch_falls_back_to_mock_on_trendspyg_failure(monkeypatch):
-    import backend.adapters.tiktok_organic as mod
-    mod._CACHE = []
-    mod._CACHE_TS = 0.0
-    monkeypatch.setattr(mod, "_fetch_creative_center", lambda: [])
-
-    def _boom(**kw):
-        raise RuntimeError("network down")
-
-    trendspyg = ModuleType("trendspyg")
-    trendspyg.download_google_trends_rss = _boom
-    monkeypatch.setitem(sys.modules, "trendspyg", trendspyg)
-
-    results = mod.fetch()
-    assert all(r["source"] == "tiktok_mock" for r in results)
-
-
-def test_tiktok_register():
+def test_tiktok_register_reports_unavailable_and_preserves_other_signals(monkeypatch):
     from backend.adapters.tiktok_organic import register
     from core.signals import SignalEngine
+    from backend.discovery.registry import discovery_registry
+    # Isolate singleton state for this registration test.
+    monkeypatch.setattr(discovery_registry, "_sources", {})
     engine = SignalEngine()
     register(engine)
     assert any(s["name"] == "tiktok_organic" for s in engine._sources)
+    sample = {"product": "controlled sample", "source": "manual_import", "score": 0.4}
+    engine.register_source("controlled", lambda: [sample])
+    with patch("requests.sessions.Session.request", side_effect=AssertionError("network forbidden")) as http:
+        assert engine.get() == [sample]
+        http.assert_not_called()
+    health = next(row for row in discovery_registry.status_report() if row["name"] == "tiktok_organic")
+    assert health["status"] == "error"
+    assert health["last_fetch_count"] == 0
+    assert health["last_error"] == "tiktok_organic_live_access_blocked"
+    assert health["credential_env_vars"] == []
 
 
 def test_signal_engine_with_adapters():
     from core.signals import SignalEngine
     import backend.adapters.amazon_bestsellers as amz_mod
-    import backend.adapters.tiktok_organic as ttk_mod
 
     # Reset caches so fetch functions are called fresh
     amz_mod._CACHE = []
     amz_mod._CACHE_TS = 0.0
-    ttk_mod._CACHE = []
-    ttk_mod._CACHE_TS = 0.0
 
     amz_data = [{"product": "test_amz", "score": 0.8, "source": "amazon_bestsellers"}]
     ttk_data = [{"product": "test_ttk", "score": 0.9, "source": "tiktok_organic"}]
@@ -190,55 +208,34 @@ def test_google_trends_register():
 def test_mercadolibre_fetch_shape(monkeypatch):
     import backend.adapters.mercadolibre_trends as mod
 
-    mod._CACHE = []
-    mod._CACHE_TS = 0.0
-    mod._SITES = ["MLA"]
-    mod._QUERIES = ["electronica"]
-
-    fixture_response = {
-        "results": [
-            {
-                "title": "Auriculares Bluetooth Inalambricos",
-                "price": 4500.0,
-                "sold_quantity": 320,
-                "available_quantity": 500,
-                "permalink": "https://articulo.mercadolibre.com.ar/MLA-123",
-                "category_id": "MLA1000",
-            }
-        ]
-    }
-
-    class FakeResponse:
-        def raise_for_status(self):
-            pass
-
-        def json(self):
-            return fixture_response
-
-    with patch("requests.get", return_value=FakeResponse()):
-        results = mod.fetch()
-
-    assert isinstance(results, list)
-    assert len(results) == 1
-    r = results[0]
+    r = mod._item_to_signal({
+        "id": "MLA123", "title": "Auriculares Bluetooth Inalambricos",
+        "price": 4500.0, "currency_id": "ARS", "sold_quantity": 320,
+        "available_quantity": 500,
+        "permalink": "https://articulo.mercadolibre.com.ar/MLA-123",
+        "category_id": "MLA1000",
+    }, "MLA")
     assert r["product"] == "Auriculares Bluetooth Inalambricos"
     assert r["source"] == "mercadolibre"
     assert r["platform"] == "mercadolibre"
     assert r["market"] == "MLA"
-    assert 0.0 <= r["score"] <= 1.0
-    assert 0.0 <= r["velocity"] <= 1.0
+    assert r["price"] == 4500.0 and r["currency"] == "ARS"
+    assert r["score"] is None and r["velocity"] is None
+    assert r["evidence_mode"] == "fixture"
 
 
-def test_mercadolibre_fetch_returns_empty_on_network_failure():
+def test_mercadolibre_fetch_is_blocked_before_network_or_legacy_cache(monkeypatch):
     import backend.adapters.mercadolibre_trends as mod
+    from backend.adapters.research.trend_source_v1 import AdapterFetchError
 
-    mod._CACHE = []
-    mod._CACHE_TS = 0.0
+    monkeypatch.setattr(mod, "_CACHE", [{"product": "old", "velocity": 1}], raising=False)
 
-    with patch("requests.get", side_effect=Exception("no network")):
-        results = mod.fetch()
-
-    assert results == []
+    with patch("requests.get", side_effect=AssertionError("network forbidden")) as request:
+        with pytest.raises(AdapterFetchError, match="mercadolibre_live_access_blocked") as exc:
+            mod.fetch()
+        assert exc.value.error_type == "unavailable" and exc.value.retryable is False
+        assert exc.value.context == {"code": "mercadolibre_live_access_blocked"}
+        request.assert_not_called()
 
 
 def test_mercadolibre_register():
