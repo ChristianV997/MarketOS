@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 
-import { adaptApprovalLedger } from "../src/features/companyos-approval-ledger-review/lib/adaptApprovalLedger.ts";
+import {
+  adaptApprovalLedger,
+  MAX_LEAK_SCAN_DEPTH,
+} from "../src/features/companyos-approval-ledger-review/lib/adaptApprovalLedger.ts";
 import {
   composeApprovalLedgerView,
   moveSelection,
@@ -116,6 +119,32 @@ test("secret-shaped and unsafe safety summaries are rejected", () => {
     summary: "tampered safety summary for rejection test",
   };
   assert.equal(adaptApprovalLedger(liveClaim).reason, "unsafe_safety_summary");
+});
+
+test("underscore provider tokens are rejected without echoing their values", () => {
+  for (const token of ["sk_live_synthetic", "sk_test_synthetic"]) {
+    const packet = buildApprovalLedgerFixture();
+    packet.requests[0].request_title = `leak ${token}`;
+    const adapted = adaptApprovalLedger(packet);
+    assert.equal(adapted.rejected, true);
+    assert.equal(adapted.reason, "prohibited_field");
+    assert.doesNotMatch(adapted.model.safety_summary.summary, /sk_(?:live|test)_synthetic/);
+  }
+});
+
+test("over-depth imported payloads fail closed while the fixture remains accepted", () => {
+  const fixture = buildApprovalLedgerFixture();
+  assert.equal(adaptApprovalLedger(fixture).rejected, false);
+
+  let cursor = fixture;
+  for (let index = 0; index <= MAX_LEAK_SCAN_DEPTH; index += 1) {
+    cursor.nested = {};
+    cursor = cursor.nested;
+  }
+  const adapted = adaptApprovalLedger(fixture, { source: "local_file" });
+  assert.equal(adapted.rejected, true);
+  assert.equal(adapted.reason, "prohibited_field");
+  assert.equal(adapted.model.availability, "unavailable");
 });
 
 test("local JSON loader validates size shape and version without echoing contents", () => {
