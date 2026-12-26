@@ -1,5 +1,5 @@
 import { RESEARCH_SURFACE_VERSION } from "../contracts/researchSurface.ts";
-import { adaptResearchSurface } from "./adaptResearchSurface.ts";
+import { adaptResearchSurface, record } from "./adaptResearchSurface.ts";
 import { mapMarketResearchReport, MARKET_RESEARCH_REPORT_VERSION } from "./mapMarketResearchReport.ts";
 
 /** Strict in-browser cap for operator-selected report JSON (memory-only). */
@@ -11,11 +11,6 @@ const LEAK = /(cross[ _-]?client|cross[ _-]?workspace|another[ _-]?client|intern
 export type LocalReportLoadResult =
   | { ok: true; packet: Record<string, unknown>; source: "consulting-research-surface-v1" | "market-research-service-v1" }
   | { ok: false; reason: string };
-
-function record(value: unknown): Record<string, unknown> | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  return value as Record<string, unknown>;
-}
 
 function leaky(value: unknown): boolean {
   if (typeof value === "string") return SECRET.test(value) || LEAK.test(value);

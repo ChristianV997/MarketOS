@@ -7,12 +7,16 @@ from fastapi.testclient import TestClient
 import pytest
 
 from api.routes.tiktok import router
+from backend.identity.operator_gates import commerce_execution_gate
 
 
 @pytest.fixture
 def client() -> TestClient:
     app = FastAPI()
     app.include_router(router)
+    # An authorized operator: these tests cover the live-action policy behind the identity gate,
+    # which is covered in tests/identity/test_runtime_control_gates.py.
+    app.dependency_overrides[commerce_execution_gate] = lambda: None
     return TestClient(app)
 
 

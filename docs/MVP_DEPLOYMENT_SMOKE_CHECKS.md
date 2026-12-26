@@ -43,9 +43,19 @@ read. Add `--skip-frontend-build` when the Vite build has already been checked.
 python scripts/deployment_smoke_check.py --backend-url https://<railway-api> --json
 ```
 
-The endpoint smoke verifies `/health`, `/ready`, canonical-event readiness,
-timeline access, and that a public-run request is blocked while the gate is
-off. It never prints server values or submits a provider request.
+The endpoint smoke verifies `/health` and `/ready`. Canonical-event readiness,
+timeline access and the public-run request are operator-only:
+
+- Without a token each must refuse the anonymous probe (401/503 with an identity
+  code). The report marks them `gated`: the gate held, nothing behind it was
+  verified. Any other answer, including a 200, is `failed`.
+- With `MARKETOS_OPERATOR_TOKEN` set in the process environment (never read from
+  `--env-file`) the three probes are sent with it and checked, including that a
+  public-run request is blocked while the gate is off. The token is sent only to
+  these paths on `--backend-url`, over https or to a loopback address, is not
+  forwarded on redirects, and is never printed.
+
+It never submits a provider request.
 
 ## Render fallback
 

@@ -4,7 +4,7 @@ import {
   type EvidenceClass,
   type SectionId,
 } from "../contracts/researchSurface.ts";
-import { normalizeClass } from "./adaptResearchSurface.ts";
+import { normalizeClass, record, strings } from "./adaptResearchSurface.ts";
 
 /** Exact offline CLI / services.market_research report contract. */
 export const MARKET_RESEARCH_REPORT_VERSION = "market-research-service-v1";
@@ -12,16 +12,6 @@ export const MARKET_RESEARCH_REPORT_VERSION = "market-research-service-v1";
 export type MapMarketResearchResult =
   | { ok: true; packet: Record<string, unknown> }
   | { ok: false; reason: string };
-
-function record(value: unknown): Record<string, unknown> | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  return value as Record<string, unknown>;
-}
-
-function strings(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value.map((item) => String(item)).filter(Boolean);
-}
 
 function modeToClass(mode: unknown, status: unknown): EvidenceClass {
   const statusRaw = String(status ?? "").toLowerCase();

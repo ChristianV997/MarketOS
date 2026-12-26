@@ -20,12 +20,16 @@ from backend.adapters.research.marketplace_trends import normalize_record as nor
 from backend.adapters.research.supplier_feasibility import normalize_record as normalize_supplier
 from evaluation.commerce.consumer_attention import build_report as build_attention_report
 from evaluation.commerce.marketplace_trends import build_report as build_marketplace_report
-from evaluation.commerce.opportunity_synthesis import build_product_opportunity_synthesis
+from evaluation.commerce.opportunity_synthesis import (
+    NEXT_RESEARCH_PILLAR_ORDER,
+    build_product_opportunity_synthesis,
+)
 from evaluation.commerce.supplier_feasibility import build_report as build_supplier_report
 from evaluation.companyos.resource_execution_governor import (
     ExecutionDecisionRequest,
     evaluate_execution_request,
 )
+from evaluation.secret_markers import contains_secret_shaped
 from services.research_query_plan import build_research_query_plan
 
 REPORT_VERSION = "brief-driven-product-research-v1"
@@ -84,6 +88,9 @@ class ResearchBrief:
             raise ValueError("max_candidates must be between 1 and 25")
         if self.evidence_mode not in {"fixture_demo", "manual_import"}:
             raise ValueError("evidence_mode must be fixture_demo or manual_import")
+        # The brief is echoed into queries and reports; never repeat a credential.
+        if any(contains_secret_shaped(value) for value in asdict(self).values()):
+            raise ValueError("brief fields must not contain secret-shaped text")
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -739,7 +746,6 @@ _RESEARCH_STEP_PRIORITY = (
     "unavailable",
     "partial",
 )
-_PILLAR_RESEARCH_ORDER = ("marketplace", "supplier", "consumer_attention")
 
 
 def choose_next_research_step(
@@ -753,7 +759,7 @@ def choose_next_research_step(
     queries alone never satisfy a pillar.
     """
     by_status: dict[str, list[str]] = {status: [] for status in _RESEARCH_STEP_PRIORITY}
-    for pillar in _PILLAR_RESEARCH_ORDER:
+    for pillar in NEXT_RESEARCH_PILLAR_ORDER:
         outcome = outcomes.get(pillar)
         if outcome is None:
             by_status["unavailable"].append(pillar)

@@ -1,7 +1,7 @@
 """Launch orchestration for commerce bundles."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 from typing import Any, Callable
@@ -18,13 +18,23 @@ def _default_launch_backend() -> tuple[LaunchProvider, LaunchProvider, LaunchPro
     """Build wrappers that preserve the LaunchExecutor dictionary contract."""
     from backend.integrations import tiktok_ads
 
+    def _refuse_live() -> None:
+        # Nothing supplies uploaded video ids yet, so a live campaign would be
+        # built around placeholder creatives. Refuse before creating anything,
+        # including when resuming a partial launch.
+        if not tiktok_ads._DRY_RUN:
+            raise RuntimeError("video_ids_required")
+
     def _campaign(*, name: str, budget: float) -> dict[str, Any]:
+        _refuse_live()
         return {"campaign_id": tiktok_ads.create_campaign(name=name, budget=budget)}
 
     def _ad_group(*, campaign_id: str, name: str, budget: float) -> dict[str, Any]:
+        _refuse_live()
         return {"adgroup_id": tiktok_ads.create_ad_group(campaign_id, name=name, daily_budget=budget)}
 
     def _ad(*, adgroup_id: str, creative: dict[str, Any]) -> dict[str, Any]:
+        _refuse_live()
         canonical = json.dumps(creative, sort_keys=True, separators=(",", ":"))
         creative_id = f"creative_{hashlib.sha256(canonical.encode('utf-8')).hexdigest()[:16]}"
         return {"ad_id": tiktok_ads.create_ad(
@@ -112,6 +122,7 @@ def _save_launch_state(
     adgroup_id: str = "",
     ad_ids: list[str] | None = None,
     error: str | None = None,
+    budget: float | None = None,
 ) -> None:
     """Checkpoint launch progress in the existing artifact registry."""
     try:
@@ -120,13 +131,16 @@ def _save_launch_state(
 
         current = _get_launch_state(plan)
         if current is not None and hasattr(current, "with_launch_state"):
-            get_registry().register(current.with_launch_state(
+            updated = current.with_launch_state(
                 status=status,
                 campaign_id=campaign_id or current.campaign_id,
                 adgroup_id=adgroup_id or current.adgroup_id,
                 ad_ids=ad_ids if ad_ids is not None else list(current.ad_ids),
                 error=error,
-            ))
+            )
+            if budget is not None:
+                updated = replace(updated, budget=budget)
+            get_registry().register(updated)
             return
         get_registry().register(CampaignAsset(
             artifact_id=_launch_state_id(plan),
@@ -137,7 +151,7 @@ def _save_launch_state(
             ad_ids=list(ad_ids or ()),
             product=plan.product_name,
             phase="commerce",
-            budget=plan.budget,
+            budget=plan.budget if budget is None else budget,
             launched_at=plan.created_at,
             dry_run=False,
             launch_status=status,
@@ -157,6 +171,8 @@ class LaunchExecutor:
     metrics_provider: MetricsProvider | None = None
 
     def __post_init__(self) -> None:
+        # An injected provider's mode is unknown here, so its spend always counts.
+        self._injected_provider = any((self.create_campaign, self.create_ad_group, self.create_ad))
         if not (self.create_campaign and self.create_ad_group and self.create_ad and self.metrics_provider):
             campaign, ad_group, ad, metrics = _default_launch_backend()
             self.create_campaign = self.create_campaign or campaign
@@ -175,25 +191,55 @@ class LaunchExecutor:
             )
             return plan, outcome
 
-        state = _get_launch_state(plan)
-        campaign_id = str(getattr(state, "campaign_id", "") or "")
-        adgroup_id = str(getattr(state, "adgroup_id", "") or "")
-        ad_ids = list(getattr(state, "ad_ids", ()) or ())
-        _save_launch_state(bundle, plan, status=getattr(state, "launch_status", "planned"))
+        from backend.integrations import tiktok_ads
+        from backend.risk.gate import spend_lock
+        # The built-in backend against simulated TikTok spends nothing.
+        live = self._injected_provider or not tiktok_ads._DRY_RUN
+        with spend_lock:
+            state = _get_launch_state(plan)
+            campaign_id = str(getattr(state, "campaign_id", "") or "")
+            adgroup_id = str(getattr(state, "adgroup_id", "") or "")
+            ad_ids = list(getattr(state, "ad_ids", ()) or ())
+            _save_launch_state(bundle, plan, status=getattr(state, "launch_status", "planned"))
 
-        if not campaign_id:
-            campaign_response = self.create_campaign(name=plan.campaign_name, budget=plan.budget)
-            campaign_id = str(campaign_response.get("campaign_id", "") or "")
+            # The kill switch and daily cap apply here as on every other launch path.
+            # Resuming a campaign already counted only re-checks the kill switch.
+            # A resumed campaign keeps the amount the gate allowed when it was created.
+            budget = plan.budget
+            saved = float(getattr(state, "budget", 0.0) or 0.0)
+            if campaign_id and saved > 0:
+                budget = min(budget, saved)
             if not campaign_id:
-                _save_launch_state(bundle, plan, status="campaign_failed", error="campaign provider returned no campaign_id")
-                raise RuntimeError("campaign provider returned no campaign_id")
-            _save_launch_state(bundle, plan, status="campaign_created", campaign_id=campaign_id)
+                from backend.risk.gate import check_caps, check_spend
+                gate = (check_spend if live else check_caps)(plan.budget)
+                if not gate["allowed"]:
+                    raise RuntimeError(f"risk_gate_blocked: {gate['reason']}")
+                budget = min(plan.budget, gate["adjusted_amount"])
+            elif not (adgroup_id and ad_ids):
+                from core.risk.global_risk_engine import global_risk_engine
+                if global_risk_engine.kill_switch_active:
+                    raise RuntimeError("risk_gate_blocked: kill switch active")
+                # Finishing a half-built campaign is still a launch.
+                if live:
+                    from backend.risk.gate import require_live_approval
+                    require_live_approval()
+
+            if not campaign_id:
+                campaign_response = self.create_campaign(name=plan.campaign_name, budget=budget)
+                campaign_id = str(campaign_response.get("campaign_id", "") or "")
+                if not campaign_id:
+                    _save_launch_state(bundle, plan, status="campaign_failed", error="campaign provider returned no campaign_id")
+                    raise RuntimeError("campaign provider returned no campaign_id")
+                _save_launch_state(bundle, plan, status="campaign_created", campaign_id=campaign_id, budget=budget)
+                if live:
+                    from backend.risk.gate import record_spend
+                    record_spend(budget)
 
         if not adgroup_id:
             adgroup_response = self.create_ad_group(
                 campaign_id=campaign_id,
                 name=f"{bundle.product_name[:32]}::{bundle.creative_id[:8]}",
-                budget=plan.budget,
+                budget=budget,
             )
             adgroup_id = str(adgroup_response.get("adgroup_id", "") or "")
             if not adgroup_id:
@@ -222,7 +268,7 @@ class LaunchExecutor:
             product_name=plan.product_name,
             creative_id=plan.creative_id,
             platform=plan.platform,
-            budget=plan.budget,
+            budget=budget,
             currency=plan.currency,
             campaign_name=plan.campaign_name,
             dry_run=False,

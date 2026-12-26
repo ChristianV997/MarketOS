@@ -154,7 +154,7 @@ Full per-module reference (inputs/outputs/pricing guidance in MXN/exact CLI+API 
 # CLI — every module has a subcommand
 python -m marketos.cli services unit-economics --product "Widget" --cost 10 --price 40
 python -m marketos.cli services product-audit --product "Widget" --category general
-python -m marketos.cli services ecommerce-operator --product "Widget" --roas 2.0
+python -m marketos.cli services ecommerce-operator --product "Widget"
 python -m marketos.cli services creative-growth --product "Widget"
 python -m marketos.cli services customer-intelligence --business-type "dental clinic" --vertical clinic_wellness
 python -m marketos.cli services digital-product --offer-name "Product Validation Playbook" --price 497

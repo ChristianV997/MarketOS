@@ -4,6 +4,7 @@ import {
 } from "recharts";
 import { useWsStore } from "@/store/ws";
 import { useMetricsData, usePlaybook, useTriggerCycle, usePauseRunner, useResumeRunner } from "@/lib/api";
+import { describeActionFailure } from "@/lib/apiRequest";
 import { cn, fmt, fmtK, fmtTs } from "@/lib/utils";
 import { TrendingUp, Zap, Target, Activity, Play, Pause, RefreshCw, type LucideIcon } from "lucide-react";
 
@@ -73,6 +74,8 @@ export default function Dashboard() {
   const triggerCycle = useTriggerCycle();
   const pauseRunner  = usePauseRunner();
   const resumeRunner = useResumeRunner();
+  // Only the most recent control reports, so an old failure does not outlive a later attempt.
+  const lastControl  = [triggerCycle, pauseRunner, resumeRunner].reduce((a, b) => (b.submittedAt > a.submittedAt ? b : a));
 
   const capital   = snap?.capital ?? metrics?.capital ?? 0;
   const avgRoas   = snap?.avg_roas ?? metrics?.avg_roas ?? 0;
@@ -132,6 +135,10 @@ export default function Dashboard() {
           </button>
         </div>
       </div>
+
+      {lastControl.isError && (
+        <p role="alert" className="text-xs text-red-300">{describeActionFailure(lastControl.error)}</p>
+      )}
 
       {/* KPI row */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">

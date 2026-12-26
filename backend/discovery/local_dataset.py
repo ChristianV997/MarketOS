@@ -60,8 +60,10 @@ def _confined_dataset_path(path: str) -> str:
     return resolved_s
 
 
-def _read_regular_file(resolved: str) -> bytes:
-    """Read a project-root-confined file through the descriptor that was actually opened.
+def _read_regular_file(resolved: str, *, root: str | None = None) -> bytes:
+    """Read a root-confined file through the descriptor that was actually opened.
+
+    ``root`` defaults to the project root.
 
     Path-boundary checks (``commonpath`` / ``relative_to``) run first and are kept as
     defense-in-depth. The bytes then come from an object opened under the project root
@@ -73,7 +75,7 @@ def _read_regular_file(resolved: str) -> bytes:
     """
     if not isinstance(resolved, str) or not resolved or "\x00" in resolved:
         raise ValueError("dataset_path_invalid")
-    root_s = os.path.realpath(_project_root())
+    root_s = os.path.realpath(_project_root() if root is None else root)
 
     try:
         if os.path.commonpath([root_s, resolved]) != root_s:

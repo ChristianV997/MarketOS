@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 
+import { apiJson, describeActionFailure } from "../lib/apiRequest.ts";
 import { useRuntimeStore } from "../runtimeStore";
 import type { RuntimeEnvelope, RuntimeSnapshot } from "../types";
 
@@ -20,6 +21,7 @@ function isFailure(event: RuntimeEnvelope): boolean {
 export function MobileCommandCenter({ snapshot, connected }: Props) {
   const events = useRuntimeStore((state) => state.events);
   const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
 
   const summary = useMemo(() => {
     const deployments = events.filter(isDeployment).length;
@@ -37,7 +39,10 @@ export function MobileCommandCenter({ snapshot, connected }: Props) {
   const sendControl = async (endpoint: string) => {
     try {
       setBusy(true);
-      await fetch(endpoint, { method: "POST" });
+      setFailure(null);
+      await apiJson(endpoint, { method: "POST" });
+    } catch (error) {
+      setFailure(describeActionFailure(error));
     } finally {
       setBusy(false);
     }
@@ -45,6 +50,7 @@ export function MobileCommandCenter({ snapshot, connected }: Props) {
 
   return (
     <div className="space-y-4 xl:hidden">
+      {failure && <p role="alert" className="text-sm text-red-300">{failure}</p>}
       <div className="rounded-2xl border border-zinc-800 bg-black p-4">
         <div className="flex items-center justify-between">
           <div>

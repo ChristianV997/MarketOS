@@ -12,6 +12,7 @@ import pytest
 from evaluation.commerce.product_identity_resolution import (
     MATCH_STATES,
     ProductObservation,
+    normalize_gtin,
     resolve_product_identity,
     to_opportunity_synthesis_handoff,
 )
@@ -630,3 +631,19 @@ def test_candidate_summary_currency_is_never_fabricated(
     report = resolve_product_identity(observations)
 
     assert [item["currency"] for item in report.candidates] == [expected]
+
+
+@pytest.mark.parametrize(
+    "raw",
+    ["SKU-1234-5678", "4006381333931.0", "UPC 012345678905", "00000000", "0000000000000", "１２３４５６７０"],
+)
+def test_normalize_gtin_rejects_non_gtin_shapes_and_placeholders(raw):
+    assert normalize_gtin(raw) == ""
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [("4 006381 333931", "4006381333931"), ("0-12345-67890-5", "0012345678905"), ("9638-5074", "96385074")],
+)
+def test_normalize_gtin_keeps_spaced_and_hyphenated_gtins(raw, expected):
+    assert normalize_gtin(raw) == expected

@@ -1,6 +1,8 @@
 """services.digital_products.offer — create_digital_offer."""
 from __future__ import annotations
 
+import math
+
 from .schemas import DigitalOffer
 
 
@@ -16,5 +18,5 @@ def create_digital_offer(
         product_type=product_type,
         target_customer=target_customer,
         transformation_promised=transformation_promised,
-        price=max(0.0, price),
+        price=max(0.0, price) if math.isfinite(price) else 0.0,
     )

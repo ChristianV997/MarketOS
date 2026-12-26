@@ -50,9 +50,10 @@ EVIDENCE_MODES: tuple[str, ...] = (
 
 _CONTROL = re.compile(r"[\x00-\x1f]")
 _NON_ALNUM = re.compile(r"[^a-z0-9]+")
-_DIGITS = re.compile(r"\D+")
+_GTIN_SEPARATORS = re.compile(r"[\s-]+")
+_GTIN_DIGITS = re.compile(r"[0-9]+")
 
-# Retail GTIN forms: normalize digits; pad UPC-12 → EAN-13. Pattern guidance
+# Retail GTIN forms: drop space/hyphen separators; pad UPC-12 → EAN-13. Pattern guidance
 # from public identifier-normalization practice; no third-party code copied.
 _GTIN_LENGTHS = {8, 12, 13, 14}
 
@@ -73,11 +74,13 @@ def _norm_token(value: Any) -> str:
 def normalize_gtin(value: Any) -> str:
     """Normalize GTIN/UPC/EAN to a canonical digit string, or empty if weak.
 
-    Does not invent identifiers. Length + digit shape only (no check-digit
-    gate — real catalogs often carry off-by-one rows).
+    Does not invent identifiers: anything besides ASCII digits, spaces and
+    hyphens is not a GTIN, and an all-zero placeholder identifies nothing.
+    Length + digit shape only (no check-digit gate — real catalogs often carry
+    off-by-one rows).
     """
-    digits = _DIGITS.sub("", _clean_text(value))
-    if not digits or not digits.isdigit():
+    digits = _GTIN_SEPARATORS.sub("", _clean_text(value))
+    if not _GTIN_DIGITS.fullmatch(digits) or not digits.strip("0"):
         return ""
     if len(digits) == 12:
         digits = "0" + digits
