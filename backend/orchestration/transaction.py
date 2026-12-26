@@ -34,12 +34,12 @@ from typing import Any, Callable
 
 from backend.orchestration.event_store import event_store, new_workflow_id
 from backend.orchestration.state_machine import health_registry
+from backend.risk.gate import spend_lock
 
 _log = logging.getLogger(__name__)
 
-# Serialize transactions so two concurrent launches can't both consume the
-# same remaining daily budget headroom.
-_tx_lock = threading.Lock()
+# How long a transaction waits for each platform launch.
+_LAUNCH_JOIN_SECONDS = 120.0
 
 
 @dataclass
@@ -94,7 +94,7 @@ class LaunchTransaction:
         page_url = (build.get("page") or {}).get("url", "")
         ad_copy = build.get("ad_copy") or {}
 
-        with _tx_lock:
+        with spend_lock:
             event_store.append(wid, "workflow_started", workflow="launch_tx",
                                data={"product": product,
                                      "platforms": list(platforms),
@@ -123,6 +123,22 @@ class LaunchTransaction:
                 brand = brand_registry.get(build.get("brand_id", ""))
             except Exception:
                 pass
+            # Kill switch and daily cap apply here as on every other launch path.
+            # A live launch also needs approval; a simulated one only meets the caps.
+            # With a mix, only the live legs are refused (in _launch).
+            from backend.launch.orchestrator import _platform_is_live
+            from backend.risk.gate import check_caps, check_spend, require_live_approval
+            live_platforms = [p for p in healthy if _platform_is_live(p)]
+            check = check_spend if live_platforms == healthy else check_caps
+            gate = check(budget_daily)
+            if not gate["allowed"]:
+                event_store.append(wid, "workflow_failed", workflow="launch_tx",
+                                   data={"reason": "risk_gate_blocked",
+                                         "detail": gate["reason"]})
+                return TransactionResult(wid, "failed",
+                                         skipped_platforms=skipped)
+            budget_daily = min(budget_daily, gate["adjusted_amount"])
+
             budgets = self._allocate(budget_daily, healthy, brand=brand)
             event_store.append(wid, "step_completed", workflow="launch_tx",
                                step="prepare", data={"output": budgets})
@@ -132,6 +148,8 @@ class LaunchTransaction:
 
             def _launch(platform: str) -> None:
                 try:
+                    if platform in live_platforms:
+                        require_live_approval()
                     res = self._launchers[platform](
                         product, page_url, budgets[platform],
                         ad_copy.get(platform) or {})
@@ -155,7 +173,14 @@ class LaunchTransaction:
             for t in threads:
                 t.start()
             for t in threads:
-                t.join(timeout=120)
+                t.join(timeout=_LAUNCH_JOIN_SECONDS)
+
+            # A launch still running may yet go live, so its budget counts now.
+            for platform, thread in zip(healthy, threads):
+                if thread.is_alive():
+                    self._record_live_spend([{"platform": platform, "budget": budgets[platform]}])
+                    results.setdefault(platform, {"platform": platform, "status": "error",
+                                                  "error": "launch_timeout"})
 
             live = [r for r in results.values() if r.get("status") == "live"]
             failed = [r for r in results.values() if r.get("status") != "live"]
@@ -164,6 +189,7 @@ class LaunchTransaction:
             # ── Settle ───────────────────────────────────────────────────
             if failed and self.atomic and live:
                 compensated = self._compensate(wid, live)
+                self._record_live_spend(live, paused=compensated)
                 event_store.append(wid, "workflow_failed", workflow="launch_tx",
                                    data={"reason": "partial_failure_rolled_back",
                                          "failed": [r.get("platform") for r in failed]})
@@ -177,6 +203,7 @@ class LaunchTransaction:
                 return TransactionResult(wid, "failed", campaigns=campaigns,
                                          skipped_platforms=skipped)
 
+            self._record_live_spend(live)
             status = "ok" if not failed and not skipped else "partial"
             event_store.append(wid, "workflow_completed", workflow="launch_tx",
                                data={"status": status,
@@ -186,6 +213,17 @@ class LaunchTransaction:
                 total_budget=round(sum(r.get("budget", 0.0) for r in live), 2))
 
     # ── helpers ──────────────────────────────────────────────────────────
+
+    @staticmethod
+    def _record_live_spend(live: list[dict], *, paused: list[str] | None = None) -> None:
+        """Count real launches still running against the daily cap."""
+        from backend.launch.orchestrator import _platform_is_live
+        from backend.risk.gate import record_spend
+        for res in live:
+            if res.get("campaign_id") in (paused or []):
+                continue
+            if _platform_is_live(res.get("platform", "")):
+                record_spend(res.get("budget", 0.0))
 
     @staticmethod
     def _allocate(budget_daily: float, platforms: list[str], brand: Any = None) -> dict[str, float]:

@@ -351,3 +351,75 @@ def test_render_accepts_operator_state_path_outside_repo(
     # Only the configured file is trusted, not its neighbours.
     app.text_input[0].set_value(str(sibling)).run()
     assert [e.value for e in app.error] == ["Invalid or unconfined state database path."]
+
+
+# ── Swap-after-check Tests ────────────────────────────────────────────────────
+
+def _swap_after_check(monkeypatch, target: Path, replacement: Path) -> None:
+    """Replace ``target`` with a symlink right after the dashboard has checked it."""
+    import backend.monitoring.streamlit_dashboard as dashboard
+
+    real_check = dashboard._is_safe_regular_file
+
+    def check_then_swap(path, *, root=None):
+        result = real_check(path, root=root)
+        if result and Path(path) == target.resolve() and not target.is_symlink():
+            target.unlink()
+            try:
+                os.symlink(replacement, target)
+            except (OSError, NotImplementedError):
+                pytest.skip("Symlink creation not permitted in this environment")
+        return result
+
+    monkeypatch.setattr(dashboard, "_is_safe_regular_file", check_then_swap)
+
+
+def test_drift_report_swapped_for_outside_symlink_is_not_read(
+    mock_dashboard_env: dict[str, Any], tmp_path: Path, monkeypatch
+):
+    root = mock_dashboard_env["root"]
+    outside = tmp_path / "outside.json"
+    outside.write_text('{"canary": "outside-root"}', encoding="utf-8")
+    target = next(p for p in (root / "drift_report.json", root / "state" / "drift_report.json") if p.exists())
+    _swap_after_check(monkeypatch, target, outside)
+    load_drift_report.clear()
+
+    assert load_drift_report(root=root) == {}
+
+
+@pytest.mark.parametrize("loader", [load_event_log, load_system_meta, load_causal_edges])
+def test_state_db_swapped_for_outside_symlink_is_not_read(
+    loader, mock_dashboard_env: dict[str, Any], tmp_path: Path, monkeypatch
+):
+    root = mock_dashboard_env["root"]
+    db_path = mock_dashboard_env["db_path"]
+    outside = tmp_path / "outside.db"
+    outside.write_bytes(db_path.read_bytes())
+    _swap_after_check(monkeypatch, db_path, outside)
+    loader.clear()
+
+    assert len(loader(db_path, root=root)) == 0
+
+
+def test_state_db_swapped_while_being_opened_is_discarded(
+    mock_dashboard_env: dict[str, Any], tmp_path: Path, monkeypatch
+):
+    root = mock_dashboard_env["root"]
+    db_path = mock_dashboard_env["db_path"]
+    outside = tmp_path / "outside.db"
+    outside.write_bytes(db_path.read_bytes())
+    real_connect = duckdb.connect
+
+    def swap_then_connect(path, *args, **kwargs):
+        if not db_path.is_symlink():
+            db_path.unlink()
+            try:
+                os.symlink(outside, db_path)
+            except (OSError, NotImplementedError):
+                pytest.skip("Symlink creation not permitted in this environment")
+        return real_connect(path, *args, **kwargs)
+
+    monkeypatch.setattr(duckdb, "connect", swap_then_connect)
+    load_system_meta.clear()
+
+    assert load_system_meta(db_path, root=root) == {}

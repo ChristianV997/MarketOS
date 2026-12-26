@@ -1,6 +1,6 @@
 /** Read-only browser client for the canonical-event operator routes. */
 
-import { joinApiPath, resolveApiBaseUrl } from "./apiBase";
+import { apiFetch, ApiRequestError, describeStatus } from "./apiRequest.ts";
 
 export type EventSource = "jsonl" | "supabase_staging";
 
@@ -291,8 +291,6 @@ export interface PublicCommerceRunReport {
   competition_evidence_attempted?: boolean;
 }
 
-const baseUrl = resolveApiBaseUrl();
-
 function queryString(params: EventQueryParams = {}): string {
   const query = new URLSearchParams();
   const allowed: Array<keyof EventQueryParams> = ["workspace_id", "event_type", "aggregate_type", "aggregate_id", "correlation_id", "source", "limit", "offset"];
@@ -304,18 +302,22 @@ function queryString(params: EventQueryParams = {}): string {
 }
 
 async function get<T>(path: string, params?: EventQueryParams): Promise<T> {
-  const response = await fetch(joinApiPath(baseUrl, `${path}${queryString(params)}`), { method: "GET" });
-  if (!response.ok) throw new Error(`Unable to load operator events (${response.status}).`);
+  const response = await apiFetch(`${path}${queryString(params)}`, { method: "GET" });
+  if (!response.ok) {
+    throw new ApiRequestError(response.status, path, `Unable to load operator events (${describeStatus(response.status)}).`);
+  }
   return response.json() as Promise<T>;
 }
 
 async function post<T>(path: string, body: unknown): Promise<T> {
-  const response = await fetch(joinApiPath(baseUrl, path), {
+  const response = await apiFetch(path, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  if (!response.ok) throw new Error(`Unable to run public Commerce MVP test (${response.status}).`);
+  if (!response.ok) {
+    throw new ApiRequestError(response.status, path, `Unable to run public Commerce MVP test (${describeStatus(response.status)}).`);
+  }
   return response.json() as Promise<T>;
 }
 
