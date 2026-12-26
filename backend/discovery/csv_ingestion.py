@@ -87,6 +87,8 @@ def _metadata_exceeds_nesting_depth(value: Any, max_depth: int = MAX_METADATA_NE
 def _record(row: dict[str, str], index: int, parser: str, provenance: dict[str, Any], entity_type: str, entity_name: str, signal: str, value: Any, metadata: dict[str, Any] | None = None) -> EvidenceRecord | None:
     if not entity_name or signal not in KNOWN_SIGNALS:
         return None
+    if isinstance(value, float) and not math.isfinite(value):
+        return None  # inf/nan is not an observation, whichever parser read it
     row_provenance = dict(provenance or {})
     row_provenance.update({"parser_type": parser, "row_number": index + 2, "source_name": row_provenance.get("source_name", "local_import")})
     seed = f"{row_provenance.get('source_name')}:{parser}:{index}:{entity_type}:{entity_name.lower()}:{signal}"
@@ -139,7 +141,8 @@ def parse_reddit_keyword_csv(rows, provenance):
 
 def parse_mercadolibre_snapshot_csv(rows, provenance):
     def build(r):
-        result = [("product", "price_signal", _number(r, "price") or 0, {}), ("product", "competition_proxy", _number(r, "seller_count", "reviews") or 0, {})]
+        result = [("product", "competition_proxy", _number(r, "seller_count", "reviews") or 0, {})]
+        if _number(r, "price") is not None: result.insert(0, ("product", "price_signal", _number(r, "price"), {}))
         if _number(r, "sold_count") is not None: result.append(("product", "demand_proxy", _number(r, "sold_count") or 0, {"explicit_field": "sold_count"}))
         return result
     return _parse(rows, "mercadolibre_snapshot_csv", provenance, build)
@@ -184,7 +187,9 @@ def parse_generic_market_csv(rows, provenance):
         value: Any = raw
         try:
             numeric = float(raw)
-        except ValueError: pass
+        except ValueError:
+            # Only pain_point is a textual observation; other signals must not count unparsed text as evidence.
+            if signal != "pain_point": return []
         else:
             if not math.isfinite(numeric): return []
             value = numeric

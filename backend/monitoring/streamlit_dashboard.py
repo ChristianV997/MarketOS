@@ -12,13 +12,15 @@ import re
 import stat
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import pandas as pd
 import streamlit as st
 
 # Allow imports from repo root
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
+
+from backend.discovery.local_dataset import _read_regular_file  # noqa: E402 — needs the path above
 
 STATE_PATH = os.environ.get("STATE_PATH", "state/state.db")
 REFRESH_INTERVAL = 30  # seconds
@@ -140,6 +142,29 @@ def _is_safe_regular_file(path: Path | str, *, root: Path | str | None = None) -
         return False
 
 
+def _query_state_db(safe_path: Path, query: Callable[[Any], Any]) -> Any:
+    """Run ``query`` on a read-only connection bound to the file that was checked.
+
+    DuckDB can only open by path. The path is pinned with a no-follow descriptor
+    and the result is discarded unless the path still names that same file once
+    DuckDB has opened it. A swap made and undone inside that window is not
+    detected: the state directory must be writable only by the operator.
+    """
+    import duckdb
+
+    fd = os.open(safe_path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        con = duckdb.connect(str(safe_path), read_only=True)
+        try:
+            if not os.path.samestat(os.fstat(fd), os.lstat(safe_path)):
+                raise ValueError("state_path_changed")
+            return query(con)
+        finally:
+            con.close()
+    finally:
+        os.close(fd)
+
+
 # ── data loading ──────────────────────────────────────────────────────────────
 
 @st.cache_data(ttl=REFRESH_INTERVAL)
@@ -153,9 +178,7 @@ def load_event_log(state_path: str | Path, limit: int = 500, *, root: Path | str
         return pd.DataFrame()
 
     try:
-        import duckdb
-        con = duckdb.connect(str(safe_path), read_only=True)
-        df = con.execute(
+        df = _query_state_db(safe_path, lambda con: con.execute(
             f"""
             SELECT id, roas, prediction, error, pred_width, interval_conf,
                    cost, revenue, env_regime, env_trend
@@ -163,8 +186,7 @@ def load_event_log(state_path: str | Path, limit: int = 500, *, root: Path | str
             ORDER BY id DESC
             LIMIT {limit}
             """
-        ).df()
-        con.close()
+        ).df())
         return df.sort_values("id").reset_index(drop=True)
     except Exception:
         st.warning("Could not read event_log from state database.")
@@ -182,12 +204,9 @@ def load_system_meta(state_path: str | Path, *, root: Path | str | None = None) 
         return {}
 
     try:
-        import duckdb
-        con = duckdb.connect(str(safe_path), read_only=True)
-        row = con.execute(
+        row = _query_state_db(safe_path, lambda con: con.execute(
             "SELECT * FROM system_meta ORDER BY saved_at DESC LIMIT 1"
-        ).fetchone()
-        con.close()
+        ).fetchone())
         if row is None:
             return {}
         cols = [
@@ -211,13 +230,9 @@ def load_causal_edges(state_path: str | Path, *, root: Path | str | None = None)
         return pd.DataFrame()
 
     try:
-        import duckdb
-        con = duckdb.connect(str(safe_path), read_only=True)
-        df = con.execute(
+        return _query_state_db(safe_path, lambda con: con.execute(
             "SELECT parent, child, weight FROM graph_edges ORDER BY ABS(weight) DESC LIMIT 20"
-        ).df()
-        con.close()
-        return df
+        ).df())
     except Exception:
         return pd.DataFrame()
 
@@ -233,8 +248,10 @@ def load_drift_report(*, root: Path | str | None = None) -> dict[str, Any]:
             continue
         if _is_safe_regular_file(candidate_path, root=base_root):
             try:
-                with open(candidate_path, encoding="utf-8") as f:
-                    return json.load(f)
+                # Opened component by component without following links, so a
+                # symlink swapped in after the check above is refused.
+                data = _read_regular_file(str(candidate_path), root=str(base_root))
+                return json.loads(data.decode("utf-8"))
             except Exception:
                 pass
     return {}
