@@ -321,25 +321,32 @@ def _receipt_time(value: str) -> datetime:
         raise ReviewUnavailable("review_time_invalid") from None
 
 
-def _require_latest_campaign_budget(original: Event, disposition: Event,
-                                    repository: EventRepository) -> None:
+def _require_latest_campaign_budget(
+    original: Event, candidate: Event, repository: EventRepository, *,
+    observation: bool = False,
+) -> None:
     """Check the local append history, not the proposal-specific receipt slot.
 
     Capture time, not review creation time, orders evidence. A later review
     of an old snapshot cannot revive it. Equal-time distinct commitments are
-    ambiguous and fail closed. Exact historical retries use the prefix before
-    the existing disposition, so replay never creates a new selection.
+    ambiguous and fail closed. Only an exact historical retry uses the prefix
+    before its existing receipt; every new receipt checks the current history.
     """
     details = original.payload["details"]
     keys = ("platform", "ad_account_ref", "campaign_id")
     campaign_key = tuple(details[key] for key in keys)
-    captured = _receipt_time(details["budget_captured_at"])
-    snapshot_hash = details["budget_snapshot_hash"]
-    existing = repository.get(disposition.event_id)
-    retry = existing is not None and existing.replay_hash() == disposition.replay_hash()
+    capture = candidate.payload if observation else details
+    captured = _receipt_time(capture["budget_captured_at"])
+    snapshot_hash = capture["budget_snapshot_hash"]
+    existing = repository.get(candidate.event_id)
+    retry = existing is not None and existing.replay_hash() == candidate.replay_hash()
+    if observation and existing is not None and not retry:
+        raise ReviewUnavailable("review_receipt_conflict")
 
     for event in repository.replay():
-        if retry and event.event_id == disposition.event_id:
+        if retry and event.event_id == candidate.event_id:
+            if event.workspace_id != candidate.workspace_id or event.replay_hash() != candidate.replay_hash():
+                raise ReviewUnavailable("review_receipt_conflict")
             return
         if event.workspace_id != original.workspace_id or event.source != _VERSION:
             continue
@@ -368,7 +375,7 @@ def _require_latest_campaign_budget(original: Event, disposition: Event,
             raise ReviewUnavailable("review_disposition_evidence_unverifiable")
         observed = _receipt_time(at)
         if observed > captured or (observed == captured and commitment != snapshot_hash):
-            raise ReviewUnavailable("review_disposition_superseded")
+            raise ReviewUnavailable("review_observation_superseded" if observation else "review_disposition_superseded")
     if retry:
         # A get() without a matching replay entry cannot establish history.
         raise ReviewUnavailable("review_disposition_evidence_unverifiable")
@@ -545,6 +552,10 @@ def record_campaign_budget_observation(
             "execution_authorized": False, "review_only": True, "provider_mutations": False,
         },
     )
+    # Reconstructing the disposition validates its historical prefix only.
+    # A new observation must independently check the entire current campaign
+    # history; an exact retry remains bound to its original append prefix.
+    _require_latest_campaign_budget(original.event, event, repository, observation=True)
     receipt = _record(event, repository)
     assert receipt is not None
     return RecordedReviewEvent(event, receipt)
