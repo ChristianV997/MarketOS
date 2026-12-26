@@ -7,13 +7,23 @@ onboarding is still future SaaS-lite work — see docs/SERVICE_MODULES.md.
 """
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from fastapi import APIRouter
+from fastapi.responses import JSONResponse
 
 from services.reporting import json_safe
 
+_log = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/api/services")
+
+
+def _service_failure_response(operation: str, exc: BaseException) -> JSONResponse:
+    """Return a stable server-error contract without reflecting exception data."""
+    _log.error("%s failed error_type=%s", operation, type(exc).__name__)
+    return JSONResponse(status_code=500, content={"error": "service_unavailable"})
 
 
 def _resolve_workspace(name: str | None):
@@ -34,7 +44,7 @@ def _resolve_workspace(name: str | None):
 def product_audit(product: str, category: str = "general", price: float | None = None, workspace: str | None = None):
     """Product & category opportunity audit. Never raises — the underlying
     service function is itself never-raise; any unexpected failure here
-    surfaces as a structured error dict, not a 500 with a stack trace."""
+    surfaces as a stable 500 response without exception details."""
     from services.product_research.audit import run_product_audit
     try:
         result, envelope = run_product_audit(
@@ -42,7 +52,7 @@ def product_audit(product: str, category: str = "general", price: float | None =
         )
         return json_safe({"result": result.to_dict(), "experiment_id": envelope.experiment_id})
     except Exception as exc:  # noqa: BLE001
-        return {"error": str(exc)}
+        return _service_failure_response("product_audit", exc)
 
 
 @router.post("/ecommerce-operator")
@@ -63,8 +73,9 @@ def ecommerce_operator(
     """Launch readiness + ledger-derived contribution profit + kill/scale
     decision for one product, delegating to the same functions
     marketos.cli's `services ecommerce-operator` subcommand calls — one
-    code path, not two. Never raises for the same reason as the routes
-    above: this only produces a decision/readiness verdict (see
+    code path, not two. Unexpected failures use the same stable error
+    response as the routes above: this only produces a decision/readiness
+    verdict (see
     docs/LIVE_MODE_SAFETY.md) and doesn't execute anything live itself."""
     from services.ecommerce_operator.experiment import create_commerce_experiment
     from services.ecommerce_operator.launch_guard import evaluate_launch_readiness
@@ -93,7 +104,7 @@ def ecommerce_operator(
             "experiment_id": envelope.experiment_id,
         })
     except Exception as exc:  # noqa: BLE001
-        return {"error": str(exc)}
+        return _service_failure_response("ecommerce_operator", exc)
 
 
 @router.post("/unit-economics")
@@ -101,8 +112,7 @@ def unit_economics(
     product: str, cost: float, price: float, shipping: float = 0.0,
     category: str = "general", geo: str | None = None, workspace: str | None = None,
 ):
-    """Unit economics diagnostic. Never raises for the same reason as
-    product_audit above."""
+    """Unit economics diagnostic with a stable unexpected-failure response."""
     from services.unit_economics.analyzer import run_unit_economics
     try:
         result, envelope = run_unit_economics(
@@ -111,7 +121,7 @@ def unit_economics(
         )
         return json_safe({"result": result.to_dict(), "experiment_id": envelope.experiment_id})
     except Exception as exc:  # noqa: BLE001
-        return {"error": str(exc)}
+        return _service_failure_response("unit_economics", exc)
 
 
 @router.post("/creative-growth")
@@ -125,7 +135,7 @@ def creative_growth(product: str, category: str = "general", workspace: str | No
         )
         return json_safe({"result": result.to_dict(), "experiment_id": envelope.experiment_id})
     except Exception as exc:  # noqa: BLE001
-        return {"error": str(exc)}
+        return _service_failure_response("creative_growth", exc)
 
 
 @router.post("/customer-intelligence")
@@ -143,7 +153,7 @@ def customer_intelligence(
         )
         return json_safe({"result": result.to_dict(), "experiment_id": envelope.experiment_id})
     except Exception as exc:  # noqa: BLE001
-        return {"error": str(exc)}
+        return _service_failure_response("customer_intelligence", exc)
 
 
 @router.post("/digital-product")
@@ -164,7 +174,7 @@ def digital_product(
         )
         return json_safe({"result": result.to_dict(), "experiment_id": envelope.experiment_id})
     except Exception as exc:  # noqa: BLE001
-        return {"error": str(exc)}
+        return _service_failure_response("digital_product", exc)
 
 
 @router.post("/sales-automation")
@@ -190,7 +200,7 @@ def sales_automation(
             "commercial_status": envelope.outputs.get("commercial_status"),
         })
     except Exception as exc:  # noqa: BLE001
-        return {"error": str(exc)}
+        return _service_failure_response("sales_automation", exc)
 
 
 @router.post("/profit-stack-advisor")
@@ -222,4 +232,4 @@ def profit_stack_advisor(
         )
         return json_safe({"result": result.to_dict(), "experiment_id": envelope.experiment_id})
     except Exception as exc:  # noqa: BLE001
-        return {"error": str(exc)}
+        return _service_failure_response("profit_stack_advisor", exc)
