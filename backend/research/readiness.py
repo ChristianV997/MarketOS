@@ -27,7 +27,7 @@ SOURCE_SPECS: tuple[ResearchSourceSpec, ...] = (
     ResearchSourceSpec(
         "tiktok_organic",
         "FF_RESEARCH_SOURCE_TIKTOK_ORGANIC",
-        credential_env=("TIKTOK_ACCESS_TOKEN", "TIKTOK_ADVERTISER_ID"),
+        evidence_mode="unavailable",
     ),
 )
 
@@ -78,9 +78,11 @@ def source_readiness(
         status, reason = "disabled", "global_flag_disabled"
     elif not source_flag:
         status, reason = "disabled", "source_flag_disabled"
+    elif spec.evidence_mode == "unavailable":
+        status, reason = "unavailable", "no_approved_live_source"
     elif missing:
         status, reason = "missing_credentials", "required_credentials_missing"
-    elif credentials is not None and credentials.configured and not credentials.loaded:
+    elif spec.credential_env and credentials is not None and credentials.configured and not credentials.loaded:
         status, reason = "degraded", "credential_store_unavailable"
     item: dict[str, Any] = {
         "name": name,
@@ -145,8 +147,10 @@ def source_reliability(
             fresh = (now - observed.astimezone(timezone.utc)).total_seconds() <= max_age_hours * 3600
         except ValueError:
             fresh = False
+    spec = _spec_for(name)
     reliable = (
-        len(successful_runs) >= required_runs
+        (spec is None or spec.evidence_mode != "unavailable")
+        and len(successful_runs) >= required_runs
         and len(quality_checks) == required_runs
         and all(check["minimum_records"] and check["rejection_rate_ok"] for check in quality_checks)
         and int((summary or {}).get("record_count", 0) or 0) >= minimum_records
