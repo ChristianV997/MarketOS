@@ -17,6 +17,7 @@ PROFILE_CREATE = "client_profile:create"
 PROFILE_UPDATE = "client_profile:update"
 CREDENTIAL_WRITE = "setup_credential:write"
 CREDENTIAL_TEST = "setup_credential:test"
+EVENT_STREAM_READ = "event_stream:read"
 # The canonical event spine is internal operator evidence; client viewers never read or write it.
 CANONICAL_EVENT_READ = "canonical_event:read"
 CANONICAL_EVENT_WRITE = "canonical_event:write"
@@ -38,6 +39,7 @@ ROLE_PERMISSIONS: Mapping[str, frozenset[str]] = {
             CANONICAL_EVENT_WRITE,
             RUNTIME_CONTROL_WRITE,
             COMMERCE_EXECUTION_WRITE,
+            EVENT_STREAM_READ,
         }
     ),
 }
