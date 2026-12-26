@@ -72,18 +72,27 @@ def _server_jsonl_path() -> Path | None:
     return path if ARTIFACTS in path.parents else None
 
 
+def _stable_observation(event) -> dict:
+    """Return event content without the fields that legitimately vary between runs."""
+    data = event.to_dict()
+    data["payload"] = {key: value for key, value in data["payload"].items() if key not in {"rank", "score"}}
+    data["metadata"] = {key: value for key, value in data["metadata"].items() if key != "cache_status"}
+    return data
+
+
 def _append_public_run_events(repository: EventRepository, events: list, skipped: set[str], conflicts: set[str]) -> None:
     """Attempt every event so one repeated or conflicting ID cannot drop the rest.
 
-    A public observation already stored for this workspace keeps its first
-    version, because rank and cache status vary between runs. Any other identity
-    conflict is collected for the caller; stored rows are never overwritten.
+    A stored public observation that differs only in rank, score or cache status
+    keeps its first version. Any other difference under the same ID is collected
+    for the caller; stored rows are never overwritten.
     """
     for event in events:
         if event.event_type == "public_signal_observed":
             stored = repository.get(event.event_id)
-            if stored is not None and stored.workspace_id == event.workspace_id:
-                skipped.add(event.event_id)
+            if stored is not None:
+                unchanged = _stable_observation(stored) == _stable_observation(event)
+                (skipped if unchanged else conflicts).add(event.event_id)
                 continue
         try:
             repository.append(event)

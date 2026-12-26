@@ -1,5 +1,7 @@
 from types import SimpleNamespace
 
+import pytest
+
 from api.routes import commerce_mvp
 from backend.events.repository import InMemoryEventRepository, JsonlEventRepository
 
@@ -225,3 +227,29 @@ def test_repeat_run_to_supabase_target_skips_stored_observations(monkeypatch, tm
     assert report["status"] == "succeeded"
     assert report["write_targets"] == ["supabase_staging"]
     assert len(report["skipped_event_ids"]) == 2
+
+
+@pytest.mark.parametrize("changed", [
+    "<description>Updated summary</description>",
+    "<pubDate>Tue, 06 Jan 2026 10:00:00 GMT</pubDate>",
+    "<source>Another Publisher</source>",
+])
+def test_repeat_run_with_changed_content_is_reported_not_skipped(monkeypatch, tmp_path, changed):
+    feed, run, stored = _repeatable_public_run(monkeypatch, tmp_path)
+    run()
+    first = stored()
+    changed_id = next(key for key, event in first.items()
+                      if event.event_type == "public_signal_observed" and event.payload["title"].startswith("alpha"))
+
+    # Same title and link, so the same event ID, but different observed content.
+    original = feed["xml"]
+    pub_date = "<pubDate>Mon, 05 Jan 2026 10:00:00 GMT</pubDate>"
+    feed["xml"] = original.replace(pub_date, changed if changed.startswith("<pubDate>") else pub_date + changed, 1)
+    assert feed["xml"] != original
+    report = run()
+
+    assert report["status"] == "blocked"
+    assert changed_id in report["conflicting_event_ids"]
+    assert changed_id not in report.get("skipped_event_ids", [])
+    assert report["skipped_event_ids"] == [key for key in _public_ids(first) if key != changed_id]
+    assert stored()[changed_id] == first[changed_id]
