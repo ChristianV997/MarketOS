@@ -472,6 +472,7 @@ def test_whole_campaign_coverage_requires_exact_independent_review(campaign_revi
 
 @pytest.mark.parametrize("source_type", [
     "fixture_export", "synthetic_review", "FixtureExport", "SYNTHETIC-REVIEW",
+    "fixtureexport", "syntheticdata", "partnerfixtureexport", "syntheticreview",
     "simulated_export", "demo_export", "test_review", "assumed_export",
 ])
 @pytest.mark.parametrize("reference_kind", ["budget", "coverage"])
@@ -495,6 +496,79 @@ def test_sealed_budget_and_coverage_reject_nonreviewable_sources(
         "current_budget_unverified_stale_or_scope_mismatch" if reference_kind == "budget"
         else "campaign_product_coverage_unverified"
     ]
+
+
+@pytest.mark.parametrize("role", ["payments", "spend", "claims", "refunds"])
+def test_source_review_cannot_predate_source_capture(campaign_review_fixture, role):
+    from services.ecommerce_operator.reviewed_events import source_review_hash
+
+    request = campaign_review_fixture()
+    reviews = dict(request.source_reviews)
+    review = reviews[role]
+    # Both instants are otherwise fresh and after period close; reseal the
+    # manifest so that only chronological ordering is under test.
+    review = replace(review, source_reference=replace(
+        review.source_reference, captured_at="2026-10-15T07:00:00Z"))
+    reviews[role] = replace(review, review_reference=replace(
+        review.review_reference, snapshot_hash=source_review_hash(role, review)))
+    result = _decision(replace(request, source_reviews=reviews))
+    assert result["blockers"] == ["stale_or_unverified_campaign_source"]
+    assert result["action"] == "maintain"
+    assert result["execution_authorized"] is False
+
+
+def test_source_review_accepts_equal_instants_with_different_offsets(campaign_review_fixture):
+    from services.ecommerce_operator.reviewed_events import source_review_hash
+
+    request = campaign_review_fixture()
+    reviews = dict(request.source_reviews)
+    review = reviews["payments"]
+    review = replace(review, source_reference=replace(
+        review.source_reference, captured_at="2026-10-15T08:00:00+02:00"))
+    reviews["payments"] = replace(review, review_reference=replace(
+        review.review_reference, snapshot_hash=source_review_hash("payments", review)))
+    assert _decision(replace(request, source_reviews=reviews))["action"] == "scale_up"
+
+
+@pytest.mark.parametrize("reference", ["source_reference", "review_reference"])
+@pytest.mark.parametrize("source_type", ["fixtureexport", "syntheticdata"])
+def test_event_manifests_reject_compound_non_evidence_labels(
+    campaign_review_fixture, reference, source_type,
+):
+    from services.ecommerce_operator.reviewed_events import source_review_hash
+
+    request = campaign_review_fixture()
+    reviews = dict(request.source_reviews)
+    review = reviews["payments"]
+    review = replace(review, **{reference: replace(getattr(review, reference), source_type=source_type)})
+    reviews["payments"] = replace(review, review_reference=replace(
+        review.review_reference, snapshot_hash=source_review_hash("payments", review)))
+    result = _decision(replace(request, source_reviews=reviews))
+    assert result["blockers"] == ["stale_or_unverified_campaign_source"]
+    assert result["execution_authorized"] is False
+
+
+@pytest.mark.parametrize("source_type", ["fixtureexport", "syntheticdata"])
+def test_row_evidence_rejects_compound_non_evidence_labels(campaign_review_fixture, source_type):
+    from services.ecommerce_operator.reviewed_events import source_review_hash
+
+    request = campaign_review_fixture()
+    events = list(request.events)
+    original = next(event for event in events if event.event_type == "PaymentCaptured")
+    row_ref = dict(original.payload["evidence_ref"], source_type=source_type)
+    changed = replace(original, payload=dict(original.payload, evidence_ref=row_ref))
+    events[events.index(original)] = changed
+    reviews = dict(request.source_reviews)
+    review = reviews["payments"]
+    review = replace(review, event_hashes=tuple(
+        (event_id, changed.replay_hash() if event_id == original.event_id else digest)
+        for event_id, digest in review.event_hashes))
+    reviews["payments"] = replace(review, review_reference=replace(
+        review.review_reference, snapshot_hash=source_review_hash("payments", review)))
+    result = _decision(replace(request, events=tuple(events), source_reviews=reviews))
+    assert result["action"] == "maintain"
+    assert result["profit"] is None
+    assert result["execution_authorized"] is False
 
 
 def test_elapsed_maturation_without_reviewed_post_period_costs_cannot_move_budget(campaign_review_fixture):

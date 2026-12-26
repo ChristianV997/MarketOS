@@ -161,15 +161,7 @@ def _aware(value: datetime) -> bool:
     return isinstance(value, datetime) and value.tzinfo is not None and value.utcoffset() is not None
 
 
-def _valid_reference(ref: EvidenceRef, as_of: datetime, *, earliest: datetime,
-                     reviewed: bool = True) -> bool:
-    acceptable = {"verified"} if reviewed else {"observed", "verified"}
-    if (not isinstance(ref, EvidenceRef) or ref.evidence_state not in acceptable
-            or (reviewed and not ref.human_confirmed)
-            or ref.source_type.lower() in {"unknown", "fixture", "synthetic", "simulated"}
-            or not ref.document_ref.strip() or len(ref.snapshot_hash) != 64
-            or any(c not in "0123456789abcdef" for c in ref.snapshot_hash)):
-        return False
+def _campaign_reviewable_source_type(source_type: str) -> bool:
     # Use the same source policy as the reviewed-event builder. A sealed
     # receipt and human-confirmed flags cannot upgrade fixture-derived data.
     # Without the composed dependency, fail closed rather than guessing.
@@ -177,7 +169,23 @@ def _valid_reference(ref: EvidenceRef, as_of: datetime, *, earliest: datetime,
         from services.ecommerce_operator.contribution_profit import _reviewable_source_type
     except ImportError:
         return False
-    if not _reviewable_source_type(ref.source_type):
+    if not _reviewable_source_type(source_type):
+        return False
+    # The canonical classifier tokenizes delimiters and camel case, but
+    # lowercase concatenations such as fixtureexport remain one token.
+    # Veto these known non-evidence markers even inside a compound label.
+    return not any(marker in source_type.casefold() for marker in ("fixture", "synthetic"))
+
+
+def _valid_reference(ref: EvidenceRef, as_of: datetime, *, earliest: datetime,
+                     reviewed: bool = True) -> bool:
+    acceptable = {"verified"} if reviewed else {"observed", "verified"}
+    if (not isinstance(ref, EvidenceRef) or ref.evidence_state not in acceptable
+            or not _campaign_reviewable_source_type(ref.source_type)
+            or not ref.document_ref.strip() or len(ref.snapshot_hash) != 64
+            or any(c not in "0123456789abcdef" for c in ref.snapshot_hash)):
+        return False
+    if reviewed and not ref.human_confirmed:
         return False
     try:
         captured = datetime.fromisoformat(ref.captured_at.replace("Z", "+00:00"))
@@ -185,6 +193,18 @@ def _valid_reference(ref: EvidenceRef, as_of: datetime, *, earliest: datetime,
         return _aware(captured) and _aware(expires) and earliest <= captured <= as_of < expires
     except (AttributeError, ValueError, TypeError, OverflowError):
         return False
+
+
+def _valid_review_pair(source: EvidenceRef, reviewer: EvidenceRef, as_of: datetime,
+                       *, earliest: datetime) -> bool:
+    if not (_valid_reference(source, as_of, earliest=earliest, reviewed=False)
+            and _valid_reference(reviewer, as_of, earliest=earliest)):
+        return False
+    # Both timestamps have already been validated as aware instants. A review
+    # cannot attest to a source export that had not yet been captured.
+    captured = datetime.fromisoformat(source.captured_at.replace("Z", "+00:00"))
+    reviewed = datetime.fromisoformat(reviewer.captured_at.replace("Z", "+00:00"))
+    return captured <= reviewed
 
 
 def _budget_hash_matches(budget: ReviewedCampaignBudget) -> bool:
@@ -324,8 +344,8 @@ def review_campaign_budget(request: CampaignBudgetReviewRequest) -> dict[str, An
         for review in reviews.values():
             if review.scope != product_scope or review.campaign_key != scope.campaign_key:
                 return hold("source_review_campaign_scope_mismatch")
-            if not (_valid_reference(review.source_reference, as_of, earliest=scope.period_close, reviewed=False)
-                    and _valid_reference(review.review_reference, as_of, earliest=scope.period_close)):
+            if not _valid_review_pair(review.source_reference, review.review_reference, as_of,
+                                      earliest=scope.period_close):
                 return hold("stale_or_unverified_campaign_source")
         # Every event must carry explicit campaign identity, not merely share
         # a product or be selected via a provider's reported ROAS.
@@ -334,6 +354,14 @@ def review_campaign_budget(request: CampaignBudgetReviewRequest) -> dict[str, An
                     or tuple(event.payload.get(key) for key in ("platform", "ad_account_ref", "campaign_id"))
                     != scope.campaign_key):
                 return hold("campaign_event_scope_mismatch")
+            # The canonical builder also checks row evidence, but its label
+            # tokenizer has the same compound-label gap as the manifest.
+            try:
+                row_ref = EvidenceRef.from_dict(event.payload["evidence_ref"])
+            except (KeyError, TypeError, ValueError):
+                return hold("reviewed_campaign_event_reconciliation_failed")
+            if not _campaign_reviewable_source_type(row_ref.source_type):
+                return hold("reviewed_campaign_event_reconciliation_failed")
         aggregation = build_reviewed_event_statement(
             product_scope, events, reviews, campaign_key=scope.campaign_key,
         )
