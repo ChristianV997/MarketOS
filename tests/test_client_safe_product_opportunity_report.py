@@ -300,7 +300,7 @@ def test_secret_shaped_and_absolute_path_product_text_is_rejected(tmp_path: Path
 
 @pytest.mark.parametrize("name", [
     "Cookie cutter set", "Strategy board game", "Writing prompt cards", "Arcade token holder",
-    "Ring bearer pillow", "Salt / pepper grinder", "SK-II facial essence",
+    "Ring bearer pillow", "Salt / pepper grinder", "SK-II facial essence", "Class set of desk lamps",
 ])
 def test_ordinary_product_names_do_not_trigger_secret_boundary(tmp_path: Path, name: str) -> None:
     workspace, registry = registered_workspace(tmp_path)
@@ -329,6 +329,30 @@ def test_reserved_word_candidate_ids_remain_in_report_with_opaque_export_ref(
     assert "candidate_id" not in exported
     assert exported["candidate_id_redacted"] is True
     assert isinstance(exported["candidate_ref"], str)
+
+
+def test_ranked_candidate_ids_use_the_same_opaque_id_boundary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace, registry = registered_workspace(tmp_path)
+    source = payload()
+    source["candidates"][0]["candidate_id"] = "token-holder"
+    model = report_module.build_owner_opportunity_read_model(
+        "evaluate", source, workspace=workspace, registry=registry
+    ).to_dict()
+    model["ranked_candidate_ids"] = ["token-holder"]
+    monkeypatch.setattr(
+        report_module,
+        "build_owner_opportunity_read_model",
+        lambda *args, **kwargs: SimpleNamespace(to_dict=lambda: model),
+    )
+
+    result = build_client_safe_product_opportunity_report(
+        "evaluate", source, workspace=workspace, registry=registry
+    )
+
+    assert result.report["ranked_candidate_ids"] == ["token-holder"]
+    assert "candidate_id" not in result.export.payload["evidence_required"][0]
 
 
 @pytest.mark.parametrize("candidate_id", ["sk_live_canary123"])

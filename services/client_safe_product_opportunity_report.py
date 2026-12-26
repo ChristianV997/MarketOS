@@ -46,8 +46,9 @@ _INTERNAL_VALUE = re.compile(
     r"|pricing[_ -]note|upsell[_ -]note|agent[_ -]instruction)"
 )
 _CODE_SHAPED_VALUE = re.compile(
-    r"(?im)^\s*(?:(?:async\s+)?def|class|import|from|"
-    r"(?:export\s+)?(?:async\s+)?function)\s+\w+"
+    r"(?im)^\s*(?:(?:async\s+)?def\s+\w+\s*\(|class\s+\w+(?:\s*\([^)]*\))?\s*:"
+    r"|import\s+\w+|from\s+[\w.]+\s+import\s+"
+    r"|(?:export\s+)?(?:async\s+)?function\s+\w+\s*\()"
     r"|^\s*(?:export\s+)?(?:const|let|var)\s+\w+\s*="
 )
 _SENSITIVE_KEY = re.compile(
@@ -73,6 +74,7 @@ _TRUSTOS_ID_COLLISION_MARKERS = (
     "agent_instruction",
 )
 _DISPLAY_TEXT_FIELDS = frozenset({"candidate_id", "name", "category"})
+_CANDIDATE_ID_FIELDS = frozenset({"candidate_id", "ranked_candidate_ids"})
 
 _PILLAR_AREAS = {
     "marketplace": frozenset({"market", "marketplace", "demand"}),
@@ -144,7 +146,7 @@ def _reject_leaked_values(
         for child in value:
             _reject_leaked_values(child, other_workspace_ids, field_name=field_name)
     elif isinstance(value, str):
-        if field_name == "candidate_id" and _SAFE_CANDIDATE_ID.fullmatch(value):
+        if field_name in _CANDIDATE_ID_FIELDS and _SAFE_CANDIDATE_ID.fullmatch(value):
             if _LEAKED_VALUE.search(value) or any(
                 workspace_id in value.lower() for workspace_id in other_workspace_ids
             ):
@@ -357,6 +359,8 @@ def _trustos_boundary_view(value: Any, *, candidate_record: bool = False) -> Any
         for key, child in value.items():
             if candidate_record and key in _DISPLAY_TEXT_FIELDS:
                 projected[key] = "[display text]"
+            elif key == "ranked_candidate_ids" and isinstance(child, (list, tuple)):
+                projected[key] = ["[candidate id]" for _ in child]
             else:
                 projected[key] = _trustos_boundary_view(
                     child, candidate_record=key == "candidates"
