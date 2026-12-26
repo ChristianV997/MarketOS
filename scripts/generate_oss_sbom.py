@@ -42,7 +42,11 @@ def _declared_requirements() -> list[dict[str, str]]:
     root = Path(__file__).parents[1]
     records: list[dict[str, str]] = []
     pattern = re.compile(r"^([A-Za-z0-9_.-]+)\s*(.*)$")
-    for filename in ("requirements.txt", "requirements-oss-agents.txt", "requirements-security.txt"):
+    for filename in (
+        "requirements.txt",
+        "requirements-oss-agents.txt",
+        "requirements-security.txt",
+    ):
         path = root / filename
         if not path.exists():
             continue
