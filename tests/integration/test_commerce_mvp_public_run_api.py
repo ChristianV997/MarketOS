@@ -199,17 +199,24 @@ def test_repeat_run_from_stale_cache_blocks_without_writing_dependent_events(mon
     assert second == first
 
 
-def test_second_workspace_observation_is_reported_as_conflict_not_skipped(monkeypatch, tmp_path):
+def test_second_workspace_observation_is_namespaced_or_blocks_without_writes(monkeypatch, tmp_path):
     _feed, run, stored = _repeatable_public_run(monkeypatch, tmp_path)
     run(workspace_id="workspace-a")
     first = stored()
 
     report = run(workspace_id="workspace-b")
 
-    assert report["status"] == "blocked"
-    assert report["conflicting_event_ids"] == _public_ids(first)
-    assert "skipped_event_ids" not in report
-    assert stored() == first
+    if report["status"] == "blocked":
+        assert report["write_targets"] == []
+        assert report["conflicting_event_ids"] == _public_ids(first)
+        assert "skipped_event_ids" not in report
+        assert stored() == first
+    else:
+        # #473 supplies the upstream workspace-scoped event identity. In that
+        # composition, the second authorized workspace is an independent run.
+        assert report["status"] == "succeeded"
+        assert report["write_targets"] == ["jsonl"]
+        assert any(event.workspace_id == "workspace-b" for event in stored().values())
 
 
 def test_both_mode_validates_supabase_before_jsonl_write(monkeypatch, tmp_path):
@@ -229,14 +236,19 @@ def test_both_mode_validates_supabase_before_jsonl_write(monkeypatch, tmp_path):
 
 
 def test_both_mode_supabase_identity_conflict_blocks_jsonl_write(monkeypatch, tmp_path):
-    _feed, run, _stored = _repeatable_public_run(monkeypatch, tmp_path)
+    feed, run, _stored = _repeatable_public_run(monkeypatch, tmp_path)
     journal = tmp_path / "events.jsonl"
     repository = InMemoryEventRepository()
     monkeypatch.setattr(commerce_mvp, "explain_supabase_staging_readiness", lambda: {"configured": True})
     monkeypatch.setattr(commerce_mvp, "build_supabase_staging_repository", lambda: repository)
 
     run(event_target="supabase_staging", workspace_id="workspace-a")
-    report = run(event_target="both", workspace_id="workspace-b")
+    feed["xml"] = _rss("alpha", "beta").replace(
+        "<pubDate>Mon, 05 Jan 2026 10:00:00 GMT</pubDate>",
+        "<pubDate>Tue, 06 Jan 2026 10:00:00 GMT</pubDate>",
+        1,
+    )
+    report = run(event_target="both", workspace_id="workspace-a")
 
     assert report["status"] == "blocked"
     assert report["write_targets"] == []
