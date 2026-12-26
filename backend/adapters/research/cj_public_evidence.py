@@ -147,14 +147,8 @@ def _degraded(
     )
 
 
-def _validate_public_url(url: str) -> str:
-    """Return the validated hostname, or raise ValueError/PermissionError.
-
-    Only the two selected supplier hosts are accepted. The hostname must
-    match exactly: a suffix or subdomain is not the allowlisted site.
-    Credentials, cleartext, and non-443 ports are rejected. DNS is checked
-    for the host that will actually be contacted, not for the raw input.
-    """
+def _validate_url_structure(url: str) -> str:
+    """Validate the fixed supplier origin without performing DNS."""
     parsed = urlparse(url)
     if parsed.scheme not in {"http", "https"}:
         raise ValueError("evidence URL must be https")
@@ -165,26 +159,41 @@ def _validate_public_url(url: str) -> str:
         raise PermissionError("host is not the selected Phase 1 supplier source")
     if parsed.scheme != "https":
         raise ValueError("evidence URL must be https")
+    return hostname
+
+
+def _validate_public_url(url: str) -> str:
+    """Live DNS preflight for the constant origin; fail closed on every address."""
+    hostname = _validate_url_structure(url)
+    # The request is rebuilt to connect to this exact origin regardless of
+    # which of the two allowed input hostnames was supplied.
     connect_host = "www.cjdropshipping.com"
     try:
         infos = socket.getaddrinfo(connect_host, 443)
     except socket.gaierror as exc:
         raise PermissionError("could not resolve evidence host") from exc
+    if not infos:
+        raise PermissionError("could not resolve evidence host")
     for info in infos:
-        addr = info[4][0]
-        ip = ipaddress.ip_address(addr)
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
+        try:
+            ip = ipaddress.ip_address(info[4][0])
+        except (IndexError, TypeError, ValueError) as exc:
+            raise PermissionError("invalid address for evidence host") from exc
+        if (not ip.is_global or ip.is_private or ip.is_loopback or ip.is_link_local
+                or ip.is_reserved or ip.is_multicast or ip.is_unspecified):
             raise PermissionError("evidence host resolves to a disallowed network")
     return hostname
 
 
-def _safe_request_url(url: str) -> str:
-    """Rebuild a request URL whose host is the constant supplier origin."""
-    _validate_public_url(url)
+def _safe_request_url(url: str, *, dry_run: bool = False) -> str:
+    """Rebuild the fixed supplier request; dry-run never resolves DNS."""
+    _validate_url_structure(url)
     parsed = urlparse(url)
     path = parsed.path or "/"
     if not path.startswith("/") or path.startswith("//") or "\\" in path or "\r" in url or "\n" in url:
         raise PermissionError("evidence URL target is not allowed")
+    if not dry_run:
+        _validate_public_url(url)
     safe = "https://www.cjdropshipping.com" + path
     if parsed.query:
         safe += "?" + parsed.query
@@ -399,7 +408,7 @@ def fetch_product_evidence(url: str, *, context: SidecarContext) -> CJProductEvi
     degraded (all fields "unavailable") on any rejection, block, or
     failure, so callers never need a special error path."""
     try:
-        safe_url = _safe_request_url(url)
+        safe_url = _safe_request_url(url, dry_run=context.dry_run)
     except (ValueError, PermissionError) as exc:
         return _degraded(url, reason=f"rejected:{exc}")
     if context.dry_run:
@@ -464,7 +473,7 @@ def discover_candidate_urls(query: str, *, context: SidecarContext, max_results:
     """
     search_url = build_search_url(query)
     try:
-        safe_url = _safe_request_url(search_url)
+        safe_url = _safe_request_url(search_url, dry_run=context.dry_run)
     except (ValueError, PermissionError):
         return []
     if context.dry_run:

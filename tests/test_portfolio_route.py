@@ -5,11 +5,12 @@ verify the boundary response without running providers, simulation jobs, or
 live portfolio work.
 """
 
-import json
 import sys
 import types
 
 import pytest
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 
 from api.routes import portfolio as portfolio_routes
 
@@ -26,18 +27,30 @@ def test_portfolio_failure_is_unavailable_without_reflecting_exception(
     portfolio_engine.top_products = lambda *, n: []
     monkeypatch.setitem(sys.modules, "backend.decision.portfolio_engine", portfolio_engine)
 
-    result = portfolio_routes.portfolio()
+    with pytest.raises(HTTPException) as exc_info:
+        portfolio_routes.portfolio()
 
     assert "portfolio_allocation_unavailable" in caplog.text
     assert "RuntimeError" in caplog.text
-    assert result == {
+    assert "secret-path" not in caplog.text
+    assert exc_info.value.status_code == 503
+    assert exc_info.value.detail == {
         "status": "unavailable",
         "error": "portfolio_unavailable",
-        "allocations": {},
-        "top_products": [],
     }
-    assert "secret-path" not in json.dumps(result)
-    assert "canary-token" not in json.dumps(result)
+
+    app = FastAPI()
+    app.include_router(portfolio_routes.router)
+    response = TestClient(app).get("/portfolio")
+    assert response.status_code == 503
+    assert response.json() == {
+        "detail": {
+            "status": "unavailable",
+            "error": "portfolio_unavailable",
+        }
+    }
+    assert "secret-path" not in response.text
+    assert "canary-token" not in response.text
 
 
 def test_portfolio_success_schema_is_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -96,18 +109,27 @@ def test_opportunities_failure_is_unavailable_and_bounded(
         ),
     )
 
-    result = portfolio_routes.opportunities(limit=100)
+    with pytest.raises(HTTPException) as exc_info:
+        portfolio_routes.opportunities(limit=100)
 
     assert "opportunities_unavailable" in caplog.text
     assert "RuntimeError" in caplog.text
-    assert result == {
+    assert "/private/server/path" not in caplog.text
+    assert exc_info.value.status_code == 503
+    assert exc_info.value.detail == {
         "status": "unavailable",
         "error": "opportunities_unavailable",
-        "count": 0,
-        "calibrated": False,
-        "top_hooks": [],
-        "top_angles": [],
-        "opportunities": [],
     }
-    assert len(json.dumps(result)) < 512
-    assert "/private/server/path" not in json.dumps(result)
+
+    app = FastAPI()
+    app.include_router(portfolio_routes.router)
+    response = TestClient(app).get("/opportunities?limit=100")
+    assert response.status_code == 503
+    assert response.json() == {
+        "detail": {
+            "status": "unavailable",
+            "error": "opportunities_unavailable",
+        }
+    }
+    assert len(response.text) < 512
+    assert "/private/server/path" not in response.text

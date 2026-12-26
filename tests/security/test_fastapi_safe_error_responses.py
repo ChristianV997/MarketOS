@@ -49,19 +49,23 @@ def test_observability_failure_does_not_expose_exception(monkeypatch, handler):
 
 def test_commercial_analysis_failure_stays_partial(monkeypatch):
     from api.routes import commercial_intelligence
+    from backend.identity.workspaces import WorkspaceAccess
 
+    access = WorkspaceAccess("issuer", "subject", "workspace", "internal", "Workspace")
     monkeypatch.setattr(commercial_intelligence, "extract_evidence_features", _fail)
-    assert commercial_intelligence.features_extract({}) == {"status": "partial", "warnings": ["internal_error"]}
+    assert commercial_intelligence.features_extract({}, access) == {"status": "partial", "warnings": ["internal_error"]}
 
 
-def test_cockpit_failure_remains_blocked(monkeypatch):
+def test_cockpit_mutation_remains_blocked():
+    from fastapi import HTTPException
     from api.routes import execution_cockpit
+    from backend.identity.workspaces import WorkspaceAccess
 
-    monkeypatch.setattr(execution_cockpit, "resolve_task_to_cockpit_action", _fail)
-    result = execution_cockpit.resolve_task("task-1")
-    assert result["status"] == "blocked"
-    assert result["blocked_reasons"] == ["internal_error"]
-    assert CANARY not in json.dumps(result)
+    access = WorkspaceAccess("issuer", "subject", "workspace", "internal", "Workspace")
+    with pytest.raises(HTTPException) as exc:
+        execution_cockpit.resolve_task("task-1", access)
+    assert exc.value.status_code == 403
+    assert exc.value.detail == {"code": "cockpit_http_mutation_unavailable"}
 
 
 def test_simulation_failure_preserves_scores_fallback(monkeypatch):
