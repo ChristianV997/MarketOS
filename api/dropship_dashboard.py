@@ -79,6 +79,34 @@ def _safe_error_details(details: Any) -> list[dict[str, Any]]:
     return safe
 
 
+def _without_error_messages(value: Any) -> Any:
+    """Drop raw exception text from embedded error summaries.
+
+    ``error_summary().top_errors[].message`` is raw exception text, and alerts
+    copy one entry into ``top_error``. Both keys are filtered wherever nested.
+    """
+    if isinstance(value, list):
+        return [_without_error_messages(item) for item in value]
+    if not isinstance(value, Mapping):
+        return value
+    safe: dict[str, Any] = {}
+    for key, item in value.items():
+        if key == "top_errors" and isinstance(item, list):
+            item = [_without_message(entry) for entry in item]
+        elif key == "top_error":
+            item = _without_message(item)
+        else:
+            item = _without_error_messages(item)
+        safe[key] = item
+    return safe
+
+
+def _without_message(entry: Any) -> Any:
+    if not isinstance(entry, Mapping):
+        return {}
+    return {key: item for key, item in entry.items() if key != "message"}
+
+
 # ── health and status ─────────────────────────────────────────────────────────
 
 
@@ -310,7 +338,7 @@ async def get_error_summary(
         summary = error_summary(lookback_minutes=lookback_hours * 60)
         return {
             "status": "ok",
-            **summary,
+            **_without_error_messages(summary),
         }
     except Exception as exc:
         _log_failure("dropship_error_summary", exc)
@@ -426,7 +454,7 @@ async def get_alerts(
     """Recent alerts (error bursts, spend bursts, ROAS floors, stalls)."""
     try:
         from backend.monitoring.alerts import alert_summary
-        return {"status": "ok", **alert_summary(lookback_hours=lookback_hours)}
+        return {"status": "ok", **_without_error_messages(alert_summary(lookback_hours=lookback_hours))}
     except Exception as exc:
         _log_failure("dropship_alerts", exc)
         return _safe_error("alerts_failed", exc=exc, extras={"alerts": []})
@@ -438,7 +466,7 @@ async def trigger_alert_evaluation() -> dict:
     try:
         from backend.monitoring.alerts import evaluate_alerts
         fired = evaluate_alerts()
-        return {"status": "ok", "alerts_fired": len(fired), "alerts": fired}
+        return {"status": "ok", "alerts_fired": len(fired), "alerts": _without_error_messages(fired)}
     except Exception as exc:
         _log_failure("dropship_alerts_evaluate", exc)
         return _safe_error("alerts_evaluate_failed", exc=exc)
@@ -453,8 +481,8 @@ async def get_report(regenerate: bool = Query(False)) -> dict:
         if not regenerate:
             existing = latest_report()
             if existing:
-                return existing
-        return generate_report()
+                return _without_error_messages(existing)
+        return _without_error_messages(generate_report())
     except Exception as exc:
         _log_failure("dropship_report", exc)
         return _safe_error("report_failed", exc=exc)

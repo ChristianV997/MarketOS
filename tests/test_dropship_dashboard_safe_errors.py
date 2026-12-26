@@ -273,3 +273,35 @@ def test_module_has_no_str_exc_client_sinks():
     assert 'str(exc)' not in source
     assert "format_exc" not in source
     assert "traceback" not in source
+
+
+def test_success_payloads_omit_error_summary_messages(monkeypatch, tmp_path):
+    """Real telemetry carrying a canary must not surface through healthy routes."""
+    import backend.core.persistence as persistence
+    import backend.error_telemetry as telemetry
+    import backend.monitoring.alerts as alerts
+    import backend.reporting.weekly_report as weekly_report
+
+    monkeypatch.setattr(persistence, "STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(telemetry, "_ERROR_DB_PATH", tmp_path / "errors.jsonl")
+    monkeypatch.setattr(alerts, "_ALERTS_PATH", tmp_path / "alerts.jsonl")
+    monkeypatch.setattr(alerts, "_COOLDOWN_STATE", str(tmp_path / "cooldowns.json"))
+    monkeypatch.setattr(weekly_report, "_REPORT_DIR", tmp_path / "reports")
+    for _ in range(alerts._ERROR_BURST_THRESHOLD + 1):
+        telemetry.record_error("supplier", "quote", _SyntheticLeakError(MESSAGE_MARKER))
+    client = _client()
+
+    responses = {
+        "summary": client.get("/api/dropship/errors/summary"),
+        "evaluate": client.post("/api/dropship/alerts/evaluate"),
+        "alerts": client.get("/api/dropship/alerts"),
+        "fresh report": client.get("/api/dropship/report?regenerate=true"),
+        "persisted report": client.get("/api/dropship/report"),
+    }
+
+    for name, response in responses.items():
+        assert response.status_code == 200, name
+        raw = json.dumps(response.json())
+        assert PATH_MARKER not in raw, name
+        assert "sk_live_" not in raw, name
+        assert "_SyntheticLeakError" in raw, name  # the error type is still reported
