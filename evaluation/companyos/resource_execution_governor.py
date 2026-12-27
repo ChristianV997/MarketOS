@@ -9,7 +9,7 @@ ACTION_TYPES = (
     "screen_product_opportunities", "deep_validate_product", "promote_product_candidate", "generate_launch_draft",
     "generate_site_draft", "create_new_brand", "create_new_website", "expand_existing_brand", "request_supplier_proof",
     "prepare_inventory_plan", "increase_inventory_exposure", "generate_creative_batch", "launch_ad_experiment",
-    "scale_ad_budget", "kill_ad_experiment", "send_sales_outreach", "generate_sales_sequence", "run_provider_data_pull",
+    "scale_ad_budget", "reduce_ad_budget", "kill_ad_experiment", "crm_mutation", "send_sales_outreach", "generate_sales_sequence", "run_provider_data_pull",
     "run_security_scan", "run_trustops_report", "run_companyos_review", "generate_client_export", "run_frontier_llm_synthesis",
     "run_cheap_llm_task", "run_local_llm_task", "spawn_agent_workflow", "retry_failed_workflow",
 )
@@ -564,7 +564,7 @@ class ResourceExecutionGovernorReport:
 
 
 def _action_catalog() -> tuple[ExecutionActionType, ...]:
-    domains = {"screen_product_opportunities": "intelligence", "deep_validate_product": "intelligence", "promote_product_candidate": "launch", "generate_launch_draft": "launch", "generate_site_draft": "website_store_funnel", "create_new_brand": "management", "create_new_website": "website_store_funnel", "expand_existing_brand": "launch", "request_supplier_proof": "supplier", "prepare_inventory_plan": "finance", "increase_inventory_exposure": "finance", "generate_creative_batch": "ads_content", "launch_ad_experiment": "ads_content", "scale_ad_budget": "ads_content", "kill_ad_experiment": "ads_content", "send_sales_outreach": "sales", "generate_sales_sequence": "sales", "run_provider_data_pull": "provider", "run_security_scan": "security", "run_trustops_report": "trustos", "run_companyos_review": "management", "generate_client_export": "client_workspace", "run_frontier_llm_synthesis": "model", "run_cheap_llm_task": "model", "run_local_llm_task": "model", "spawn_agent_workflow": "management", "retry_failed_workflow": "management"}
+    domains = {"screen_product_opportunities": "intelligence", "deep_validate_product": "intelligence", "promote_product_candidate": "launch", "generate_launch_draft": "launch", "generate_site_draft": "website_store_funnel", "create_new_brand": "management", "create_new_website": "website_store_funnel", "expand_existing_brand": "launch", "request_supplier_proof": "supplier", "prepare_inventory_plan": "finance", "increase_inventory_exposure": "finance", "generate_creative_batch": "ads_content", "launch_ad_experiment": "ads_content", "scale_ad_budget": "ads_content", "reduce_ad_budget": "ads_content", "kill_ad_experiment": "ads_content", "crm_mutation": "sales", "send_sales_outreach": "sales", "generate_sales_sequence": "sales", "run_provider_data_pull": "provider", "run_security_scan": "security", "run_trustops_report": "trustos", "run_companyos_review": "management", "generate_client_export": "client_workspace", "run_frontier_llm_synthesis": "model", "run_cheap_llm_task": "model", "run_local_llm_task": "model", "spawn_agent_workflow": "management", "retry_failed_workflow": "management"}
     return tuple(ExecutionActionType(item, domains[item], item.replace("_", " ").title(), "allow" if item in {"screen_product_opportunities", "run_local_llm_task", "run_companyos_review", "run_trustops_report", "generate_launch_draft", "generate_site_draft"} else "requires_approval") for item in ACTION_TYPES)
 
 
@@ -611,6 +611,8 @@ def _learning(action: str, required: bool | None = None) -> LearningCaptureRequi
 def _budget_check(request: ExecutionDecisionRequest, budgets: Sequence[ResourceBudget], *, prior_plan_amount: float = 0.0) -> BudgetCheckResult:
     if not isinstance(prior_plan_amount, (int, float)) or isinstance(prior_plan_amount, bool) or not math.isfinite(prior_plan_amount) or prior_plan_amount < 0:
         raise ValueError("prior plan amount must be finite and nonnegative")
+    # A cut spends nothing, so an exhausted or missing budget must not hold it.
+    if request.action_type == "reduce_ad_budget": return BudgetCheckResult(request.resource_type, request.requested_amount, 0.0, "available", "a budget reduction spends no budget", False)
     matches = tuple(item for item in budgets if item.resource_type == request.resource_type)
     if len(matches) > 1: return BudgetCheckResult(request.resource_type, request.requested_amount, 0.0, "conflict", "conflicting budget limits are registered for this resource", True)
     budget = matches[0] if matches else None
@@ -629,6 +631,7 @@ def _budget_check(request: ExecutionDecisionRequest, budgets: Sequence[ResourceB
 def _quota_check(request: ExecutionDecisionRequest, *, prior_action_count: int = 0) -> QuotaCheckResult:
     if not isinstance(prior_action_count, int) or isinstance(prior_action_count, bool) or prior_action_count < 0:
         raise ValueError("prior action count must be a nonnegative integer")
+    if request.action_type == "reduce_ad_budget": return QuotaCheckResult(request.resource_type, 1.0, 0.0, "available", "budget reductions are not rate limited")
     limits = {"screen_product_opportunities": (50, 0), "deep_validate_product": (5, 0), "promote_product_candidate": (2, 0), "generate_launch_draft": (2, 0), "generate_site_draft": (1, 0), "create_new_website": (1, 0), "create_new_brand": (1, 0), "generate_creative_batch": (10, 0), "generate_client_export": (5, 0)}
     limit, used = limits.get(request.action_type, (25, 0)); amount = 1.0
     if used + prior_action_count + amount > limit:
@@ -666,6 +669,7 @@ def evaluate_execution_request(request: ExecutionDecisionRequest, *, budgets: Se
         if request.metric_value is None or request.scale_threshold is None: blockers.append("scale evidence is missing")
         elif request.metric_value < request.scale_threshold: blockers.append("scale threshold not met")
         elif request.max_scale_increment > .30: approvals.append(ExecutionApprovalRequirement(True, "scale_budget", "finance_manager", "scale increment exceeds controlled limit", request.action_type))
+    if request.action_type == "reduce_ad_budget" and request.requested_amount > 0: blockers.append("a budget reduction cannot request new spend")
     if request.action_type == "kill_ad_experiment" and request.metric_value is not None and request.kill_threshold is not None and request.sample_size >= request.sample_size_target and request.metric_value < request.kill_threshold: return ExecutionDecisionResult(request.request_id, request.action_type, "kill", "kill threshold met after sufficient sample", tuple(blockers), tuple(warnings), tuple(approvals), (budget,), (quota,), *_scores(request), deps, _learning(request.action_type, True), "record failure reason and do-not-repeat rule")
     if request.action_type == "run_provider_data_pull":
         if not request.registered_provider: blockers.append("provider is not registered")
@@ -679,7 +683,7 @@ def evaluate_execution_request(request: ExecutionDecisionRequest, *, budgets: Se
     if request.previous_learning_required and not request.learning_captured: blockers.append("required learning has not been captured")
     if request.action_type == "generate_client_export" and request.workspace_decision != "allow": blockers.append("workspace isolation review is required")
     if request.model_tier == "blocked": blockers.append("model tier is blocked")
-    if request.action_type in {"send_sales_outreach", "launch_ad_experiment", "scale_ad_budget", "create_new_website", "create_new_brand", "increase_inventory_exposure"} and request.approval_state != "approved": approvals.append(ExecutionApprovalRequirement(True, "approval_ledger", "human_operator", "external-world or material-capital action requires approval", request.action_type))
+    if request.action_type in {"send_sales_outreach", "crm_mutation", "launch_ad_experiment", "scale_ad_budget", "reduce_ad_budget", "create_new_website", "create_new_brand", "increase_inventory_exposure"} and request.approval_state != "approved": approvals.append(ExecutionApprovalRequirement(True, "approval_ledger", "human_operator", "external-world or material-capital action requires approval", request.action_type))
     if request.action_type == "generate_creative_batch" and request.previous_learning_required and not request.learning_captured: blockers.append("previous creative learning is missing")
     if budget.status == "missing" and request.requested_amount > 0 and not approvals:
         blockers.append(budget.reason)
