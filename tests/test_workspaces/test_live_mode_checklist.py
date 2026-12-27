@@ -1,4 +1,6 @@
 """Tests for backend.workspaces.live_mode_checklist.check."""
+import os
+
 import backend.config as config
 from backend.orchestration.event_store import event_store
 from backend.workspaces import live_mode_checklist as lmc
@@ -14,13 +16,16 @@ class _FakeExperimentRegistry:
 
 
 def _journaled(ws):
-    """This workspace's journal entries. The journal is shared by xdist workers,
-    so another test's entry may be the last one in the file."""
+    """This workspace's journal entries."""
     return [
         e for e in event_store._iter_events()
         if e.get("event") == "shadow_live_mode_checklist"
         and e["data"].get("workspace_id") == ws.workspace_id
     ]
+
+
+def test_the_journal_is_private_to_this_worker():
+    assert os.path.dirname(event_store.path) == os.environ["MARKETOS_STATE_DIR"]
 
 
 class TestLiveModeChecklistBlocks:
