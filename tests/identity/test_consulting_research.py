@@ -1,4 +1,6 @@
 import json
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -58,6 +60,49 @@ def test_owner_rebuilds_canonical_report(setup):
     assert report["candidate_id"] == "cand-1"
     assert report["read_only"] and not report["network_calls"] and not report["mutated"]
     assert any(row["status"] == "stale" for row in report["evidence_matrix"])
+
+
+def test_frontend_request_and_response_round_trip(setup):
+    """Exercise the actual TS transport without sending any network request."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node required for TypeScript contract check")
+    version = subprocess.check_output([node, "--version"], text=True, timeout=10)
+    if tuple(map(int, version.strip().lstrip("v").split(".")[:2])) < (22, 6):
+        pytest.skip("TypeScript stripping requires Node 22.6+")
+    root = Path(__file__).parents[2] / "frontend/src/features/consulting-research-surface"
+
+    def run(script, payload=None):
+        return subprocess.run(
+            [node, "--experimental-strip-types", "--input-type=module", "-e", script],
+            input=json.dumps(payload), cwd=root, text=True, capture_output=True,
+            timeout=20, check=True,
+        ).stdout
+
+    request = json.loads(run("""
+        import {buildLiveResearchRequest} from './contracts/liveResearchReport.ts';
+        import {fetchLiveResearchReport} from './lib/liveResearchReportApi.ts';
+        await fetchLiveResearchReport({
+          request: buildLiveResearchRequest({query:' portable blender ', geography:'MX', language:'es'}),
+          session: {getAccessToken: async () => 'operator'},
+          fetchImpl: async (url, init) => {
+            console.log(JSON.stringify({url, method:init.method, headers:init.headers, body:init.body}));
+            return new Response('{}');
+          }
+        });
+    """))
+    assert request["url"] == URL
+    client, _ = setup
+    response = client.request(request["method"], URL, headers=request["headers"], content=request["body"])
+    assert response.status_code == 200
+    label = run("""
+        import {readFileSync} from 'node:fs';
+        import {adaptLiveResearchResponse} from './lib/adaptLiveResearchResponse.ts';
+        const result = adaptLiveResearchResponse(JSON.parse(readFileSync(0, 'utf8')));
+        if (!result.ok) throw new Error(result.reason);
+        console.log(result.evidenceLabel);
+    """, response.json())
+    assert label.strip() == "partial"
 
 
 @pytest.mark.parametrize("patch,status", [
