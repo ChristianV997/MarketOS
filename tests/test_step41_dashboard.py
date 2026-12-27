@@ -300,3 +300,9 @@ class TestDecisionsEnhanced:
         for d in client.get("/decisions").json():
             for field in ("action", "score", "pred", "budget"):
                 assert field in d
+
+
+@pytest.mark.parametrize("path", ["/campaigns", "/geo", "/accounts"])
+def test_fixture_rows_say_they_are_samples(client, path):
+    rows = client.get(path).json()
+    assert rows and all(row["sample"] is True for row in rows)

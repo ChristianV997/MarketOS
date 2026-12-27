@@ -40,7 +40,7 @@ def campaigns():
 
     result = []
     for c in _core._MOCK_CAMPAIGNS:
-        entry = dict(c)
+        entry = dict(c, sample=True)  # fixture rows: no live campaign source is connected
         # Apply any manual overrides
         override = _core._campaign_overrides.get(c["campaign_id"])
         if override:
@@ -177,7 +177,7 @@ def geo():
         if recent else None
     )
 
-    result = [dict(g) for g in _core._MOCK_GEO]
+    result = [dict(g, sample=True) for g in _core._MOCK_GEO]
     if live_avg is not None:
         for entry in result:
             entry["system_avg_roas"] = live_avg
@@ -187,7 +187,7 @@ def geo():
 @router.get("/accounts")
 def accounts():
     """Account health: status, spend per account, risk flags."""
-    return list(_core._MOCK_ACCOUNTS)
+    return [dict(a, sample=True) for a in _core._MOCK_ACCOUNTS]
 
 
 @router.get("/alerts", dependencies=[Depends(event_read_gate)])

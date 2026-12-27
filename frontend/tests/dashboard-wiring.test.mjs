@@ -101,3 +101,16 @@ test("reloading a dashboard page in dev serves the app, while API calls still re
     assert.equal(bypass(page, "*/*"), undefined, page);
   }
 });
+
+test("sample campaign rows are labelled as samples, never as tracked campaigns", async () => {
+  const row = { campaign_id: "camp_us_001", roas: 2.7, spend: 450, revenue: 1215, ctr: 0.023, status: "scale" };
+  const sample = await render("pages/Campaigns.tsx", { campaigns: [{ ...row, sample: true }], geo: [], accounts: [] });
+  assert.ok(sample.includes("Sample data"));
+  assert.ok(sample.includes("Sample campaigns"));
+  assert.ok(!sample.includes("Active Campaigns"));
+  assert.ok(!sample.includes("tracked"));
+
+  const real = await render("pages/Campaigns.tsx", { campaigns: [row], geo: [], accounts: [] });
+  assert.ok(!real.includes("Sample"));
+  assert.ok(real.includes("Active Campaigns"));
+});
