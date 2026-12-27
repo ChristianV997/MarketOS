@@ -356,10 +356,11 @@ _budget_scaling_limiter = RateLimiter(interval_s=_BUDGET_SCALING_MIN_INTERVAL_S)
 
 @worker_safe(rate_limiter=_budget_scaling_limiter)
 def _run_budget_scaling() -> dict[str, Any]:
-    """Collect review-only campaign budget proposals (rate-limited).
+    """Turn observed campaign ROAS into budget decisions (rate-limited).
 
-    A proposed budget is not actual campaign state. Mirror only independently
-    confirmed execution in the future.
+    Kills and cuts are applied and mirrored onto the in-memory campaign
+    artifacts, so spend proration uses the reduced budgets. Increases are held
+    for review, and a budget that was refused or failed is never mirrored.
     """
     from backend.optimization.budget_scaling import (
         apply_scaling_decisions, compute_scaling_decisions)

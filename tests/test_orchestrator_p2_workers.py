@@ -115,3 +115,31 @@ def test_budget_scaling_worker_cannot_mirror_shadow_budget(isolated, monkeypatch
         assert calls == []
     finally:
         om._campaign_artifacts.pop(cid, None)
+
+
+@pytest.mark.parametrize("revenue, budget_after, expected", [
+    (5.0, 0.0, "pause"),    # ROAS 0.1 -> kill
+    (40.0, 20.0, "cut"),    # ROAS 0.8 -> scale_down
+])
+def test_budget_scaling_worker_still_stops_and_cuts_losing_campaigns(
+        isolated, monkeypatch, revenue, budget_after, expected):
+    cid = f"c_{uuid.uuid4().hex[:8]}"
+    cm.record_metric(cid, "meta", "Losing Widget", spend_usd=50.0, revenue_usd=revenue)
+    monkeypatch.setattr(bs, "_current_budgets", lambda: {cid: 40.0})
+    monkeypatch.setattr(om._budget_scaling_limiter, "last_run", 0.0)
+    monkeypatch.setenv("BUDGET_APPLY_LIVE", "true")
+    calls = []
+    monkeypatch.setattr("backend.integrations.meta_ads_client.pause_campaign",
+                        lambda c: calls.append(("pause", c)) or True)
+    monkeypatch.setattr("backend.integrations.meta_ads_client.update_ad_set_budget",
+                        lambda asid, new, current_budget=0.0: calls.append(("cut", asid)) or True)
+    om._campaign_artifacts[cid] = om._CampaignArtifact(
+        campaign_id=cid, adgroup_id="adset-1", ad_ids=["a"], product="Losing Widget",
+        hook="h", angle="a", phase="DROPSHIP", estimated_roas=2.0, budget=40.0,
+    )
+    try:
+        assert om._run_budget_scaling()["status"] == "ok"
+        assert (expected, cid if expected == "pause" else "adset-1") in calls
+        assert om._campaign_artifacts[cid].budget == budget_after
+    finally:
+        om._campaign_artifacts.pop(cid, None)

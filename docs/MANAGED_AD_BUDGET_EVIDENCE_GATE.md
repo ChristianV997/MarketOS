@@ -1,20 +1,26 @@
 # Managed Ad Budget Evidence Gate
 
-Automatic campaign-budget decisions are review-only until paid-sale economics
-and authorization are bound to the same campaign. The legacy campaign log
-aggregates unscoped spend and attributed/estimated revenue; revenue minus
-advertising expense excludes COGS, payment fees, fulfillment and refunds.
-It is not verified contribution profit and cannot justify a scale-up or pause.
+Automatic campaign-budget **increases** are held for review until paid-sale
+economics and authorization are bound to the same campaign. The legacy campaign
+log aggregates unscoped spend and attributed/estimated revenue; revenue minus
+advertising expense excludes COGS, payment fees, fulfillment and refunds. It is
+not verified contribution profit and cannot justify spending more.
 
-- The production worker and dashboard use the existing budget scaling path,
-  holding current budgets and requesting review. Raw diagnostic metrics
-  remain visible; profit is unknown, not zero.
-- Historical ROAS bands require explicit shadow simulation. Supplier
-  reliability fixture inputs are keyed by campaign ID; no provider lookup.
-- The direct and batch automatic actuator fail closed even with the global
-  live flag or self-asserted approval metadata. Summaries label simulated
-  budget deltas as proposals, not realized changes; the orchestrator does not
-  optimistically mirror proposals onto campaign artifacts.
+Spend-reducing actions do not wait for that evidence, because holding them would
+keep a losing campaign spending:
+
+- With `BUDGET_APPLY_LIVE=true` the worker and dashboard path still pauses
+  (ROAS below 0.5, or unreliable supplier), halves a budget below breakeven and
+  cuts a budget above the daily ceiling. The platform clients accept a cut only
+  when the budget read back from the platform is at least the new one.
+- Where the legacy bands would raise a budget, the decision is `maintain` with
+  `decision_mode: review_required`. Raw diagnostic metrics remain visible;
+  profit is unknown, not zero.
+- The automatic actuator refuses anything that would not reduce spend, whatever
+  the live flag or self-asserted approval metadata says, and the orchestrator
+  never records a refused or failed budget as the campaign's budget.
+- `shadow_simulation=True` shows the full legacy bands, increases included, with
+  supplier reliability supplied by the caller. Nothing it returns is executed.
 
 ## Reviewed campaign advisory workflow
 
@@ -65,7 +71,7 @@ private receipts cannot outlive the data. The adapter produces at most a bounded
 increase/reduction or hold. A
 positive proposal is a candidate for a controlled test, not proof of causal
 lift or authorization. Review-only proposals are not written into the shared
-unscoped scaling log, and direct/batch actuation remains blocked.
+unscoped scaling log, and direct/batch actuation of an advisory remains blocked.
 
 Standalone tests verify the unavailable-dependency hard gate; the composed
 review tests (including positive and negative outcomes) must run with
