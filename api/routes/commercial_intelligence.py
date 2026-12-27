@@ -1,4 +1,5 @@
 from __future__ import annotations
+import logging
 from typing import Any
 from fastapi import APIRouter, Body, Depends, Query
 from backend.identity.operator_gates import commercial_intelligence_run_gate
@@ -11,7 +12,10 @@ from backend.commercial_intelligence.intelligence_runner import run_commercial_i
 from backend.commercial_intelligence.intelligence_registry import get_commercial_intelligence_registry
 router=APIRouter(prefix="/api/commercial-intelligence",tags=["commercial-intelligence"])
 def _limit(x,m): return max(1,min(int(x),m))
-def _partial(code,exc): return {"status":"partial","warnings":[f"{code}:{type(exc).__name__}"]}  # never the message
+_log=logging.getLogger(__name__)
+def _partial(code,exc):
+    _log.warning(code,exc_info=exc)
+    return {"status":"partial","warnings":[f"{code}:{type(exc).__name__}"]}  # never the message
 @router.post("/features/extract")
 def features_extract(payload:dict[str,Any]=Body(default={} ),access:WorkspaceAccess=Depends(commercial_intelligence_run_gate)):
     workspace=bound_workspace(payload,access); opportunity_id=bound_opportunity_id(payload.get("opportunity_id"),workspace)

@@ -184,6 +184,8 @@ No real multi-tenant auth or Postgres-backed persistence (workspaces are JSON fi
 
 ```bash
 # Requirements: Python 3.11+, pip install -r requirements.txt
+# Local operator dashboard (loopback-only, read-only; no extra dependency)
+# python scripts/run_operator_dashboard.py
 
 # Run the test suite (no credentials or network needed)
 python -m pytest -q                 # 2,495 passed, 4 skipped (2,499 collected)
