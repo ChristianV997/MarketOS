@@ -150,9 +150,9 @@ async def set_store_info(
             "next_step": 2,
             "next_step_name": "API Credentials",
         }
-    except Exception as exc:
-        _log.error("failed_to_set_store_info session=%s error=%s", session_id, exc)
-        raise HTTPException(status_code=400, detail=f"Invalid store info: {exc}")
+    except Exception:
+        _log.error("failed_to_set_store_info session=%s", session_id, exc_info=True)
+        raise HTTPException(status_code=400, detail="Invalid store info")
 
 
 @router.post("/step/2/verify-credential")
@@ -274,9 +274,9 @@ async def discover_products(
             "count": len(products),
             "instructions": "Review these products and select one to validate",
         }
-    except Exception as exc:
-        _log.error("failed_to_discover_products session=%s error=%s", session_id, exc)
-        raise HTTPException(status_code=500, detail=f"Discovery failed: {exc}")
+    except Exception:
+        _log.error("failed_to_discover_products session=%s", session_id, exc_info=True)
+        raise HTTPException(status_code=500, detail="Discovery failed")
 
 
 @router.post("/step/3/validate-product")
@@ -315,10 +315,9 @@ async def validate_selected_product(
                 "product": result,
                 "ready_to_launch": False,
             }
-    except Exception as exc:
-        _log.error("failed_to_validate_product session=%s product=%s error=%s",
-                  session_id, product_id, exc)
-        raise HTTPException(status_code=500, detail=f"Validation failed: {exc}")
+    except Exception:
+        _log.error("failed_to_validate_product session=%s product=%s", session_id, product_id, exc_info=True)
+        raise HTTPException(status_code=500, detail="Validation failed")
 
 
 @router.post("/step/4/launch")
@@ -359,9 +358,9 @@ async def launch_campaigns(
                 "Add more products to expand reach",
             ],
         }
-    except Exception as exc:
-        _log.error("failed_to_launch_campaigns session=%s error=%s", session_id, exc)
-        raise HTTPException(status_code=500, detail=f"Launch failed: {exc}")
+    except Exception:
+        _log.error("failed_to_launch_campaigns session=%s", session_id, exc_info=True)
+        raise HTTPException(status_code=500, detail="Launch failed")
 
 
 @router.get("/step/4/summary/{session_id}")

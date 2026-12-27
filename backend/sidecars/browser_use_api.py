@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hmac
 import importlib.util
+import logging
 import os
 from typing import Any, Mapping
 
@@ -17,6 +18,9 @@ from pydantic import BaseModel, Field
 
 from backend.contracts.adapters import SidecarContext
 from backend.integrations.browser_use_worker import BrowserUseWorker, build_browser_use_runner
+
+
+_log = logging.getLogger(__name__)
 
 
 class ContextPayload(BaseModel):
@@ -90,8 +94,13 @@ async def execute(request: BrowserExecutionRequest, authorization: str | None = 
         worker = _new_worker()
         return await worker.execute(request.workflow, request.payload, context=request.context.to_context())
     except PermissionError as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
+        _log.warning("browser_permission_denied", exc_info=True)
+        unapproved = not request.context.dry_run and request.context.approval_state != "approved"
+        detail = "browser_approval_required" if unapproved else "browser_permission_denied"
+        raise HTTPException(status_code=403, detail=detail) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _log.warning("browser_invalid_request", exc_info=True)
+        raise HTTPException(status_code=400, detail="browser_invalid_request") from exc
     except RuntimeError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        _log.warning("browser_unavailable", exc_info=True)
+        raise HTTPException(status_code=503, detail="browser_unavailable") from exc
