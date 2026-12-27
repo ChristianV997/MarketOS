@@ -10,6 +10,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 
 from backend import api as _core
+from api.routes.event_access import event_read_gate
 from backend.identity.operator_gates import commerce_execution_gate, runtime_control_gate
 
 router = APIRouter()
@@ -189,7 +190,7 @@ def accounts():
     return list(_core._MOCK_ACCOUNTS)
 
 
-@router.get("/alerts")
+@router.get("/alerts", dependencies=[Depends(event_read_gate)])
 def alerts():
     """Real-time alerts across all sub-systems with severity levels."""
     # Delegate to the /risk endpoint logic and aggregate

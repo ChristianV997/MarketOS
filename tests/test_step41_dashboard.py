@@ -20,6 +20,7 @@ from fastapi.testclient import TestClient
 
 @pytest.fixture(scope="module")
 def client():
+    from api.routes.event_access import event_read_gate
     from backend.api import app
     from backend.identity.operator_gates import runtime_control_gate
     from backend.identity.workspaces import WorkspaceAccess
@@ -27,11 +28,14 @@ def client():
     # This module checks the dashboard response contracts, so it calls as an authorized operator;
     # refusal is covered in tests/identity/test_runtime_control_gates.py.
     operator = WorkspaceAccess("test-issuer", "test-operator", "ws_test", "internal", "test", "internal_operator")
-    app.dependency_overrides[runtime_control_gate] = lambda: operator
+    gates = (runtime_control_gate, event_read_gate)
+    for gate in gates:
+        app.dependency_overrides[gate] = lambda: operator
     try:
         yield TestClient(app)
     finally:
-        app.dependency_overrides.pop(runtime_control_gate, None)
+        for gate in gates:
+            app.dependency_overrides.pop(gate, None)
 
 
 # ---------------------------------------------------------------------------

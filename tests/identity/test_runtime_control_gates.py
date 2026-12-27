@@ -249,6 +249,28 @@ def test_refused_identity_runs_no_handler_and_changes_nothing(
     assert _state(api, effects) == before
 
 
+@pytest.mark.parametrize("wiring, headers, status, code", REFUSALS)
+def test_alerts_read_is_refused_without_an_operator(api, store, monkeypatch, wiring, headers, status, code):
+    import api.routes.dashboard_panels as panels
+
+    calls: list = []
+    monkeypatch.setattr(panels, "risk", lambda: calls.append("risk") or {"alerts": []})
+    _wire(api, monkeypatch, store, wiring)
+
+    response = TestClient(api.app).get("/alerts", headers=headers)
+
+    assert response.status_code == status
+    assert response.json()["detail"]["code"] == code
+    assert calls == []
+
+
+def test_alerts_read_keeps_response_contract_for_operator(api, store, monkeypatch):
+    _wire(api, monkeypatch, store, "wired")
+    response = TestClient(api.app).get("/alerts", headers=OPERATOR_HEADERS)
+    assert response.status_code == 200
+    assert set(response.json()) == {"count", "system_health", "alerts"}
+
+
 def test_cycle_keeps_response_contract_for_operator(api, store, effects, monkeypatch):
     _wire(api, monkeypatch, store, "wired")
     response = TestClient(api.app).post("/cycle", headers=OPERATOR_HEADERS)
