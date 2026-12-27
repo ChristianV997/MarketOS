@@ -158,9 +158,10 @@ class ShopifyStorefront:
         result: dict[str, Any] = {"status": "ok", "product_id": product_id, "dry_run": True}
         if entry.external_id and (price is not None or status is not None):
             with self._with_brand_creds(brand):
+                # Shopify has no "paused": a draft product is off sale there.
                 result = update_product_page(
                     entry.external_id, price=price,
-                    status=status if status in ("live", "draft") else None,
+                    status={"live": "live", "draft": "draft", "paused": "draft"}.get(status),
                 )
             if result.get("status") != "ok":
                 return result
