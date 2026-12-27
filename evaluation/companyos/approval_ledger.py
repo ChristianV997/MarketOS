@@ -15,7 +15,7 @@ REQUEST_TYPES = (
     "model_spend", "provider_call", "web_data_acquisition", "vector_indexing",
     "crm_mutation", "email_send", "whatsapp_send", "sms_send", "voice_call",
     "accounting_sync", "invoice_creation", "payment_creation", "supplier_order",
-    "ad_launch", "site_publish", "domain_change", "hosting_change",
+    "ad_launch", "ad_budget_change", "site_publish", "domain_change", "hosting_change",
     "customer_message", "workflow_resume",
 )
 STATUS_VALUES = ("draft", "pending_review", "approved", "denied", "expired", "revoked", "simulated", "blocked_by_policy")
@@ -28,7 +28,7 @@ SIMULATION_STATUSES = (
 OUTREACH_TYPES = frozenset({"email_send", "whatsapp_send", "sms_send", "voice_call", "customer_message"})
 LIVE_ACTION_TYPES = frozenset({
     "crm_mutation", "email_send", "whatsapp_send", "sms_send", "voice_call", "accounting_sync",
-    "invoice_creation", "payment_creation", "supplier_order", "ad_launch", "site_publish",
+    "invoice_creation", "payment_creation", "supplier_order", "ad_launch", "ad_budget_change", "site_publish",
     "domain_change", "hosting_change", "customer_message",
 })
 _SENSITIVE_TEXT = re.compile(
@@ -392,6 +392,7 @@ def default_approval_policies() -> tuple[ApprovalPolicy, ...]:
         ("payment_creation", "blocked_in_current_mode", "critical", "finance_manager", ("payee verified", "payment purpose approved", "dual review complete"), _cap("payment", 0.0, 0.0), "Payment creation is permanently blocked in this version.", True),
         ("supplier_order", "blocked_in_current_mode", "critical", "operations_manager", ("supplier proof confirmed", "margin approved", "order scope and budget approved"), _cap("supplier order", 0.0, 0.0), "Supplier order creation is not available.", True),
         ("ad_launch", "blocked_in_current_mode", "critical", "marketing_manager", ("creative approved", "budget cap approved", "claims review passed", "tracking plan approved"), _cap("ad launch", 0.0, 0.0), "Ad launch is not available.", True),
+        ("ad_budget_change", "blocked_in_current_mode", "critical", "finance_manager", ("campaign account and scope reviewed", "current budget and currency verified", "contribution evidence reviewed", "bounded change approved"), _cap("ad budget change", 0.0, 0.0), "Ad budget changes are blocked in current mode; review proposals only.", True),
         ("site_publish", "blocked_in_current_mode", "high", "site_owner", ("copy approved", "claims approved", "policies approved", "deployment reviewed"), _cap("site publish", 0.0, 0.0), "Site publishing is blocked in current mode; payloads remain draft-only.", True),
         ("domain_change", "blocked_in_current_mode", "critical", "site_owner", ("domain owner verified", "rollback plan approved", "DNS change reviewed"), _cap("domain", 0.0, 0.0), "Domain changes are not available.", True),
         ("hosting_change", "blocked_in_current_mode", "critical", "site_owner", ("hosting owner verified", "rollback plan approved", "deployment reviewed"), _cap("hosting", 0.0, 0.0), "Hosting changes are not available.", True),
