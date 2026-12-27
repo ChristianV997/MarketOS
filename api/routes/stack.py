@@ -13,24 +13,12 @@ import logging
 from fastapi import APIRouter, Depends
 
 from services.reporting import json_safe
+from api.routes._workspace_binding import service_workspace, verified_workspace
 from backend.identity.operator_gates import intelligence_run_gate
+from backend.identity.workspaces import WorkspaceAccess
 
 _log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/stack", dependencies=[Depends(intelligence_run_gate)])
-
-
-def _resolve_workspace(name: str | None):
-    from backend.workspaces.client_workspace import ClientWorkspace
-    from backend.workspaces.registry import get_workspace_registry
-
-    if not name:
-        return ClientWorkspace(name="api-default", workspace_type="internal")
-    registry = get_workspace_registry()
-    ws = registry.by_name(name)
-    if ws is None:
-        ws = ClientWorkspace(name=name, workspace_type="internal")
-        registry.register(ws)
-    return ws
 
 
 @router.post("/recommend")
@@ -46,10 +34,12 @@ def recommend(
     supplier_cost: float = 0.0,
     retail_price: float = 0.0,
     workspace: str | None = None,
+    access: WorkspaceAccess = Depends(intelligence_run_gate),
 ):
     """Never raises: backend.stack_planner.recommend_stack is already
     never-raise; this route wraps it anyway for the same structured-error
     convention as every other route in this API."""
+    verified_workspace(workspace, access)
     from backend.stack_planner.planner import recommend_stack
     from backend.stack_planner.schemas import BusinessStackRequest
     try:
@@ -58,7 +48,7 @@ def recommend(
             expected_monthly_revenue_usd=expected_monthly_revenue_usd, expected_monthly_orders=expected_monthly_orders,
             margin_sensitivity=margin_sensitivity, is_white_labeled_client_facing=is_white_labeled_client_facing,
             postiz_legal_approval=postiz_legal_approval, category=category,
-            supplier_cost=supplier_cost, retail_price=retail_price, workspace=_resolve_workspace(workspace),
+            supplier_cost=supplier_cost, retail_price=retail_price, workspace=service_workspace(access),
         )
         result = recommend_stack(request)
         return json_safe({"result": result.to_dict()})

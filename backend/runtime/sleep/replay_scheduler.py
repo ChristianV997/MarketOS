@@ -87,9 +87,12 @@ class ReplayScheduler:
                 self._thread = None
         log.info("ReplayScheduler: stopped after %d cycles", self._cycle_count)
 
-    def run_now(self) -> Any:
-        """Trigger an immediate consolidation cycle synchronously."""
-        return self._run_cycle()
+    def run_now(self, *, workspace: str | None = None, window_hours: float | None = None) -> Any:
+        """Trigger an immediate consolidation cycle synchronously.
+
+        The arguments override the configured values for this cycle only.
+        """
+        return self._run_cycle(workspace=workspace, window_hours=window_hours)
 
     def status(self) -> dict[str, Any]:
         return {
@@ -120,11 +123,11 @@ class ReplayScheduler:
             # Wait interval, but wake immediately if stop requested
             self._stop_event.wait(timeout=self.interval_s)
 
-    def _run_cycle(self) -> Any:
+    def _run_cycle(self, *, workspace: str | None = None, window_hours: float | None = None) -> Any:
         from .consolidation_engine import ConsolidationEngine
         engine = ConsolidationEngine(
-            workspace=self.workspace,
-            window_hours=self.window_hours,
+            workspace=self.workspace if workspace is None else workspace,
+            window_hours=self.window_hours if window_hours is None else window_hours,
         )
         try:
             result = engine.run_cycle()
