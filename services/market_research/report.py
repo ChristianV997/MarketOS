@@ -709,7 +709,14 @@ def build_market_research_report(request: MarketResearchRequest) -> MarketResear
         "evidence_class": evidence_class,
         "freshness": list(freshness),
         "conflict_findings": [
-            {"field": item.get("field", ""), "delta": item.get("delta", 0), "note": item.get("note", "")}
+            {
+                "field": item.get("field", ""),
+                "delta": item.get("delta"),
+                "note": item.get("note", ""),
+                "status": item.get("status"),
+                "currency": item.get("currency"),
+                "unit": item.get("unit"),
+            }
             for item in conflict_findings
         ],
         "missing_data": list(missing_data),
