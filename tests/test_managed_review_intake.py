@@ -648,3 +648,107 @@ def test_manual_review_receipt_contract_never_accepts_unconfigured_repository():
         intake.record_campaign_budget_observation(object(), access=ACCESS,
             expected_review_id="fixture", expected_disposition_id="invalid",
             observed_budget=object(), observed_at=NOW, repository=None)
+
+
+def test_older_sales_draft_is_refused_when_a_newer_conversation_needs_a_human():
+    _require_dependency("services.sales_automation.pilot")
+    from services.sales_automation.pilot import PilotInbox
+    inbox = PilotInbox("ws-a", "fixture-inbox", "whatsapp", "car_sales", "faq-v1")
+
+    def inbound(key, ts, thread, message):
+        return Event(key, inbox.workspace_id, "sales_conversation",
+                     inbox.conversation_id("fixture-contact", thread), "sales.inbound_message", 1, ts,
+                     source="chatwoot", payload={
+                         "inbox_id": inbox.inbox_id, "channel": inbox.channel, "contact_id": "fixture-contact",
+                         "conversation_id": thread, "message": message, "direction": "incoming", "message_id": key})
+
+    events = [inbound("older", 100, "old-thread", "What are your opening hours?"),
+              inbound("newer", 500, "new-thread", "What is your price?")]
+    kwargs = dict(access=ACCESS, inbox=inbox, approved_faq_context={"What are your opening hours?": "Fixture"},
+                  as_of=datetime.fromtimestamp(20000, timezone.utc))
+    old_thread = inbox.conversation_id("fixture-contact", "old-thread")
+    repo = InMemoryEventRepository()
+    with pytest.raises(intake.ReviewUnavailable, match="sales_review_not_actionable"):
+        intake.prepare_sales_review(events, conversation_id=old_thread, repository=repo, **kwargs)
+    assert not repo.replay()
+    # The escalation itself must still be stageable.
+    current = intake.prepare_sales_review(
+        events, conversation_id=inbox.conversation_id("fixture-contact", "new-thread"), **kwargs)
+    assert current.event.payload["action"] == "human_handoff"
+    assert current.governor.action_type == "crm_mutation"
+
+
+def test_review_retry_after_a_failed_first_write_never_reports_success(tmp_path, monkeypatch):
+    from backend.events.repository import EventRepositoryStorageError, JsonlEventRepository
+
+    repo = JsonlEventRepository(tmp_path / "review.jsonl")
+    with monkeypatch.context() as patch:
+        def fail_sync(fd):
+            raise OSError("fixture sync failure")
+
+        patch.setattr(os, "fsync", fail_sync)
+        with pytest.raises(EventRepositoryStorageError, match="append failed"):
+            _fixture_projection(repo)
+    assert not repo.replay()
+    with pytest.raises(EventRepositoryStorageError, match="operator recovery"):
+        _fixture_projection(repo)
+
+
+@pytest.mark.parametrize("damage", ["removed", "appended_by_another_writer"])
+def test_review_retry_does_not_report_a_receipt_from_memory_only(tmp_path, damage):
+    from backend.events.repository import EventRepositoryStorageError, JsonlEventRepository
+
+    path = tmp_path / "review.jsonl"
+    repo = JsonlEventRepository(path)
+    assert _fixture_projection(repo).receipt.appended
+    if damage == "removed":
+        path.unlink()
+    else:
+        _fixture_projection(JsonlEventRepository(path), details={"proposed": "105.00"})
+    with pytest.raises(EventRepositoryStorageError, match="changed outside"):
+        _fixture_projection(repo)
+
+
+@pytest.mark.parametrize("form", ["double_slash", "backslash_share", "backslash_device"])
+def test_review_receipts_refuse_network_style_journal_paths(tmp_path, monkeypatch, form):
+    from backend.events.repository import JsonlEventRepository
+
+    monkeypatch.chdir(tmp_path)
+    # All three stay inside tmp_path on POSIX, so a regression writes nothing else.
+    path = {"double_slash": "/" + str(tmp_path) + "/review.jsonl",
+            "backslash_share": r"\\server\share\review.jsonl",
+            "backslash_device": r"\\?\UNC\server\share\review.jsonl"}[form]
+    repo = JsonlEventRepository(path)
+    with pytest.raises(intake.ReviewUnavailable, match="review_repository_not_local"):
+        _fixture_projection(repo)
+    assert not repo.replay() and not list(tmp_path.iterdir())
+
+
+def test_review_receipts_refuse_a_journal_that_resolves_to_a_share(tmp_path, monkeypatch):
+    from backend.events.repository import JsonlEventRepository
+
+    repo = JsonlEventRepository(tmp_path / "review.jsonl")
+    # A mapped Windows drive or a link into a share resolves to a UNC name.
+    monkeypatch.setattr(os.path, "realpath", lambda *args, **kwargs: r"\\server\share\review.jsonl")
+    with pytest.raises(intake.ReviewUnavailable, match="review_repository_not_local"):
+        _fixture_projection(repo)
+    assert not repo.replay()
+
+
+@pytest.mark.parametrize("request_type, action_name, governed", [
+    ("ad_budget_change", "scale_up", "scale_ad_budget"),
+    ("ad_budget_change", "scale_down", "reduce_ad_budget"),
+    ("crm_mutation", "human_handoff", "crm_mutation"),
+    ("customer_message", "draft_review", "send_sales_outreach"),
+    ("customer_message", "follow_up_review", "send_sales_outreach"),
+])
+def test_governor_is_asked_about_the_action_that_was_reviewed(request_type, action_name, governed):
+    result = _fixture_projection(request_type=request_type, action_name=action_name)
+    assert result.governor.action_type == governed
+    assert result.governor.outcome == "hard_block"
+    assert result.event.payload["execution_authorized"] is False
+
+
+def test_unknown_review_action_is_not_guessed():
+    with pytest.raises(intake.ReviewUnavailable, match="review_governor_action_invalid"):
+        _fixture_projection(action_name="pause")

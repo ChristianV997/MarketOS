@@ -15,6 +15,7 @@ Updated: 2026-12-26
 | Secret-shaped text detection | `evaluation/secret_markers.py` |
 | Offline reconciliation of merchant/event evidence (no runtime caller) | `services/ecommerce_operator/reviewed_events.py`, `backend/ecommerce/merchant_readonly.py` |
 | Live `/ws` event stream gate | `api/ws.py` (`event_stream`, operator permission `event_stream:read`) |
+| Private managed review receipts (local advisory, no runtime caller) | `backend/execution_cockpit/review_intake.py`, `docs/PRIVATE_MANAGED_REVIEW_INTAKE.md` |
 | Client export & isolation boundary | `evaluation/trustos/client_workspace_isolation.py` |
 | Resource execution governance | `evaluation/companyos/resource_execution_governor.py` |
 | Pre-integration policy gate & approval | `evaluation/companyos/approval_ledger.py` |

@@ -13,11 +13,14 @@ from decimal import Decimal
 from uuid import UUID
 import hashlib
 import json
+import os
 from typing import Any, Mapping, Sequence, TYPE_CHECKING
 
 from backend.contracts.events import Event
 from backend.economics.kernel import Money
-from backend.events.repository import AppendResult, EventRepository, InMemoryEventRepository, JsonlEventRepository
+from backend.events.repository import (
+    AppendResult, EventIdentityConflict, EventRepository, InMemoryEventRepository, JsonlEventRepository,
+)
 from backend.identity.repository import OWNER_TYPE
 from backend.identity.roles import INTERNAL_OPERATOR
 from backend.identity.workspaces import WorkspaceAccess
@@ -30,6 +33,14 @@ if TYPE_CHECKING:
     from services.sales_automation.pilot import PilotInbox
 
 _VERSION = "managed-review-intake-v1"
+# Reviewed (request type, action) to governor (action, domain, department, resource).
+_GOVERNED = {
+    ("ad_budget_change", "scale_up"): ("scale_ad_budget", "ads_content", "finance", "ad_spend"),
+    ("ad_budget_change", "scale_down"): ("reduce_ad_budget", "ads_content", "finance", "ad_spend"),
+    ("crm_mutation", "human_handoff"): ("crm_mutation", "sales", "sales", "human_review_capacity"),
+    ("customer_message", "draft_review"): ("send_sales_outreach", "sales", "sales", "sales_outreach_capacity"),
+    ("customer_message", "follow_up_review"): ("send_sales_outreach", "sales", "sales", "sales_outreach_capacity"),
+}
 
 
 class ReviewUnavailable(ValueError):
@@ -74,14 +85,13 @@ def _record(event: Event, repository: EventRepository | None) -> AppendResult | 
         return None
     # Explicit local repository only. No staging/network adapter or implicit
     # default. This is a review receipt, never a transactional claim to execute.
-    if type(repository) not in (InMemoryEventRepository, JsonlEventRepository):
-        raise ReviewUnavailable("review_repository_not_local")
-    existing = repository.get(event.event_id)
-    if existing is not None:
-        if existing.workspace_id != event.workspace_id or existing.replay_hash() != event.replay_hash():
-            raise ReviewUnavailable("review_receipt_conflict")
-        return AppendResult(event.event_id, False, True)
-    result = repository.append(event)
+    _local_repository(repository)
+    # A retry also goes through append. Only append checks that the journal is
+    # still the one this instance wrote; get() answers from memory alone.
+    try:
+        result = repository.append(event)
+    except EventIdentityConflict:
+        raise ReviewUnavailable("review_receipt_conflict") from None
     saved = repository.get(event.event_id)
     if (saved is None or saved.workspace_id != event.workspace_id
             or saved.replay_hash() != event.replay_hash()):
@@ -125,11 +135,12 @@ def _project(
         req, requested_budget_cap=ApprovalBudgetCap("no live authority", 0, 0, currency, 0),
         conditions=tuple(replace(c, satisfied=False, evidence_ref="") for c in req.conditions),
     )
-    is_ad = request_type == "ad_budget_change"
+    if (request_type, action_name) not in _GOVERNED:
+        raise ReviewUnavailable("review_governor_action_invalid")
+    action_type, domain, department, resource = _GOVERNED[request_type, action_name]
     governor = evaluate_execution_request(ExecutionDecisionRequest(
-        request_id=review_id, action_type="scale_ad_budget" if is_ad else "send_sales_outreach",
-        domain="ads_content" if is_ad else "sales", owner_department="finance" if is_ad else "sales",
-        workspace_id=access.workspace_id, resource_type="ad_spend" if is_ad else "sales_outreach_capacity",
+        request_id=review_id, action_type=action_type, domain=domain, owner_department=department,
+        workspace_id=access.workspace_id, resource_type=resource,
         requested_amount=0.0, approval_state="not_requested", trustos_decision="blocked",
     ), budgets=())
     event = Event(
@@ -263,7 +274,10 @@ def prepare_sales_review(
     row = matching[0]
     if expected_review_id is not None and row["review_id"] != expected_review_id:
         raise ReviewUnavailable("sales_review_superseded")
-    if row["follow_up_blocker"] in {"opted_out", "outside_review_window", "superseded_conversation"}:
+    # "human_handoff" covers the whole lead. A row without its own handoff
+    # would stage a draft while another conversation waits for a person.
+    if (row["follow_up_blocker"] in {"opted_out", "outside_review_window", "superseded_conversation"}
+            or (row["follow_up_blocker"] == "human_handoff" and not row["handoff"])):
         raise ReviewUnavailable("sales_review_not_actionable")
     if row["handoff"]:
         name, typ, content = "human_handoff", "crm_mutation", row["handoff"]
@@ -306,6 +320,15 @@ class RecordedReviewEvent:
 def _local_repository(repository: EventRepository) -> None:
     if type(repository) not in (InMemoryEventRepository, JsonlEventRepository):
         raise ReviewUnavailable("review_repository_not_local")
+    if type(repository) is JsonlEventRepository:
+        # Refuse UNC and device names, as written or after links and mapped
+        # drives resolve. A mounted network filesystem is not detected.
+        try:
+            names = (os.fspath(repository.path), os.path.realpath(repository.path))
+        except (OSError, ValueError):
+            raise ReviewUnavailable("review_repository_not_local") from None
+        if any(name.replace("\\", "/").startswith("//") for name in names):
+            raise ReviewUnavailable("review_repository_not_local")
 
 
 def _exact_persisted(event: Event, repository: EventRepository) -> None:

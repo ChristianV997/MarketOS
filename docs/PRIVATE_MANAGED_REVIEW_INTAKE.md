@@ -31,6 +31,24 @@ conflicting bodies fail closed. Default is no persistence. The cockpit registry
 is intentionally not written: its older approval and dispatch mechanisms do
 not implement identity-bound durable claims. No result may be used as a grant.
 
+A sales draft is refused while any conversation of the same lead is waiting on a
+human handoff, including a draft in a newer conversation; only the handoff itself
+can be staged. The simulated Governor is asked about the reviewed action:
+`scale_ad_budget` for an increase, `reduce_ad_budget` for a cut, `crm_mutation`
+for a handoff and `send_sales_outreach` for a draft. A cut needs no Governor
+approval and is not held by budget or quota limits, as with kills. It cannot carry
+new spend, and TrustOS, workspace and runaway blockers still apply. The ledger
+keeps `ad_budget_change` blocked for review records in both directions; this does
+not touch the automatic cut and kill paths.
+
+A retried receipt goes through the repository append, so a journal that was
+removed or changed by another writer raises `EventRepositoryStorageError` rather
+than reporting success from memory. After a failed write the instance stays
+blocked until an operator reviews the file and reopens it. UNC and device paths
+(`\\server\share`, `//server/share`), and paths that resolve to one, are refused
+for review receipts. Network filesystems mounted under an ordinary path are not
+detected, so the operator must choose a local disk.
+
 Run standalone tests on main. Run composed integration with #528, #529, #530
 and #534 plus MARKETOS_REQUIRE_MANAGED_REVIEW_COMPOSITION=1 and
 MARKETOS_REQUIRE_CAMPAIGN_ECONOMICS_TEST=1; dependency tests must not skip in

@@ -1611,3 +1611,41 @@ def test_cross_chunk_exact_replay_preserves_budget_and_quota_caps():
     assert decisions["c-frontier"].budget_checks[0].status == "blocked"
     assert decisions["d-site"].quota_checks[0].status == "blocked"
     assert continued.reservation_state == first.reservation_state
+
+
+def test_budget_reduction_is_not_held_by_approval_budget_or_quota():
+    # The account is already past every spend cap: exactly when a cut matters.
+    overspent = ResourceBudget("ad_spend", "finance", "internal-companyos", "monthly",
+                               100.0, 100.0, 0.0, "USD", 100.0, 50.0, 25.0)
+    result = evaluate_execution_request(
+        base("reduce_ad_budget", domain="ads_content", owner_department="finance", resource_type="ad_spend",
+             requested_amount=0), budgets=(overspent,), prior_action_count=100)
+    assert result.outcome == "queue"
+    assert not result.blockers and not result.approvals
+    report = build_resource_execution_governor_report(
+        requests=(base("reduce_ad_budget", domain="ads_content", owner_department="finance",
+                       resource_type="ad_spend", requested_amount=0),), budgets=(overspent,))
+    assert report.decisions[0].outcome == "queue"
+
+
+def test_budget_reduction_cannot_carry_new_spend():
+    result = evaluate_execution_request(
+        base("reduce_ad_budget", domain="ads_content", owner_department="finance", resource_type="ad_spend",
+             requested_amount=20))
+    assert result.outcome == "soft_block"
+    assert result.blockers == ("a budget reduction cannot request new spend",)
+
+
+def test_budget_reduction_keeps_safety_gates():
+    result = evaluate_execution_request(
+        base("reduce_ad_budget", domain="ads_content", owner_department="finance", resource_type="ad_spend",
+             requested_amount=0, trustos_decision="blocked"))
+    assert result.outcome == "hard_block"
+
+
+def test_crm_mutation_requires_approval():
+    result = evaluate_execution_request(
+        base("crm_mutation", domain="sales", owner_department="sales", resource_type="human_review_capacity",
+             requested_amount=0))
+    assert result.outcome == "requires_approval"
+    assert result.approvals[0].linked_action == "crm_mutation"
