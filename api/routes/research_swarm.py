@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import os
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 
 from backend.research.swarm import SwarmJobStore, swarm_readiness
 from backend.research.swarm_adapters import build_default_swarm_runtimes
+from api.routes.event_access import event_read_gate
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(event_read_gate)])
 
 
 def _store() -> SwarmJobStore:

@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 
 from backend.identity.operator_gates import commerce_execution_gate
+from api.routes.event_access import event_read_gate
 
 router = APIRouter()
 
@@ -68,7 +69,7 @@ def tiktok_launch(product: str, phase: str = "EXPLORE"):
         )
 
 
-@router.get("/tiktok/roas")
+@router.get("/tiktok/roas", dependencies=[Depends(event_read_gate)])
 def tiktok_roas_report():
     """Fetch latest ROAS from TikTok reporting API (or simulated in dry-run)."""
     try:

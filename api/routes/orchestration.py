@@ -18,7 +18,7 @@ def _refuse_unscoped_event_log() -> None:
     raise http_exception(WorkspaceAccessDenied())
 
 
-@router.get("/orchestration/health")
+@router.get("/orchestration/health", dependencies=[Depends(event_read_gate)])
 def platform_health():
     """Per-platform health state machines + rate mesh status."""
     from backend.orchestration.rate_mesh import rate_mesh

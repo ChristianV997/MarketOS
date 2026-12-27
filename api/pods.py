@@ -1,10 +1,11 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 
 from core.pods import pod_manager
 from core.capital import capital_engine
 from core.signals import signal_engine
+from api.routes.event_access import event_read_gate
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(event_read_gate)])
 
 
 @router.get("/pods")

@@ -114,11 +114,8 @@ def test_internal_operator_is_served(store, monkeypatch, tmp_path, method, path,
         assert target in calls
 
 
-def test_every_ungated_route_is_listed_here():
-    """A new route must be gated, or be added here as holding no operator data."""
-    open_paths = {"/status", "/signal-cache", "/discovery/sources", "/config/services"}
-    ungated = {route.path for route in dashboard.router.routes if not route.dependant.dependencies}
-    assert ungated == open_paths
+def test_every_route_is_gated():
+    assert {route.path for route in dashboard.router.routes if not route.dependant.dependencies} == set()
 
 
 def test_scaling_write_failure_does_not_return_exception_text(store, monkeypatch):

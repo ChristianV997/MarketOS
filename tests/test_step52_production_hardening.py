@@ -440,17 +440,19 @@ class TestAgentMetricsRegistry:
 @pytest.fixture(scope="module")
 def client():
     from backend.api import app
+    from api.routes.event_access import event_read_gate
     from backend.identity.operator_gates import runtime_control_gate
     from backend.identity.workspaces import WorkspaceAccess
 
-    # The kill-switch routes are operator-only. This module checks their behavior for an authorized caller;
-    # refusal is covered in tests/identity/test_runtime_control_gates.py.
+    # These routes are operator-only. This module checks their behavior for an authorized caller;
+    # refusal is covered in tests/identity/test_route_sign_in.py.
     operator = WorkspaceAccess("https://issuer.test", "synthetic-operator", "ws_synthetic", "internal", "synthetic", "internal_operator")
-    app.dependency_overrides[runtime_control_gate] = lambda: operator
+    app.dependency_overrides.update({gate: lambda: operator for gate in (event_read_gate, runtime_control_gate)})
     try:
         yield TestClient(app)
     finally:
-        app.dependency_overrides.pop(runtime_control_gate, None)
+        for gate in (event_read_gate, runtime_control_gate):
+            app.dependency_overrides.pop(gate, None)
 
 
 class TestAgentsEndpoint:

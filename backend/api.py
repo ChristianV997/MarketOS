@@ -33,10 +33,11 @@ from fastapi import Body, Depends, FastAPI, Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from backend.deployment.identity_wiring import configure_identity
-from backend.identity.operator_gates import commerce_execution_gate
+from backend.identity.operator_gates import commerce_execution_gate, intelligence_run_gate
 from backend.identity.workspaces import WorkspaceAccess
 from backend.security.cors import parse_allowed_origins
 from backend.security.request_context import RequestContextMiddleware
+from api.routes.event_access import event_read_gate
 
 # ── structured logging ────────────────────────────────────────────────────────
 try:
@@ -498,7 +499,7 @@ def _current_peak_capital() -> float:
     """Read the peak capital tracked by the execution loop (falls back to current capital)."""
     return getattr(_state, "_peak_capital", _state.capital)
 
-@app.get("/integrations/health")
+@app.get("/integrations/health", dependencies=[Depends(event_read_gate)])
 def integrations_health():
     """Expose optional OSS adapter health without making any adapter mandatory."""
     return {"integrations": _integration_health_snapshot(force=True)}
@@ -797,7 +798,7 @@ except ImportError:
 
 # ── commerce evaluation (vendor-neutral, read-only) ──────────────────────────
 
-@app.post("/evaluation/product")
+@app.post("/evaluation/product", dependencies=[Depends(intelligence_run_gate)])
 def evaluation_product(payload: dict[str, Any] = Body(...)):
     """Evaluate product economics and launch readiness from normalized records."""
     try:
@@ -1042,7 +1043,7 @@ def reconcile_postiz_analytics(payload: dict[str, Any] = Body(...), _access: Wor
         return {"reconciled": False, "reasons": ["postiz_analytics_reconcile_failed"]}
 
 
-@app.post("/evaluation/campaign")
+@app.post("/evaluation/campaign", dependencies=[Depends(intelligence_run_gate)])
 def evaluation_campaign(payload: dict[str, Any] = Body(...)):
     """Evaluate campaign observations without changing campaign state."""
     try:

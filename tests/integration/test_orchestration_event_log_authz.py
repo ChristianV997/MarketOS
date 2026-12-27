@@ -176,10 +176,11 @@ def test_foreign_and_missing_workflow_ids_answer_identically(store):
     assert store == []
 
 
-def test_rate_mesh_health_stays_open_and_reads_no_event_log(store):
-    response = TestClient(_app()).get("/orchestration/health")
+def test_rate_mesh_health_needs_an_operator_and_reads_no_event_log(store):
+    client = TestClient(_app())
 
-    assert response.status_code == 200
+    assert client.get("/orchestration/health").status_code == 401
+    assert client.get("/orchestration/health", headers=OPERATOR_A).status_code == 200
     assert store == []
 
 

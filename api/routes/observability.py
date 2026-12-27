@@ -8,6 +8,7 @@ from fastapi import APIRouter, Body, Depends
 from fastapi.responses import PlainTextResponse
 
 from backend.identity.operator_gates import runtime_control_gate
+from api.routes.event_access import event_read_gate
 
 _log = logging.getLogger(__name__)
 
@@ -24,7 +25,7 @@ def prometheus_metrics():
     return PlainTextResponse(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
-@router.get("/phase")
+@router.get("/phase", dependencies=[Depends(event_read_gate)])
 def phase_status():
     """Current lifecycle phase and promotion KPIs."""
     try:
@@ -40,7 +41,7 @@ def phase_status():
         return {"phase": {"phase": "RESEARCH"}, "allocation": {}}
 
 
-@router.get("/macro")
+@router.get("/macro", dependencies=[Depends(event_read_gate)])
 def macro():
     """Latest FRED macro signals (falls back to static stubs when key absent)."""
     from connectors.macro_signals import get_macro_signals
@@ -50,7 +51,7 @@ def macro():
         return {"error": "macro signals unavailable"}
 
 
-@router.get("/replay_buffer")
+@router.get("/replay_buffer", dependencies=[Depends(event_read_gate)])
 def replay_buffer_stats():
     """Replay buffer size and readiness."""
     from backend.learning.replay_buffer import replay_buffer as _rb
@@ -61,7 +62,7 @@ def replay_buffer_stats():
     }
 
 
-@router.get("/bandit")
+@router.get("/bandit", dependencies=[Depends(event_read_gate)])
 def bandit_status():
     """LinUCB contextual bandit arm registry (arm names only)."""
     from backend.learning.contextual_bandit import bandit_instance
@@ -69,7 +70,7 @@ def bandit_status():
     return {"arms": b.arms, "alpha": b.alpha}
 
 
-@router.get("/snapshot")
+@router.get("/snapshot", dependencies=[Depends(event_read_gate)])
 def snapshot():
     """Full runtime snapshot — used by dashboard on initial load before WS connects."""
     try:
@@ -83,7 +84,7 @@ def snapshot():
         return {"error": "internal_error"}
 
 
-@router.get("/runtime/tasks")
+@router.get("/runtime/tasks", dependencies=[Depends(event_read_gate)])
 def runtime_tasks():
     """Live task inventory: all loops, schedulers, Celery tasks, queues, WS emitters,
     and state writers with their current status and heartbeat timestamps."""
@@ -99,7 +100,7 @@ def runtime_tasks():
         return {"error": "internal_error"}
 
 
-@router.get("/playbook")
+@router.get("/playbook", dependencies=[Depends(event_read_gate)])
 def get_playbook(product: str = None):
     """Return stored playbooks and content patterns. Filter by ?product= if desired."""
     try:
@@ -118,7 +119,7 @@ def get_playbook(product: str = None):
         return {"error": "internal_error"}
 
 
-@router.get("/runtime/state")
+@router.get("/runtime/state", dependencies=[Depends(event_read_gate)])
 def runtime_state():
     """Return full canonical RuntimeState as JSON."""
     try:
@@ -131,7 +132,7 @@ def runtime_state():
         return {"error": "internal_error"}
 
 
-@router.get("/observability/snapshot")
+@router.get("/observability/snapshot", dependencies=[Depends(event_read_gate)])
 def observability_snapshot(workspace: str = "default"):
     """Full CognitionSnapshot for the given workspace."""
     try:
@@ -142,7 +143,7 @@ def observability_snapshot(workspace: str = "default"):
         return {"error": "internal_error", "workspace": workspace}
 
 
-@router.get("/observability/entropy")
+@router.get("/observability/entropy", dependencies=[Depends(event_read_gate)])
 def observability_entropy(workspace: str = "default"):
     """Current entropy report for the workspace."""
     try:
@@ -153,7 +154,7 @@ def observability_entropy(workspace: str = "default"):
         return {"error": "internal_error", "workspace": workspace}
 
 
-@router.get("/observability/traces")
+@router.get("/observability/traces", dependencies=[Depends(event_read_gate)])
 def observability_traces(n: int = 20):
     """Last n completed traces."""
     try:
@@ -164,7 +165,7 @@ def observability_traces(n: int = 20):
         return {"error": "internal_error"}
 
 
-@router.get("/topology")
+@router.get("/topology", dependencies=[Depends(event_read_gate)])
 def topology(workspace: str = "default"):
     """Full topology snapshot for the workspace."""
     try:
@@ -175,7 +176,7 @@ def topology(workspace: str = "default"):
         return {"error": "internal_error", "workspace": workspace}
 
 
-@router.get("/topology/cognition")
+@router.get("/topology/cognition", dependencies=[Depends(event_read_gate)])
 def topology_cognition(workspace: str = "default"):
     """High-level cognitive state map: topology + entropy + heatmap."""
     try:
@@ -186,7 +187,7 @@ def topology_cognition(workspace: str = "default"):
         return {"error": "internal_error", "workspace": workspace}
 
 
-@router.get("/topology/entropy")
+@router.get("/topology/entropy", dependencies=[Depends(event_read_gate)])
 def topology_entropy(workspace: str = "default"):
     """Per-node-type entropy overlay for the workspace."""
     try:
@@ -197,7 +198,7 @@ def topology_entropy(workspace: str = "default"):
         return {"error": "internal_error", "workspace": workspace}
 
 
-@router.get("/governance/schemas")
+@router.get("/governance/schemas", dependencies=[Depends(event_read_gate)])
 def governance_schemas():
     """Return all registered schema versions."""
     try:
@@ -208,7 +209,7 @@ def governance_schemas():
         return {"error": "internal_error"}
 
 
-@router.get("/runtime/inference/providers")
+@router.get("/runtime/inference/providers", dependencies=[Depends(event_read_gate)])
 def runtime_inference_providers():
     """Expose current inference provider availability and configured order."""
     try:
@@ -224,7 +225,7 @@ def runtime_inference_providers():
         return {"error": "provider status unavailable"}
 
 
-@router.get("/runtime/sleep/status")
+@router.get("/runtime/sleep/status", dependencies=[Depends(event_read_gate)])
 def runtime_sleep_status():
     """Expose cognitive sleep scheduler status."""
     try:
@@ -236,7 +237,7 @@ def runtime_sleep_status():
         return {"error": "sleep status unavailable"}
 
 
-@router.post("/runtime/sleep/run")
+@router.post("/runtime/sleep/run", dependencies=[Depends(runtime_control_gate)])
 def runtime_sleep_run(workspace: str | None = None, window_hours: float | None = None):
     """Trigger one cognitive sleep cycle immediately."""
     try:
@@ -257,7 +258,7 @@ def runtime_sleep_run(workspace: str | None = None, window_hours: float | None =
         return {"error": "sleep cycle failed", "workspace": workspace}
 
 
-@router.get("/runtime/skills")
+@router.get("/runtime/skills", dependencies=[Depends(event_read_gate)])
 def runtime_skills():
     """Expose registered runtime skills."""
     try:
@@ -269,7 +270,7 @@ def runtime_skills():
         return {"error": "skill registry unavailable"}
 
 
-@router.get("/runtime/skills/traces")
+@router.get("/runtime/skills/traces", dependencies=[Depends(event_read_gate)])
 def runtime_skill_traces():
     """Expose recent runtime skill execution traces."""
     try:
