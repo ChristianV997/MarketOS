@@ -1,4 +1,5 @@
-import { useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { onAuthTokenProviderChange } from "../../lib/authToken.ts";
 import { ConsultingResearchSurface } from "./components/ConsultingResearchSurface.tsx";
 import {
   buildLiveResearchRequest,
@@ -14,6 +15,7 @@ import {
 } from "./lib/adaptLiveResearchResponse.ts";
 import {
   fetchLiveResearchReport,
+  operatorResearchSession,
 } from "./lib/liveResearchReportApi.ts";
 import {
   loadLocalResearchReportFile,
@@ -24,8 +26,7 @@ export type OperatorSurfaceMode = "live" | "demo";
 
 export interface ConsultingResearchSurfacePageProps {
   /**
-   * Optional host-injected session. Production mounts currently pass nothing;
-   * live requests then stay `auth_required` without network calls.
+   * Omission uses the shared operator token reader. Explicit null stays signed out.
    */
   session?: LiveResearchSession | null;
   /** Injectable fetch for contract tests only. */
@@ -41,6 +42,15 @@ export interface ConsultingResearchSurfacePageProps {
  * Demo/fixture path: explicit opt-in only — never a silent fallback for live failures.
  */
 export function ConsultingResearchSurfacePage(props: ConsultingResearchSurfacePageProps = {}) {
+  const [epoch, setEpoch] = useState(0);
+  useEffect(() => onAuthTokenProviderChange(() => setEpoch(previous => previous + 1)), []);
+  // Drop all workspace-local state, including the form and demo, on session change.
+  return <ResearchSessionPage key={epoch} {...props} />;
+}
+
+function ResearchSessionPage(props: ConsultingResearchSurfacePageProps) {
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => () => pending.current?.abort(), []);
   const inputId = useId();
   const demoToggleId = useId();
   const [mode, setMode] = useState<OperatorSurfaceMode>("live");
@@ -65,6 +75,7 @@ export function ConsultingResearchSurfacePage(props: ConsultingResearchSurfacePa
   const boundary = liveResearchBoundaryCopy(liveKind, liveReason);
 
   function resetLiveOperational() {
+    pending.current?.abort();
     setLiveKind("auth_required");
     setLiveReason("session_provider_unavailable");
     setLiveSources([]);
@@ -77,6 +88,9 @@ export function ConsultingResearchSurfacePage(props: ConsultingResearchSurfacePa
 
   async function onLiveSubmit(event: FormEvent) {
     event.preventDefault();
+    pending.current?.abort();
+    const controller = new AbortController();
+    pending.current = controller;
     setMode("live");
     setLoading(true);
     setErrorMessage(null);
@@ -99,11 +113,13 @@ export function ConsultingResearchSurfacePage(props: ConsultingResearchSurfacePa
     try {
       const result = await fetchLiveResearchReport({
         request,
-        session: props.session ?? null,
+        session: props.session === undefined ? operatorResearchSession : props.session,
+        signal: controller.signal,
         fetchImpl: props.fetchImpl,
         baseUrl: props.apiBaseUrl,
       });
 
+      if (controller.signal.aborted) return;
       if (result.kind !== "ok") {
         setLiveKind(result.kind);
         setLiveReason(result.reason);
@@ -128,12 +144,13 @@ export function ConsultingResearchSurfacePage(props: ConsultingResearchSurfacePa
       setPacket(adapted.packet);
       setSourceLabel(`live transport packet · ${adapted.evidenceLabel} · not source verification · memory only`);
     } catch {
+      if (controller.signal.aborted) return;
       setLiveKind("error");
       setLiveReason("unexpected_failure");
       setErrorMessage(liveResearchBoundaryCopy("error", "unexpected_failure").body);
       setSourceLabel("live transport · error · unexpected_failure");
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   }
 
@@ -141,10 +158,14 @@ export function ConsultingResearchSurfacePage(props: ConsultingResearchSurfacePa
     if (!demoEnabled || mode !== "demo") return;
     const file = fileList?.[0];
     if (!file) return;
+    pending.current?.abort();
+    const controller = new AbortController();
+    pending.current = controller;
     setLoading(true);
     setErrorMessage(null);
     try {
       const result = await loadLocalResearchReportFile(file);
+      if (controller.signal.aborted) return;
       if (!result.ok) {
         setErrorMessage(localReportRejectionMessage(result.reason));
         return;
@@ -152,13 +173,15 @@ export function ConsultingResearchSurfacePage(props: ConsultingResearchSurfacePa
       setPacket(result.packet);
       setSourceLabel(`Demo/fixture — not live evidence · ${result.source} · ${file.name}`);
     } catch {
-      setErrorMessage("Selected report could not be read. Payload not shown.");
+      if (!controller.signal.aborted) setErrorMessage("Selected report could not be read. Payload not shown.");
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   }
 
   function enterDemoMode() {
+    pending.current?.abort();
+    setLoading(false);
     setDemoEnabled(true);
     setMode("demo");
     setLiveKind("idle");
@@ -172,6 +195,8 @@ export function ConsultingResearchSurfacePage(props: ConsultingResearchSurfacePa
 
   function resetDemoFixture() {
     if (!demoEnabled || mode !== "demo") return;
+    pending.current?.abort();
+    setLoading(false);
     setPacket(buildSurfaceFixture());
     setErrorMessage(null);
     setSourceLabel("Demo/fixture — not live evidence · fixture demo packet");

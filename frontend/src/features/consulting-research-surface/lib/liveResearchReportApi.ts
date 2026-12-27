@@ -11,6 +11,7 @@
  */
 
 import { joinApiPath, resolveApiBaseUrl } from "../../../lib/apiBase.ts";
+import { readAuthToken } from "../../../lib/authToken.ts";
 import {
   LIVE_RESEARCH_REPORT_ENDPOINT,
   MAX_LIVE_RESEARCH_RESPONSE_CHARS,
@@ -22,6 +23,10 @@ import {
 export type LiveResearchFetchResult =
   | { kind: "ok"; status: number; payload: unknown }
   | { kind: Exclude<LiveResearchTransportKind, "ok" | "idle" | "loading">; reason: string; status?: number };
+
+export const operatorResearchSession: LiveResearchSession = Object.freeze({
+  getAccessToken: readAuthToken,
+});
 
 export interface LiveResearchFetchOptions {
   request: LiveResearchReportRequestV1;
@@ -94,12 +99,15 @@ export async function fetchLiveResearchReport(
     headers.Authorization = `Bearer ${token}`;
   }
 
+  if (options.signal?.aborted) return { kind: "error", reason: "request_aborted" };
   let response: Response;
   try {
     response = await fetchImpl(buildLiveResearchReportUrl(options), {
       method: "POST",
       headers,
       credentials: "same-origin",
+      mode: "same-origin",
+      redirect: "error",
       body: JSON.stringify(options.request),
       signal: options.signal,
     });
