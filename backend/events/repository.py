@@ -8,9 +8,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import stat
+import sys
 import threading
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Iterator, Protocol, Sequence
 
 from backend.contracts.events import Event
@@ -110,13 +113,69 @@ class JsonlEventRepository(InMemoryEventRepository):
 
     def __init__(self, path: str | Path):
         super().__init__()
-        self.path = Path(path)
+        self.path = self._local_path(path)
         self._write_blocked = False
         self._needs_separator = False
         self._file_version = None
         self._load()
 
+    @staticmethod
+    def _local_path(path: str | Path) -> Path:
+        """Reject nonlocal and redirected paths before journal I/O."""
+        raw = os.fspath(path)
+        win = PureWindowsPath(raw)
+        if (not raw or "://" in raw or raw.startswith(("\\\\", "//"))
+                or (re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", raw)
+                    and not re.match(r"^[A-Za-z]:[\\/]", raw))
+                or ".." in win.parts or (win.drive and not win.root)):
+            raise ValueError("jsonl_path_not_local")
+        target = Path(os.path.abspath(raw))
+        if os.name == "nt":
+            import ctypes
+            get_drive_type = ctypes.windll.kernel32.GetDriveTypeW
+            get_drive_type.argtypes = [ctypes.c_wchar_p]
+            get_drive_type.restype = ctypes.c_uint
+            if get_drive_type(str(target.anchor)) not in (2, 3, 6):
+                raise ValueError("jsonl_path_not_local")
+        elif sys.platform == "linux":
+            JsonlEventRepository._check_linux_mount(target)
+        else:
+            raise ValueError("jsonl_path_not_local")
+        for part in (*reversed(target.parents), target):
+            try:
+                info = part.lstat()
+            except FileNotFoundError:
+                break
+            if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
+                raise ValueError("jsonl_path_not_local")
+            if part == target and not stat.S_ISREG(info.st_mode):
+                raise ValueError("jsonl_path_not_local")
+        return target
+
+    @staticmethod
+    def _check_linux_mount(target: Path) -> None:
+        # Unknown mounts, including network/FUSE filesystems, fail closed.
+        local_types = {"ext2", "ext3", "ext4", "xfs", "btrfs", "tmpfs", "ramfs",
+                       "overlay", "zfs", "f2fs", "vfat", "exfat", "ntfs", "ntfs3"}
+        try:
+            lines = Path("/proc/self/mountinfo").read_text(encoding="utf-8").splitlines()
+            matches = []
+            for line in lines:
+                left, separator, right = line.partition(" - ")
+                fields, tail = left.split(), right.split()
+                if not separator or len(fields) < 5 or not tail:
+                    continue
+                mount = Path(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), fields[4]))
+                if mount == target or mount in target.parents:
+                    matches.append((len(mount.parts), tail[0]))
+            depth = max(size for size, _ in matches)
+            if any(kind not in local_types for size, kind in matches if size == depth):
+                raise ValueError("jsonl_path_not_local")
+        except (OSError, UnicodeError, ValueError):
+            raise ValueError("jsonl_path_not_local") from None
+
     def _version(self):
+        self._local_path(self.path)
         try:
             stat = self.path.stat()
         except FileNotFoundError:
@@ -164,7 +223,9 @@ class JsonlEventRepository(InMemoryEventRepository):
                 duplicate = self._duplicate(snapshot)
                 if duplicate is not None:
                     return duplicate
+                self._local_path(self.path)
                 self.path.parent.mkdir(parents=True, exist_ok=True)
+                self._local_path(self.path)
                 content = (("\n" if self._needs_separator else "") + snapshot.canonical_json() + "\n").encode("utf-8")
                 with self.path.open("ab") as handle:
                     if handle.write(content) != len(content):

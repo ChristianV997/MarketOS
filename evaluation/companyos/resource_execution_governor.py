@@ -9,7 +9,7 @@ ACTION_TYPES = (
     "screen_product_opportunities", "deep_validate_product", "promote_product_candidate", "generate_launch_draft",
     "generate_site_draft", "create_new_brand", "create_new_website", "expand_existing_brand", "request_supplier_proof",
     "prepare_inventory_plan", "increase_inventory_exposure", "generate_creative_batch", "launch_ad_experiment",
-    "scale_ad_budget", "kill_ad_experiment", "send_sales_outreach", "generate_sales_sequence", "run_provider_data_pull",
+    "scale_ad_budget", "reduce_ad_budget", "kill_ad_experiment", "crm_mutation", "send_sales_outreach", "generate_sales_sequence", "run_provider_data_pull",
     "run_security_scan", "run_trustops_report", "run_companyos_review", "generate_client_export", "run_frontier_llm_synthesis",
     "run_cheap_llm_task", "run_local_llm_task", "spawn_agent_workflow", "retry_failed_workflow",
 )
@@ -565,6 +565,7 @@ class ResourceExecutionGovernorReport:
 
 def _action_catalog() -> tuple[ExecutionActionType, ...]:
     domains = {"screen_product_opportunities": "intelligence", "deep_validate_product": "intelligence", "promote_product_candidate": "launch", "generate_launch_draft": "launch", "generate_site_draft": "website_store_funnel", "create_new_brand": "management", "create_new_website": "website_store_funnel", "expand_existing_brand": "launch", "request_supplier_proof": "supplier", "prepare_inventory_plan": "finance", "increase_inventory_exposure": "finance", "generate_creative_batch": "ads_content", "launch_ad_experiment": "ads_content", "scale_ad_budget": "ads_content", "kill_ad_experiment": "ads_content", "send_sales_outreach": "sales", "generate_sales_sequence": "sales", "run_provider_data_pull": "provider", "run_security_scan": "security", "run_trustops_report": "trustos", "run_companyos_review": "management", "generate_client_export": "client_workspace", "run_frontier_llm_synthesis": "model", "run_cheap_llm_task": "model", "run_local_llm_task": "model", "spawn_agent_workflow": "management", "retry_failed_workflow": "management"}
+    domains.update({"reduce_ad_budget": "ads_content", "crm_mutation": "sales"})
     return tuple(ExecutionActionType(item, domains[item], item.replace("_", " ").title(), "allow" if item in {"screen_product_opportunities", "run_local_llm_task", "run_companyos_review", "run_trustops_report", "generate_launch_draft", "generate_site_draft"} else "requires_approval") for item in ACTION_TYPES)
 
 
@@ -679,7 +680,7 @@ def evaluate_execution_request(request: ExecutionDecisionRequest, *, budgets: Se
     if request.previous_learning_required and not request.learning_captured: blockers.append("required learning has not been captured")
     if request.action_type == "generate_client_export" and request.workspace_decision != "allow": blockers.append("workspace isolation review is required")
     if request.model_tier == "blocked": blockers.append("model tier is blocked")
-    if request.action_type in {"send_sales_outreach", "launch_ad_experiment", "scale_ad_budget", "create_new_website", "create_new_brand", "increase_inventory_exposure"} and request.approval_state != "approved": approvals.append(ExecutionApprovalRequirement(True, "approval_ledger", "human_operator", "external-world or material-capital action requires approval", request.action_type))
+    if request.action_type in {"send_sales_outreach", "crm_mutation", "launch_ad_experiment", "scale_ad_budget", "reduce_ad_budget", "create_new_website", "create_new_brand", "increase_inventory_exposure"} and request.approval_state != "approved": approvals.append(ExecutionApprovalRequirement(True, "approval_ledger", "human_operator", "external-world or material-capital action requires approval", request.action_type))
     if request.action_type == "generate_creative_batch" and request.previous_learning_required and not request.learning_captured: blockers.append("previous creative learning is missing")
     if budget.status == "missing" and request.requested_amount > 0 and not approvals:
         blockers.append(budget.reason)
