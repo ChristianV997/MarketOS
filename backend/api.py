@@ -299,12 +299,16 @@ def _background_runner(generation: int):
                 regime = new_state.detected_regime or "unknown"
                 _prom_regime.labels(regime=regime).set(1)
                 _prom_cycle_time.observe(elapsed)
-            # Publish full snapshot to live event stream (WebSocket clients)
+            # Publish the snapshot to the event bus and a tick to operator WebSocket clients
             try:
                 from backend.runtime.state import build_snapshot
-                from backend.events.emitter import emit_snapshot
+                from backend.events.emitter import emit_snapshot, emit_tick
                 snap = build_snapshot(new_state)
                 emit_snapshot(snap, source="api")
+                # A snapshot carries product data and no workspace, so /ws withholds it.
+                # The tick holds only the totals that the dashboard charts plot.
+                emit_tick(snap.phase, avg_roas=snap.avg_roas, capital=snap.capital,
+                          win_rate=snap.win_rate, signal_count=snap.signal_count, source="api")
             except Exception:
                 pass
             try:

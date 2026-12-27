@@ -221,3 +221,25 @@ def test_orchestrator_consolidates_memory_in_every_phase():
         if orchestrator._run_sleep_consolidation not in workers
     ]
     assert missing == []
+
+
+def test_each_cycle_publishes_the_tick_the_dashboard_charts_plot(monkeypatch):
+    from backend.runtime.state import RuntimeSnapshot
+
+    ticks: list = []
+    snapshot = RuntimeSnapshot(phase="RESEARCH", capital=912.0, avg_roas=1.7, win_rate=0.5, signal_count=3)
+    monkeypatch.setattr(api, "_ORCHESTRATOR_HANDLES_CYCLES", False)
+    monkeypatch.setattr(api, "_PROMETHEUS_OK", False)
+    monkeypatch.setattr(api, "_bg_running", True)
+    monkeypatch.setattr(api, "time", SimpleNamespace(time=time.time, sleep=lambda _s: setattr(api, "_bg_running", False)))
+    monkeypatch.setattr(api, "_state", api._state)
+    monkeypatch.setattr(api, "_last_cycle_at", None)
+    monkeypatch.setattr("backend.execution.loop.run_cycle", lambda state: state)
+    monkeypatch.setattr("backend.runtime.state.build_snapshot", lambda _state: snapshot)
+    monkeypatch.setattr("backend.events.emitter.emit_snapshot", lambda *a, **k: None)
+    monkeypatch.setattr("backend.events.emitter.emit_tick", lambda *a, **k: ticks.append((a, k)))
+
+    api._background_runner(api._runner_generation)
+
+    assert ticks == [(("RESEARCH",), {
+        "avg_roas": 1.7, "capital": 912.0, "win_rate": 0.5, "signal_count": 3, "source": "api"})]

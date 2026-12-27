@@ -236,3 +236,21 @@ def test_authorized_socket_receives_task_inventory_without_workspace_or_env_meta
     for leak in ("ws-client-fixture", "FIXTURE_SECRET_ENV", "/fixture/state.db", "dynamic-client-name",
                  "client@example.test", "workspace"):
         assert leak not in text
+
+
+def test_operator_receives_ticks_but_never_the_snapshot(broker):
+    from backend.runtime.state import RuntimeSnapshot
+
+    client = WorkspaceAccess(ISSUER, "c", "ws-client", "client_service", "fixture", INTERNAL_OPERATOR)
+    operator_sub = broker.subscribe_live(access("a", "ws-a"))
+    client_sub = broker.subscribe_live(client)
+
+    broker.emit_snapshot(RuntimeSnapshot(capital=912.0, top_signals=[{"product": "secret"}]))
+    broker.emit_tick("RESEARCH", avg_roas=1.7, capital=912.0, win_rate=0.5, signal_count=3, source="api")
+
+    tick, = operator_sub.drain()
+    assert set(tick.payload) == {
+        "type", "phase", "avg_roas", "capital", "win_rate", "signal_count", "ts",
+        "source", "sequence_id", "replay_hash",
+    }
+    assert client_sub.drain() == []

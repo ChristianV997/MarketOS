@@ -363,6 +363,8 @@ class PubSubBroker:
              "capital": capital, "win_rate": win_rate,
              "signal_count": signal_count, "ts": time.time()},
             source=source,
+            # Fixed runtime totals only, so internal operator sessions may receive it.
+            system_event=True,
         )
 
     def emit_snapshot(self, snap: Any, source: str = "api") -> str:
