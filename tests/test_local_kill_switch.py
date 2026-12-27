@@ -75,7 +75,12 @@ def test_file_path_can_be_overridden(engine, monkeypatch, tmp_path):
 
 def test_dangling_symlink_counts_as_present(engine, monkeypatch, tmp_path):
     link = tmp_path / "halt-link"
-    link.symlink_to(tmp_path / "missing")
+    try:
+        link.symlink_to(tmp_path / "missing")
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("symlink creation requires Windows Developer Mode or elevation")
+        raise
     monkeypatch.setenv("MARKETOS_KILL_SWITCH_FILE", str(link))
     assert_halted(engine)
 

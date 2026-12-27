@@ -266,12 +266,17 @@ def test_cli_output_does_not_write_through_a_symlink(tmp_path, linked):
     outside.mkdir()
     target = outside / "report.json"
     target.write_text("keep me", encoding="utf-8")
-    if linked == "file":
-        (workdir / "report.json").symlink_to(target)
-        output = "report.json"
-    else:
-        (workdir / "reports").symlink_to(outside, target_is_directory=True)
-        output = "reports/report.json"
+    try:
+        if linked == "file":
+            (workdir / "report.json").symlink_to(target)
+            output = "report.json"
+        else:
+            (workdir / "reports").symlink_to(outside, target_is_directory=True)
+            output = "reports/report.json"
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("symlink creation requires Windows Developer Mode or elevation")
+        raise
 
     completed = subprocess.run(
         [sys.executable, str(repo / "scripts/run_consumer_attention_insights.py"), "--output", output],

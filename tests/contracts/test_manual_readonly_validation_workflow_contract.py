@@ -109,14 +109,32 @@ def _guard_step() -> dict[str, Any]:
     return next(step for step in data["jobs"]["readonly-validation"]["steps"] if "invalid_dispatch_input" in step.get("run", ""))
 
 
+def _find_bash() -> str:
+    """Resolve a usable bash executable, preferring Git Bash over the WindowsApps WSL stub."""
+    candidates: list[str] = []
+    which_bash = shutil.which("bash")
+    if which_bash and "WindowsApps" not in which_bash:
+        candidates.append(which_bash)
+    if sys.platform == "win32":
+        for git_bash in (
+            r"C:\Program Files\Git\bin\bash.exe",
+            r"C:\Program Files\Git\usr\bin\bash.exe",
+        ):
+            if os.path.isfile(git_bash):
+                candidates.append(git_bash)
+    if which_bash:
+        candidates.append(which_bash)
+    assert candidates, "Bash is required to exercise the Ubuntu workflow shell contract"
+    return candidates[0]
+
+
 def _run_dispatch_guard(query: str, max_candidates: str) -> subprocess.CompletedProcess[str]:
     """Run the guard's exact `run:` text under bash, as the Ubuntu runner does.
 
     Executing the whole shell block (not just the extracted Python) means a quoting
     regression in the workflow, such as a stray single quote, fails here.
     """
-    bash = shutil.which("bash")
-    assert bash is not None, "Bash is required to exercise the Ubuntu workflow shell contract"
+    bash = _find_bash()
     guard = _guard_step()
     assert guard["run"].strip().startswith("python -c '") and guard["run"].strip().endswith("'")
     environment = _minimal_subprocess_environment(CANDIDATE_QUERY=query, MAX_CANDIDATES=max_candidates, GUARD_PYTHON=sys.executable)
@@ -254,8 +272,7 @@ def test_manual_validation_shell_looking_query_remains_one_inert_argument(tmp_pa
         step for step in data["jobs"]["readonly-validation"]["steps"]
         if "run_phase1_cj_readonly_validation_pack.py" in step.get("run", "")
     )
-    bash = shutil.which("bash")
-    assert bash is not None, "Bash is required to exercise the Ubuntu workflow shell contract"
+    bash = _find_bash()
 
     query = "espresso maker $(touch shell-injection-marker); printf INJECTED"
     capture = 'python() { printf "%s\\0" "$@"; }\n' + validation_step["run"]

@@ -10,6 +10,7 @@
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -21,6 +22,17 @@ const runnerPath = path.join(repoRoot, "scripts", "ai", "run_operator_browser_ac
 
 function resolvePython() {
   if (process.env.PYTHON) return process.env.PYTHON;
+  const venvCandidates = [
+    path.join(repoRoot, ".venv", "Scripts", "python.exe"),
+    path.join(repoRoot, ".venv", "bin", "python"),
+    path.join(repoRoot, "..", "..", "MarketOS", ".venv", "Scripts", "python.exe"),
+  ];
+  for (const candidate of venvCandidates) {
+    if (existsSync(candidate)) {
+      const probe = spawnSync(candidate, ["-c", "import sys; raise SystemExit(0 if sys.version_info[0] >= 3 else 1)"]);
+      if (probe.status === 0) return candidate;
+    }
+  }
   for (const candidate of ["python", "python3"]) {
     const probe = spawnSync(candidate, ["-c", "import sys; raise SystemExit(0 if sys.version_info[0] >= 3 else 1)"]);
     if (probe.status === 0) return candidate;
@@ -80,12 +92,22 @@ test("acceptance runner source stays loopback-only and fail-closed on mutations"
 });
 
 test("fixture runner uses python3 when the python command is absent", () => {
-  const named = spawnSync("python", ["-c", "print(1)"]);
-  if (named.error?.code !== "ENOENT") {
-    assert.equal(resolvePython(), process.env.PYTHON || "python");
+  if (process.env.PYTHON) {
+    assert.equal(resolvePython(), process.env.PYTHON);
     return;
   }
-  assert.equal(resolvePython(), "python3");
+  const resolved = resolvePython();
+  const venvProbe = spawnSync(resolved, ["-c", "import sys; raise SystemExit(0 if sys.version_info[0] >= 3 else 1)"]);
+  if (resolved.endsWith("python.exe") && venvProbe.status === 0) {
+    assert.ok(existsSync(resolved));
+    return;
+  }
+  const named = spawnSync("python", ["-c", "print(1)"]);
+  if (named.error?.code !== "ENOENT") {
+    assert.equal(resolved, "python");
+    return;
+  }
+  assert.equal(resolved, "python3");
 });
 
 test("python fixture acceptance path runs without claiming browser proof when --browser none", () => {

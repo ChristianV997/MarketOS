@@ -5,6 +5,7 @@ from core.pods import Pod, PodManager, VALID_STATUSES
 @pytest.fixture(autouse=True)
 def fresh_manager():
     mgr = PodManager()
+    mgr.clear()
     yield mgr
     mgr.clear()
 

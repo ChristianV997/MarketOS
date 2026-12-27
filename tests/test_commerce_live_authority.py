@@ -73,9 +73,22 @@ def dispatch(monkeypatch):
             return []
 
     def refuse_socket(*args, **kwargs):
+        # On Windows, asyncio ProactorEventLoop creates its internal self-pipe via
+        # socket.socketpair() -> socket._fallback_socketpair() loopback connect.
+        import inspect
+        frame = inspect.currentframe()
+        try:
+            caller = frame.f_back if frame is not None else None
+            while caller is not None:
+                if caller.f_code.co_name == "_fallback_socketpair" and caller.f_code.co_filename.endswith("socket.py"):
+                    return original_connect(*args, **kwargs)
+                caller = caller.f_back
+        finally:
+            del frame
         calls["socket"].append(args)
         raise AssertionError("outbound connection attempted")
 
+    original_connect = socket.socket.connect
     monkeypatch.setattr(commerce_pkg, "run_commerce_cycle", run_commerce_cycle)
     monkeypatch.setattr(commerce_pkg, "run_provider_cycle", run_provider_cycle)
     monkeypatch.setattr(loop_mod, "CommerceLoop", FakeLoop)

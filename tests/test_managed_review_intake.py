@@ -713,6 +713,8 @@ def test_review_retry_does_not_report_a_receipt_from_memory_only(tmp_path, damag
 def test_review_receipts_refuse_network_style_journal_paths(tmp_path, monkeypatch, form):
     from backend.events.repository import JsonlEventRepository
 
+    if form == "double_slash" and os.name == "nt":
+        pytest.skip("POSIX leading '//' path with drive letter is not a valid Windows path")
     monkeypatch.chdir(tmp_path)
     # All three stay inside tmp_path on POSIX, so a regression writes nothing else.
     path = {"double_slash": "/" + str(tmp_path) + "/review.jsonl",

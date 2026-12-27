@@ -158,10 +158,24 @@ def test_diagnose_failed_healthcheck():
 
 
 def test_diagnose_port_collision():
-    # Port 59997 should be available
-    res = diagnose_port_collision(port=59997)
+    import socket
+
+    # Pick an ephemeral port guaranteed to be free on this host.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        free_port = probe.getsockname()[1]
+    res = diagnose_port_collision(port=free_port)
     assert res.code == "port_collision"
     assert res.status == "ok"
+
+    # Also verify collision detection against an actively bound socket.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as holder:
+        holder.bind(("127.0.0.1", 0))
+        holder.listen(1)
+        busy_port = holder.getsockname()[1]
+        res_busy = diagnose_port_collision(port=busy_port)
+        assert res_busy.code == "port_collision"
+        assert res_busy.status == "detected"
 
 
 def test_diagnose_invalid_environment_contract():
