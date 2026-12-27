@@ -20,8 +20,22 @@ from fastapi.testclient import TestClient
 
 @pytest.fixture(scope="module")
 def client():
+    from api.routes.event_access import event_read_gate
     from backend.api import app
-    return TestClient(app)
+    from backend.identity.operator_gates import runtime_control_gate
+    from backend.identity.workspaces import WorkspaceAccess
+
+    # This module checks the dashboard response contracts, so it calls as an authorized operator;
+    # refusal is covered in tests/identity/test_runtime_control_gates.py.
+    operator = WorkspaceAccess("test-issuer", "test-operator", "ws_test", "internal", "test", "internal_operator")
+    gates = (runtime_control_gate, event_read_gate)
+    for gate in gates:
+        app.dependency_overrides[gate] = lambda: operator
+    try:
+        yield TestClient(app)
+    finally:
+        for gate in gates:
+            app.dependency_overrides.pop(gate, None)
 
 
 # ---------------------------------------------------------------------------
@@ -286,3 +300,9 @@ class TestDecisionsEnhanced:
         for d in client.get("/decisions").json():
             for field in ("action", "score", "pred", "budget"):
                 assert field in d
+
+
+@pytest.mark.parametrize("path", ["/campaigns", "/geo", "/accounts"])
+def test_fixture_rows_say_they_are_samples(client, path):
+    rows = client.get(path).json()
+    assert rows and all(row["sample"] is True for row in rows)

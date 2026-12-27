@@ -65,7 +65,7 @@ def ecommerce_operator(
     budget_ceiling: float | None = None,
     kill_criteria: dict[str, Any] | None = None,
     attribution_method: str | None = None,
-    roas: float = 0.0,
+    roas: float | None = None,
     proposed_scale_amount: float = 0.0,
     live_action: bool = False,
     workspace: str | None = None,
@@ -95,14 +95,17 @@ def ecommerce_operator(
         )
         contribution = from_ledger(envelope)
         decision = make_kill_scale_decision(
-            envelope, contribution, roas=roas, proposed_scale_amount=proposed_scale_amount,
+            envelope, contribution, roas=0.0, proposed_scale_amount=proposed_scale_amount,
         )
-        return json_safe({
+        body = {
             "readiness": readiness.to_dict(),
             "contribution": contribution.to_dict(),
             "decision": decision.to_dict(),
             "experiment_id": envelope.experiment_id,
-        })
+        }
+        if roas is not None:
+            body["warnings"] = ["roas was ignored: only reviewed contribution evidence counts."]
+        return json_safe(body)
     except Exception as exc:  # noqa: BLE001
         return _service_failure_response("ecommerce_operator", exc)
 
@@ -182,7 +185,9 @@ def sales_automation(
     vertical: str, messages: list[str] | None = None, workspace: str | None = None,
     attempt_real_handoff: bool = False,
 ):
-    """Run qualification locally, with an optional explicit Chatwoot draft path."""
+    """Run qualification locally. This unauthenticated route never writes to Chatwoot."""
+    if attempt_real_handoff:
+        return JSONResponse(status_code=403, content={"error": "live_action_not_approved"})
     from services.sales_automation.simulate import run_sales_bot_simulation
     try:
         scripted = messages or [
@@ -191,7 +196,6 @@ def sales_automation(
         ]
         session, handoff, flow, envelope = run_sales_bot_simulation(
             vertical, scripted, workspace=_resolve_workspace(workspace),
-            attempt_real_handoff=attempt_real_handoff,
         )
         return json_safe({
             "session": session.to_dict(), "handoff": handoff.to_dict(),

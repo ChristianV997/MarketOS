@@ -7,9 +7,12 @@ opportunity, or treat an engagement count as purchase intent or supplier proof.
 """
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping
+
+from evaluation.secret_markers import CREDENTIAL_WORD_MARKERS, contains_secret_shaped
 
 from .consumer_attention import (
     ConsumerAttentionEvidence,
@@ -38,15 +41,17 @@ _UNSUPPORTED_MARKERS = (
     "guaranteed sales",
     "conversion rate",
 )
-_SECRET_MARKERS = ("ghp_", "github_pat_", "bearer ", "-----begin", "api_key", "password", "client_secret")
 _NOT_AUTHORITY = "not_purchase_intent_or_supplier_proof"
+_UNSUPPORTED_FLAG = "unsupported_claim_not_promoted"
+_WITHHELD = "[wording withheld: unsupported claim]"
 _EVIDENCE_FIELDS = set(ConsumerAttentionEvidence.__dataclass_fields__)
 
 
 def _safe_phrase(value: Any, limit: int = 160) -> str:
     cleaned = text(value, limit)
     lowered = cleaned.casefold()
-    if any(marker in lowered for marker in _SECRET_MARKERS):
+    # The shape check reads the whole value so truncation cannot split a token.
+    if any(marker in lowered for marker in CREDENTIAL_WORD_MARKERS) or contains_secret_shaped(str(value or "")):
         return ""
     return cleaned
 
@@ -54,6 +59,11 @@ def _safe_phrase(value: Any, limit: int = 160) -> str:
 def _unsupported(value: Any) -> bool:
     lowered = _safe_phrase(value, 240).casefold()
     return any(marker in lowered for marker in _UNSUPPORTED_MARKERS)
+
+
+def _quotable(value: Any, limit: int) -> str:
+    """A phrase safe to quote in a statement; unsupported wording is withheld, not repeated."""
+    return _WITHHELD if _unsupported(value) else _safe_phrase(value, limit)
 
 
 def signal_family(record: ConsumerAttentionEvidence) -> str:
@@ -151,10 +161,11 @@ def _counts(records: list[ConsumerAttentionEvidence]) -> dict[str, Any]:
 
 
 def _mode_class(modes: set[str]) -> str:
-    """Label record modes; "observed" only when every record is observed."""
+    """Label record modes; a weaker record is never promoted by a stronger one beside it."""
     if modes <= {"fixture", "fixture_demo"}:
         return "fixture"
-    if modes & {"manual_import", "manual_csv_import"}:
+    manual = {"manual_import", "manual_csv_import"}
+    if modes & manual and modes <= manual | {"observed"}:
         return "manual_import"
     if modes == {"observed"}:
         return "observed"
@@ -182,7 +193,11 @@ def _duplicate_note(records: list[ConsumerAttentionEvidence]) -> tuple[str, ...]
             record.content_title or record.hook or record.keyword or record.objection,
         )
         seen[key] = seen.get(key, 0) + 1
-    return tuple(sorted(f"duplicate_source:{source}:{platform}" for (_, source, platform, _), count in seen.items() if count > 1))
+    return tuple(sorted(
+        f"duplicate_source:{'withheld' if contains_secret_shaped(source) else source}:{platform}"
+        for (_, source, platform, _), count in seen.items()
+        if count > 1
+    ))
 
 
 def _conflicts(records: list[ConsumerAttentionEvidence]) -> tuple[str, ...]:
@@ -193,7 +208,11 @@ def _conflicts(records: list[ConsumerAttentionEvidence]) -> tuple[str, ...]:
             values.setdefault(record.observation_key, set()).add(record.observation_value)
         if record.sentiment_label and record.sentiment_label != "unknown":
             sentiments.setdefault(record.candidate_id, set()).add(record.sentiment_label)
-    notes = [f"conflicting_observation:{key}" for key, observed in values.items() if len(observed) > 1]
+    notes = [
+        f"conflicting_observation:{'withheld' if contains_secret_shaped(key) else key}"
+        for key, observed in values.items()
+        if len(observed) > 1
+    ]
     notes.extend(
         f"conflicting_sentiment:{candidate}"
         for candidate, labels in sentiments.items()
@@ -286,7 +305,7 @@ class ConsumerAttentionInsightReport:
 
 
 def _meta(records: list[ConsumerAttentionEvidence]) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
-    sources = tuple(sorted({record.source for record in records if record.source}))
+    sources = tuple(sorted({record.source for record in records if record.source and not contains_secret_shaped(record.source)}))
     platforms = tuple(sorted({record.platform for record in records if record.platform}))
     geographies = tuple(sorted({record.geography for record in records if record.geography}))
     languages = tuple(sorted({record.language for record in records if record.language}))
@@ -322,17 +341,17 @@ def _excerpts(records: list[ConsumerAttentionEvidence]) -> tuple[str, ...]:
 def _theme_statement(family: str, records: list[ConsumerAttentionEvidence]) -> str:
     lead = records[0]
     if family == "search_trend":
-        keyword = _safe_phrase(lead.keyword or lead.query, 80) or "the observed query"
-        label = _safe_phrase(lead.trend_label, 40) or "unlabeled"
+        keyword = _quotable(lead.keyword or lead.query, 80) or "the observed query"
+        label = _quotable(lead.trend_label, 40) or "unlabeled"
         return f"Search interest observed for '{keyword}' ({label}). Directional search movement only; not sales, purchase intent, or supplier proof."
     if family == "ad_library":
-        hook = _safe_phrase(lead.hook or lead.angle or lead.pain_point, 80) or "an unlabeled creative"
+        hook = _quotable(lead.hook or lead.angle or lead.pain_point, 80) or "an unlabeled creative"
         return f"Ad activity observed on {lead.platform}: '{hook}'. Creative presence only; not campaign performance, purchase intent, or supplier proof."
     if family == "review":
-        phrase = _safe_phrase(lead.pain_point or lead.desired_outcome or lead.objection, 80) or "review language"
+        phrase = _quotable(lead.pain_point or lead.desired_outcome or lead.objection, 80) or "review language"
         return f"Review language includes '{phrase}'. Voice-of-customer only; not verified demand or supplier proof."
     if family == "comment":
-        phrase = _safe_phrase(lead.hook or lead.pain_point or lead.desired_outcome, 80) or "comment language"
+        phrase = _quotable(lead.hook or lead.pain_point or lead.desired_outcome, 80) or "comment language"
         return f"Comment or video language includes '{phrase}'. Language evidence only; not representative demand or supplier proof."
     return "An unlabeled attention signal was supplied. It is not purchase intent or supplier proof."
 
@@ -380,21 +399,22 @@ def _themes(grouped: dict[tuple[str, str], list[ConsumerAttentionEvidence]], *, 
         usable = [record for record in records if not _unsupported(record.claim) and not _unsupported(record.proof_signal)]
         if not usable or family == "unknown":
             continue
+        statement = _theme_statement(family, usable)
+        flagged = _WITHHELD in statement or any(
+            _unsupported(record.claim) or _unsupported(record.proof_signal) or _unsupported(record.observation_value)
+            for record in records
+        )
         themes.append(
             _build_insight(
                 insight_id=f"theme:{candidate_id}:{family}",
                 candidate_id=candidate_id,
                 kind="demand_theme",
-                statement=_theme_statement(family, usable),
+                statement=statement,
                 family=family,
                 records=usable,
                 as_of=as_of,
                 max_age_days=max_age_days,
-                unsupported=tuple(sorted({
-                    "unsupported_claim_not_promoted"
-                    for record in records
-                    if _unsupported(record.claim) or _unsupported(record.proof_signal) or _unsupported(record.observation_value)
-                })),
+                unsupported=(_UNSUPPORTED_FLAG,) if flagged else (),
             )
         )
     return tuple(themes)
@@ -410,16 +430,24 @@ def _objections(records: list[ConsumerAttentionEvidence], *, as_of: Any, max_age
     objections = []
     for (candidate_id, family, _), rows in sorted(grouped.items()):
         phrase = _safe_phrase(rows[0].objection, 120)
+        flagged = _unsupported(rows[0].objection)
+        if flagged:  # the id must not repeat the wording either
+            slug = "withheld-" + hashlib.sha256(phrase.casefold().encode()).hexdigest()[:12]
+            statement = f"Objection observed in {family} evidence; its wording makes an unsupported claim and is not quoted."
+        else:
+            slug = re.sub(r"[^a-z0-9]+", "-", phrase.casefold()).strip("-")[:40]
+            statement = f"Objection observed in {family} evidence: '{phrase}'. This is a stated friction, not a purchase or supplier conclusion."
         objections.append(
             _build_insight(
-                insight_id=f"objection:{candidate_id}:{family}:{re.sub(r'[^a-z0-9]+', '-', phrase.casefold()).strip('-')[:40]}",
+                insight_id=f"objection:{candidate_id}:{family}:{slug}",
                 candidate_id=candidate_id,
                 kind="objection",
-                statement=f"Objection observed in {family} evidence: '{phrase}'. This is a stated friction, not a purchase or supplier conclusion.",
+                statement=statement,
                 family=family,
                 records=rows,
                 as_of=as_of,
                 max_age_days=max_age_days,
+                unsupported=(_UNSUPPORTED_FLAG,) if flagged else (),
             )
         )
     return tuple(objections)
@@ -433,7 +461,7 @@ def _audience(records: list[ConsumerAttentionEvidence], *, as_of: Any, max_age_d
     for candidate_id, rows in sorted(grouped.items()):
         geographies = sorted({row.geography for row in rows if row.geography})
         languages = sorted({row.language for row in rows if row.language})
-        styles = sorted({_safe_phrase(row.creator_style, 40) for row in rows if row.creator_style})
+        styles = sorted({_quotable(row.creator_style, 40) for row in rows if row.creator_style})
         intents = sorted({row.intent_label for row in rows if row.intent_label and row.intent_label != "unknown"})
         geo = ", ".join(geographies) if geographies else "unspecified"
         language = ", ".join(languages) if languages else "unspecified"
@@ -451,6 +479,7 @@ def _audience(records: list[ConsumerAttentionEvidence], *, as_of: Any, max_age_d
                 records=rows,
                 as_of=as_of,
                 max_age_days=max_age_days,
+                unsupported=(_UNSUPPORTED_FLAG,) if _WITHHELD in styles else (),
             )
         )
     return tuple(hints)

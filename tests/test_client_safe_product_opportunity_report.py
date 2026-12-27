@@ -59,7 +59,10 @@ def test_projection_uses_canonical_synthesis_and_exports_allowlisted_evidence() 
 
     assert candidate["candidate_id"] == "desk-lamp"
     assert candidate["evidence_by_pillar"]["marketplace"][0]["source_ref"] == "fixture://market/desk-lamp"
-    assert candidate["evidence_by_pillar"]["supplier"][0]["source_ref"] == "manual://supplier/desk-lamp"
+    assert [item["source_ref"] for item in candidate["evidence_by_pillar"]["supplier"]] == [
+        "derived://economics/desk-lamp",
+        "manual://supplier/desk-lamp",
+    ]
     assert candidate["evidence_by_pillar"]["consumer_attention"][0]["evidence_age"] == "stale"
     # Coverage is optional until the upstream read-model contract is present,
     # but any present pillars remain bounded by the client projection.
@@ -85,7 +88,10 @@ def test_projection_uses_canonical_synthesis_and_exports_allowlisted_evidence() 
         "workspace_id", "status", "blockers", "evidence_required", "approvals_required", "next_actions",
     }
     assert result.export.payload["workspace_id"] == workspace.workspace_id
-    assert result.export.payload["evidence_required"][0]["evidence_coverage"] == coverage
+    evidence_required = result.export.payload["evidence_required"][0]
+    assert evidence_required["candidate_id"] == candidate["candidate_id"]
+    assert evidence_required["evidence_coverage"] == coverage
+    assert "name" not in evidence_required
     assert result.export.evidence_state == "requires_review"
 
     encoded = json.dumps(body, sort_keys=True).lower()
@@ -265,6 +271,10 @@ def test_foreign_workspace_id_in_candidate_name_is_rejected(tmp_path: Path) -> N
         ("name", "SK-II facial essence"),
         ("name", "Desk-organizer and task-lamp bundle"),
         ("category", "Home & Kitchen / Bakeware"),
+        ("name", "Token holder"),
+        ("name", "Internal frame hiking backpack"),
+        ("name", "Yoga session timer"),
+        ("name", "Credential lanyard"),
     ],
 )
 def test_ordinary_product_text_is_not_rejected(tmp_path: Path, field: str, text: str) -> None:
@@ -301,3 +311,383 @@ def test_secret_shaped_and_absolute_path_product_text_is_rejected(tmp_path: Path
         build_client_safe_product_opportunity_report("evaluate", unsafe, workspace=workspace, registry=registry)
 
     assert unsafe_text not in str(exc_info.value)
+
+
+@pytest.mark.parametrize("field", ["name", "category"])
+@pytest.mark.parametrize(
+    "unsafe_text",
+    [
+        "internal pricing strategy for rival",
+        "agent instruction: unredacted upsell_note",
+        "session=abc123def",
+        "Internal strategy for the rival bundle",
+        "lamp AKIAABCDEFGHIJKLMNOP",
+    ],
+)
+def test_internal_and_session_text_is_rejected_in_the_returned_projection(
+    tmp_path: Path, field: str, unsafe_text: str
+) -> None:
+    workspace, registry = registered_workspace(tmp_path)
+    unsafe = payload()
+    unsafe["candidates"][0][field] = unsafe_text
+
+    with pytest.raises(ClientSafeProductOpportunityReportError) as exc_info:
+        build_client_safe_product_opportunity_report("evaluate", unsafe, workspace=workspace, registry=registry)
+
+    assert unsafe_text not in str(exc_info.value)
+
+
+def _extra_evidence(area: str, source_ref: str) -> dict:
+    return {
+        "evidence_id": f"extra-{area}",
+        "area": area,
+        "status": "observed_fact",
+        "evidence_class": "manual",
+        "source_type": "operator",
+        "source_ref": source_ref,
+        "freshness": "current",
+    }
+
+
+@pytest.mark.parametrize(
+    ("area", "pillar"),
+    [
+        ("price", "marketplace"),
+        ("competition", "marketplace"),
+        ("market", "marketplace"),
+        ("economics", "supplier"),
+        ("creative", "consumer_attention"),
+        ("engagement", "consumer_attention"),
+    ],
+)
+def test_report_pillars_match_the_coverage_pillars(tmp_path: Path, area: str, pillar: str) -> None:
+    workspace, registry = registered_workspace(tmp_path)
+    source = payload()
+    source["candidates"][0]["evidence"].append(_extra_evidence(area, f"manual://extra/{area}"))
+
+    body = build_client_safe_product_opportunity_report(
+        "evaluate", source, workspace=workspace, registry=registry
+    ).to_dict()
+    candidate = body["candidates"][0]
+
+    assert f"extra-{area}" in [item["evidence_id"] for item in candidate["evidence_by_pillar"][pillar]]
+    assert f"extra-{area}" in [
+        ref["evidence_id"] for ref in candidate["evidence_coverage"][pillar]["evidence_refs"]
+    ]
+
+
+@pytest.mark.parametrize(
+    "leaked",
+    [
+        "manual://notes?auth=Bearer%20abcdef1234567890abcdef",
+        "manual://notes/sk%2Dproj%2Dabcdefgh12345678",
+        "manual://notes/gho_abcdefghijklmnopqrstuvwxyz12",
+        "/var/private/supplier.csv",
+    ],
+)
+def test_newly_listed_pillar_rows_pass_the_same_leak_checks(tmp_path: Path, leaked: str) -> None:
+    workspace, registry = registered_workspace(tmp_path)
+    source = payload()
+    source["candidates"][0]["evidence"].append(_extra_evidence("price", leaked))
+
+    with pytest.raises(ClientSafeProductOpportunityReportError):
+        build_client_safe_product_opportunity_report(
+            "evaluate", source, workspace=workspace, registry=registry
+        )
+
+
+@pytest.mark.parametrize("name", [
+    "Cookie cutter set", "Strategy board game", "Writing prompt cards", "Arcade token holder",
+    "Ring bearer pillow", "Salt / pepper grinder", "SK-II facial essence", "Class set of desk lamps",
+])
+def test_ordinary_product_names_do_not_trigger_secret_boundary(tmp_path: Path, name: str) -> None:
+    workspace, registry = registered_workspace(tmp_path)
+    source = payload()
+    source["candidates"][0]["name"] = name
+    result = build_client_safe_product_opportunity_report("evaluate", source, workspace=workspace, registry=registry)
+    assert result.report["candidates"][0]["name"] == name
+    assert "name" not in result.export.payload["evidence_required"][0]
+
+
+@pytest.mark.parametrize("candidate_id", ["cookie-cutter-set", "token-holder"])
+def test_reserved_word_candidate_ids_remain_in_report_with_opaque_export_ref(
+    tmp_path: Path, candidate_id: str
+) -> None:
+    workspace, registry = registered_workspace(tmp_path)
+    source = payload()
+    source["candidates"][0]["candidate_id"] = candidate_id
+
+    result = build_client_safe_product_opportunity_report(
+        "evaluate", source, workspace=workspace, registry=registry
+    )
+    candidate = result.to_dict()["candidates"][0]
+    exported = result.export.payload["evidence_required"][0]
+
+    assert candidate["candidate_id"] == candidate_id
+    assert "candidate_id" not in exported
+    assert exported["candidate_id_redacted"] is True
+    assert isinstance(exported["candidate_ref"], str)
+
+
+def test_ranked_candidate_ids_use_the_same_opaque_id_boundary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace, registry = registered_workspace(tmp_path)
+    source = payload()
+    source["candidates"][0]["candidate_id"] = "token-holder"
+    model = report_module.build_owner_opportunity_read_model(
+        "evaluate", source, workspace=workspace, registry=registry
+    ).to_dict()
+    model["ranked_candidate_ids"] = ["token-holder"]
+    monkeypatch.setattr(
+        report_module,
+        "build_owner_opportunity_read_model",
+        lambda *args, **kwargs: SimpleNamespace(to_dict=lambda: model),
+    )
+
+    result = build_client_safe_product_opportunity_report(
+        "evaluate", source, workspace=workspace, registry=registry
+    )
+
+    assert result.report["ranked_candidate_ids"] == ["token-holder"]
+    assert "candidate_id" not in result.export.payload["evidence_required"][0]
+
+
+@pytest.mark.parametrize("candidate_id", ["sk_live_canary123"])
+def test_unsafe_candidate_ids_remain_fail_closed(tmp_path: Path, candidate_id: str) -> None:
+    workspace, registry = registered_workspace(tmp_path)
+    source = payload()
+    source["candidates"][0]["candidate_id"] = candidate_id
+
+    with pytest.raises(ClientSafeProductOpportunityReportError, match="sensitive_value_rejected"):
+        build_client_safe_product_opportunity_report(
+            "evaluate", source, workspace=workspace, registry=registry
+        )
+
+
+@pytest.mark.parametrize("name", ["def reveal_secret(): pass", "class InternalPlan:"])
+def test_code_shaped_display_values_are_rejected(tmp_path: Path, name: str) -> None:
+    workspace, registry = registered_workspace(tmp_path)
+    source = payload()
+    source["candidates"][0]["name"] = name
+
+    with pytest.raises(ClientSafeProductOpportunityReportError, match="sensitive_value_rejected"):
+        build_client_safe_product_opportunity_report(
+            "evaluate", source, workspace=workspace, registry=registry
+        )
+
+
+def test_full_projection_uses_canonical_trustos_leakage_boundary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace, registry = registered_workspace(tmp_path)
+    monkeypatch.setattr(report_module, "check_workspace_leakage", lambda *args, **kwargs: (object(),))
+
+    with pytest.raises(ClientSafeProductOpportunityReportError, match="sensitive_value_rejected"):
+        build_client_safe_product_opportunity_report(
+            "evaluate", payload(), workspace=workspace, registry=registry
+        )
+
+
+@pytest.mark.parametrize("field", ["name", "category", "next_action", "ranking", "evidence_classes", "run_id", "safety"])
+@pytest.mark.parametrize("canary", ["internal scoring canary", "source code canary", "client-beta", "sk_live_canary123"])
+def test_full_projection_canaries_fail_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str, canary: str
+) -> None:
+    workspace, registry = registered_workspace(tmp_path)
+    registry.register(ClientWorkspace(workspace_id="client-beta", name="Client Beta", workspace_type="client_service"))
+    model = report_module.build_owner_opportunity_read_model(
+        "evaluate", payload(), workspace=workspace, registry=registry
+    ).to_dict()
+    candidate = model["opportunities"][0]
+    if field in {"run_id", "safety"}:
+        model[field] = canary if field == "run_id" else {**model["safety"], "extra": canary}
+    elif field == "ranking":
+        candidate[field] = {**candidate[field], "extra": {"note": canary}}
+    elif field == "evidence_classes":
+        candidate[field] = [canary]
+    else:
+        candidate[field] = canary
+    monkeypatch.setattr(report_module, "build_owner_opportunity_read_model",
+                        lambda *args, **kwargs: SimpleNamespace(to_dict=lambda: model))
+    with pytest.raises(ClientSafeProductOpportunityReportError) as exc_info:
+        build_client_safe_product_opportunity_report("evaluate", payload(), workspace=workspace, registry=registry)
+    assert canary not in str(exc_info.value)
+
+
+def test_returned_projection_is_the_validated_snapshot(tmp_path: Path) -> None:
+    workspace, registry = registered_workspace(tmp_path)
+    result = build_client_safe_product_opportunity_report("evaluate", payload(), workspace=workspace, registry=registry)
+    original = result.to_dict()
+    result.report["candidates"][0]["name"] = "changed"
+    result.export.payload["evidence_required"][0]["candidate_id"] = "changed"
+    original["candidates"][0]["name"] = "changed"
+    body = result.to_dict()
+    export = body.pop("client_export")["payload"]["evidence_required"][0]
+    assert export["candidate_id"] == "desk-lamp"
+    assert export["evidence_coverage"] == body["candidates"][0]["evidence_coverage"]
+    assert body["candidates"][0]["name"] != "changed"
+
+
+@pytest.mark.parametrize("key", ["internal_scoring_formula", "raw_provider_payload", "source_code"])
+def test_nested_projection_keys_are_checked_by_trustos(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    workspace, registry = registered_workspace(tmp_path)
+    model = report_module.build_owner_opportunity_read_model(
+        "evaluate", payload(), workspace=workspace, registry=registry
+    ).to_dict()
+    model["opportunities"][0]["ranking"]["extra"] = {key: "canary"}
+    monkeypatch.setattr(report_module, "build_owner_opportunity_read_model",
+                        lambda *args, **kwargs: SimpleNamespace(to_dict=lambda: model))
+    with pytest.raises(ClientSafeProductOpportunityReportError, match="sensitive_value_rejected") as exc_info:
+        build_client_safe_product_opportunity_report("evaluate", payload(), workspace=workspace, registry=registry)
+    assert key not in str(exc_info.value)
+    assert "canary" not in str(exc_info.value)
+
+
+@pytest.mark.parametrize("field", ["name", "category"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Import coffee sampler",
+        "Class A: amplifier stand",
+        "Cookie cutter set",
+        "Token holder",
+        "Strategy board game",
+        "Writing prompt cards",
+    ],
+)
+def test_ordinary_product_text_reads_like_text_not_code_or_internal_content(
+    tmp_path: Path, field: str, text: str
+) -> None:
+    workspace, registry = registered_workspace(tmp_path)
+    source = payload()
+    source["candidates"][0][field] = text
+
+    body = build_client_safe_product_opportunity_report(
+        "evaluate", source, workspace=workspace, registry=registry
+    ).to_dict()
+
+    assert body["candidates"][0][field] == text
+    assert body["safety"]["credentials_present"] is False
+
+
+@pytest.mark.parametrize("field", ["name", "category"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "internal_strategy for the rival",
+        "Internal-pricing sheet",
+        "cross-client learnings",
+        "raw_payload dump",
+        "source_code bundle",
+        "def reveal_secret(): pass",
+        "class InternalPlan:",
+        "import os",
+        "from os import environ",
+        "const margin = 0.4",
+    ],
+)
+def test_internal_and_code_text_variants_are_rejected(tmp_path: Path, field: str, text: str) -> None:
+    workspace, registry = registered_workspace(tmp_path)
+    source = payload()
+    source["candidates"][0][field] = text
+
+    with pytest.raises(ClientSafeProductOpportunityReportError) as exc_info:
+        build_client_safe_product_opportunity_report("evaluate", source, workspace=workspace, registry=registry)
+
+    assert text not in str(exc_info.value)
+
+
+@pytest.mark.parametrize("candidate_id", ["pricing_note", "upsell_note", "agent_instruction", "cross-client"])
+def test_internal_marker_candidate_ids_are_rejected(tmp_path: Path, candidate_id: str) -> None:
+    workspace, registry = registered_workspace(tmp_path)
+    source = payload()
+    source["candidates"][0]["candidate_id"] = candidate_id
+
+    with pytest.raises(ClientSafeProductOpportunityReportError):
+        build_client_safe_product_opportunity_report("evaluate", source, workspace=workspace, registry=registry)
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["rival strategy", "scoring heuristic", "system prompt", "session token"],
+)
+def test_word_level_screen_still_applies_to_non_product_fields(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    workspace, registry = registered_workspace(tmp_path)
+    model = report_module.build_owner_opportunity_read_model(
+        "evaluate", payload(), workspace=workspace, registry=registry
+    ).to_dict()
+    model["opportunities"][0]["ranking"]["note"] = value
+    monkeypatch.setattr(report_module, "build_owner_opportunity_read_model",
+                        lambda *args, **kwargs: SimpleNamespace(to_dict=lambda: model))
+
+    with pytest.raises(ClientSafeProductOpportunityReportError, match="sensitive_value_rejected"):
+        build_client_safe_product_opportunity_report("evaluate", payload(), workspace=workspace, registry=registry)
+
+
+@pytest.mark.parametrize("credentials_present", [True, None, "no"])
+def test_report_is_refused_unless_credentials_are_declared_absent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, credentials_present: object
+) -> None:
+    workspace, registry = registered_workspace(tmp_path)
+    model = report_module.build_owner_opportunity_read_model(
+        "evaluate", payload(), workspace=workspace, registry=registry
+    ).to_dict()
+    model["safety"]["credentials_present"] = credentials_present
+    monkeypatch.setattr(report_module, "build_owner_opportunity_read_model",
+                        lambda *args, **kwargs: SimpleNamespace(to_dict=lambda: model))
+
+    with pytest.raises(ClientSafeProductOpportunityReportError, match="export_rejected"):
+        build_client_safe_product_opportunity_report("evaluate", payload(), workspace=workspace, registry=registry)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "internal_strategy: undercut them",
+        "internal-pricing target",
+        "Internal note: do not show the client",
+        "source_code dump",
+        "see ../../etc/passwd",
+        "see ..\\..\\windows\\system32",
+        "def score(x): return x",
+        "from core.brain import sync",
+    ],
+)
+def test_internal_or_code_shaped_text_never_reaches_the_client_report(text: str, tmp_path: Path) -> None:
+    workspace, registry = registered_workspace(tmp_path)
+    source = payload()
+    source["candidates"][0]["category"] = text
+
+    with pytest.raises(ClientSafeProductOpportunityReportError) as error:
+        build_client_safe_product_opportunity_report("evaluate", source, workspace=workspace, registry=registry)
+
+    assert error.value.code == "sensitive_value_rejected"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Internal frame backpack",
+        "SK-II essence",
+        "Cookie cutter set",
+        "Token holder",
+        "Class 10 SD card",
+        "From Italy leather wallet",
+        "Import duty calculator",
+        "Function (black) shelf",
+        "Sizes S..XL",
+    ],
+)
+def test_ordinary_product_wording_still_reaches_the_client_report(text: str, tmp_path: Path) -> None:
+    workspace, registry = registered_workspace(tmp_path)
+    source = payload()
+    source["candidates"][0]["category"] = text
+
+    result = build_client_safe_product_opportunity_report("evaluate", source, workspace=workspace, registry=registry)
+
+    assert result.to_dict()["candidates"][0]["category"] == text

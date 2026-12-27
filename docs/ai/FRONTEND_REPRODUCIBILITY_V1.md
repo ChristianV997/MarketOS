@@ -47,7 +47,16 @@ It does not call Apify, Higgsfield, or other providers.
 The Vite dev proxy targets `localhost:3000` for `/api`, `/ws`, and the
 dashboard polling routes used by `frontend/src/lib/api.ts`. A missing backend
 is an expected local condition: API helpers reject non-OK responses, React Query
-surfaces the failed request, and the UI shows `reconnecting` instead of `live`.
+surfaces the failed request, and the UI shows `reconnecting`, `unavailable` or
+`not signed in` instead of `live`.
+
+Operator controls, canonical events, Phase 1 reports and `/ws` require a bearer
+token. The frontend has no login: `setAuthTokenProvider` in
+`frontend/src/lib/authToken.ts` is the single seam a future one plugs into, and
+its default returns no token. All operator API calls go through
+`frontend/src/lib/apiRequest.ts`, which sends the token only to the configured
+API base. Without a token `/ws` is not opened and refused controls report that
+the action did not happen.
 
 `VITE_API_BASE_URL` and `VITE_API_URL` remain optional for direct remote API
 use. `VITE_POSTHOG_KEY` is default-off.

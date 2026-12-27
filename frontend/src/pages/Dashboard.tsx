@@ -3,7 +3,8 @@ import {
   XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid,
 } from "recharts";
 import { useWsStore } from "@/store/ws";
-import { useMetricsData, usePlaybook, useTriggerCycle, usePauseRunner, useResumeRunner } from "@/lib/api";
+import { useMetricsData, usePlaybook, useSnapshot, useTriggerCycle, usePauseRunner, useResumeRunner } from "@/lib/api";
+import { describeActionFailure } from "@/lib/apiRequest";
 import { cn, fmt, fmtK, fmtTs } from "@/lib/utils";
 import { TrendingUp, Zap, Target, Activity, Play, Pause, RefreshCw, type LucideIcon } from "lucide-react";
 
@@ -62,25 +63,29 @@ const CUSTOM_TOOLTIP = ({ active, payload }: { active?: boolean; payload?: { val
 };
 
 export default function Dashboard() {
-  const snap           = useWsStore((s) => s.snapshot);
+  const liveSnap       = useWsStore((s) => s.snapshot);
   const capitalHistory = useWsStore((s) => s.capitalHistory);
   const roasHistory    = useWsStore((s) => s.roasHistory);
   const lastWorker     = useWsStore((s) => s.lastWorker);
 
   const { data: metrics } = useMetricsData();
   const { data: pb }      = usePlaybook();
+  const { data: restSnap } = useSnapshot();
+  const snap              = liveSnap ?? restSnap;
 
   const triggerCycle = useTriggerCycle();
   const pauseRunner  = usePauseRunner();
   const resumeRunner = useResumeRunner();
+  // Only the most recent control reports, so an old failure does not outlive a later attempt.
+  const lastControl  = [triggerCycle, pauseRunner, resumeRunner].reduce((a, b) => (b.submittedAt > a.submittedAt ? b : a));
 
   const capital   = snap?.capital ?? metrics?.capital ?? 0;
   const avgRoas   = snap?.avg_roas ?? metrics?.avg_roas ?? 0;
-  const winRate   = metrics?.win_rate ?? 0;
-  const signals   = snap?.signals_ingested ?? 0;
+  const winRate   = snap?.win_rate ?? 0;
+  const signals   = snap?.signal_count ?? 0;
   const phase     = snap?.phase ?? "—";
-  const regime    = snap?.detected_regime ?? "—";
-  const cycles    = snap?.total_cycles ?? 0;
+  const regime    = snap?.regime ?? metrics?.detected_regime ?? "—";
+  const cycles    = snap?.cycle ?? metrics?.total_cycles ?? 0;
 
   const capData  = capitalHistory.map(([ts, v]) => ({ t: fmtTs(ts), v }));
   const roasData = roasHistory.map(([ts, v]) => ({ t: fmtTs(ts), v }));
@@ -132,6 +137,10 @@ export default function Dashboard() {
           </button>
         </div>
       </div>
+
+      {lastControl.isError && (
+        <p role="alert" className="text-xs text-red-300">{describeActionFailure(lastControl.error)}</p>
+      )}
 
       {/* KPI row */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">

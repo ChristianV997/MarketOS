@@ -4,11 +4,15 @@ This service is intended for a private Docker network only.  It receives the
 same canonical MarketOS context as any other sidecar, then independently
 applies the browser workflow allowlist, domain allowlist, approval, timeout,
 idempotency, and trace requirements before invoking Browser Use.
+
+Live (non-dry-run) execution over HTTP is refused: no verified execution grant
+exists, and a caller-supplied ``approval_state`` is not one.
 """
 from __future__ import annotations
 
 import hmac
 import importlib.util
+import logging
 import os
 from typing import Any, Mapping
 
@@ -17,6 +21,9 @@ from pydantic import BaseModel, Field
 
 from backend.contracts.adapters import SidecarContext
 from backend.integrations.browser_use_worker import BrowserUseWorker, build_browser_use_runner
+
+
+_log = logging.getLogger(__name__)
 
 
 class ContextPayload(BaseModel):
@@ -86,12 +93,20 @@ def health() -> Mapping[str, Any]:
 @app.post("/execute")
 async def execute(request: BrowserExecutionRequest, authorization: str | None = Header(default=None)) -> Mapping[str, Any]:
     _authorize(authorization)
+    # Shared transport authentication and a caller-asserted approval_state
+    # are not an independently verified MarketOS execution grant. Until the
+    # canonical grant store is wired, this HTTP boundary is planning-only.
+    if not request.context.dry_run:
+        raise HTTPException(status_code=403, detail="browser_approval_required")
     try:
         worker = _new_worker()
         return await worker.execute(request.workflow, request.payload, context=request.context.to_context())
     except PermissionError as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
+        _log.warning("browser_permission_denied")
+        raise HTTPException(status_code=403, detail="browser_permission_denied") from exc
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _log.warning("browser_invalid_request")
+        raise HTTPException(status_code=400, detail="browser_invalid_request") from exc
     except RuntimeError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        _log.warning("browser_unavailable")
+        raise HTTPException(status_code=503, detail="browser_unavailable") from exc

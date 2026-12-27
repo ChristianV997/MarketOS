@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 
+from backend.adapters.research import ebay_browse
 from backend.adapters.research.ebay_browse import (
     EbayBrowseAdapter,
     EbayBrowseAuthorizationDecision,
@@ -283,7 +284,8 @@ def test_config_rejects_unbounded_settings_and_retries_remain_zero():
     assert MAX_RETRIES == 0
 
 
-def test_live_transport_builds_browse_get_without_exposing_token():
+def test_live_transport_builds_browse_get_without_exposing_token(monkeypatch):
+    monkeypatch.setattr(ebay_browse, "evaluate_ebay_browse_authorization", lambda: _AUTHORIZED)
     seen: dict[str, Any] = {}
 
     class _Resp:
@@ -330,8 +332,10 @@ def test_live_transport_builds_browse_get_without_exposing_token():
     assert "token-for-credential-ebay-browse" not in str(payload)
 
 
-def test_live_transport_maps_http_errors():
+def test_live_transport_maps_http_errors(monkeypatch):
     import urllib.error
+
+    monkeypatch.setattr(ebay_browse, "evaluate_ebay_browse_authorization", lambda: _AUTHORIZED)
 
     def make_opener(code):
         def opener(request, timeout):  # noqa: ARG001
@@ -366,3 +370,106 @@ def test_source_confidence_is_not_fabricated_and_observed_at_is_preserved():
     assert result.evidence[0].source_confidence == 0.0
     assert result.listings[0].observed_at == "fixture_deterministic"
     assert result.evidence[0].observed_at == "fixture_deterministic"
+
+
+_AUTHORIZED = EbayBrowseAuthorizationDecision(True, "provider_call", "test_only", True, (), ())
+
+
+def _live_request(path: str = "/buy/browse/v1/item_summary/search") -> EbayBrowseRequest:
+    return EbayBrowseRequest(path, "EBAY_US", "q", {"q": "q", "limit": "1", "offset": "0"})
+
+
+def _recording_live_transport(calls: list, **kwargs) -> LiveEbayBrowseTransport:
+    def resolver(ref):
+        calls.append(("token", ref))
+        return "synthetic-token"
+
+    def opener(request, timeout):  # noqa: ARG001
+        calls.append(("open", request.full_url))
+        raise AssertionError("must not open")
+
+    return LiveEbayBrowseTransport(
+        credential_ref="credential-ebay-browse", token_resolver=resolver, opener=opener, **kwargs
+    )
+
+
+def test_live_transport_called_directly_is_refused_before_the_token_is_resolved():
+    calls: list = []
+    with pytest.raises(PermissionError, match="approval_denied"):
+        _recording_live_transport(calls)(_live_request(), timeout_s=1.0)
+    assert calls == []
+
+
+@pytest.mark.parametrize("override", [{"kind": TRANSPORT_KIND_FIXTURE}, {"api_base": "http://attacker.example"}])
+def test_live_transport_kind_and_api_base_are_not_caller_settable(override):
+    with pytest.raises(TypeError):
+        _recording_live_transport([], **override)
+
+
+@pytest.mark.parametrize("path", ["@attacker.example/buy", ".attacker.example/buy", "/other"])
+def test_live_transport_refuses_a_request_path_that_is_not_browse_search(monkeypatch, path):
+    monkeypatch.setattr(ebay_browse, "evaluate_ebay_browse_authorization", lambda: _AUTHORIZED)
+    calls: list = []
+    with pytest.raises(PermissionError, match="unexpected_request_path"):
+        _recording_live_transport(calls)(_live_request(path), timeout_s=1.0)
+    assert calls == []
+
+
+def test_live_transport_with_fixture_config_runs_no_network(monkeypatch):
+    calls: list = []
+    result = EbayBrowseAdapter(config(), transport=_recording_live_transport(calls)).search_brief(
+        {"candidate_id": "c1", "query": "espresso"}
+    )
+    assert result.status == "network_gate_required"  # the transport is live whatever the config says
+    assert result.listings == ()
+    assert calls == []
+
+
+def test_live_transport_does_not_forward_the_token_through_a_redirect(monkeypatch):
+    """urllib copies Authorization onto a redirected request; the token must stay on the official host."""
+    import http.server
+    import threading
+
+    from backend.adapters.research import ebay_browse as module
+
+    seen: list[str | None] = []
+
+    class Elsewhere(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            seen.append(self.headers.get("Authorization"))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"itemSummaries": []}')
+
+        def log_message(self, *args):
+            pass
+
+    def serve(handler):
+        server = http.server.HTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server, f"http://127.0.0.1:{server.server_address[1]}"
+
+    other, other_url = serve(Elsewhere)
+
+    class Official(Elsewhere):
+        def do_GET(self):  # noqa: N802
+            self.send_response(302)
+            self.send_header("Location", other_url + "/elsewhere")
+            self.end_headers()
+
+    official, official_url = serve(Official)
+    for name in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(module, "DEFAULT_API_BASE", official_url)
+    allowed = module.EbayBrowseAuthorizationDecision(True, "provider_call", "approved", True, (), ())
+    monkeypatch.setattr(module, "evaluate_ebay_browse_authorization", lambda: allowed)
+    transport = LiveEbayBrowseTransport(credential_ref="ref", token_resolver=lambda _ref: "SYNTHETIC-TOKEN")
+    request = module.EbayBrowseRequest(module.BROWSE_PATH, "EBAY_US", "lamp", {"q": "lamp"})
+    try:
+        with pytest.raises(RuntimeError, match="provider_http_error"):
+            transport(request, timeout_s=5)
+    finally:
+        for server in (official, other):
+            server.shutdown()
+            server.server_close()
+    assert seen == []

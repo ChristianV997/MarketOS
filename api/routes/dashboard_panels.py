@@ -7,14 +7,16 @@ still defined in backend/api.py and referenced via ``_core``.
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 
 from backend import api as _core
+from api.routes.event_access import event_read_gate
+from backend.identity.operator_gates import commerce_execution_gate, runtime_control_gate
 
 router = APIRouter()
 
 
-@router.post("/ajo/apply")
+@router.post("/ajo/apply", dependencies=[Depends(commerce_execution_gate)])
 def ajo_apply(campaign_id: str, action: str, budget_multiplier: float = 1.5):
     """Apply a MarketOS action (pause/scale/hold) to an Adobe AJO campaign."""
     from backend.integrations.adobe_ajo import apply_decision
@@ -38,7 +40,7 @@ def campaigns():
 
     result = []
     for c in _core._MOCK_CAMPAIGNS:
-        entry = dict(c)
+        entry = dict(c, sample=True)  # fixture rows: no live campaign source is connected
         # Apply any manual overrides
         override = _core._campaign_overrides.get(c["campaign_id"])
         if override:
@@ -54,7 +56,7 @@ def campaigns():
     return result
 
 
-@router.post("/campaigns/{campaign_id}/override")
+@router.post("/campaigns/{campaign_id}/override", dependencies=[Depends(runtime_control_gate)])
 def campaign_override(campaign_id: str, action: str):
     """Manual override for a campaign: scale | pause | kill."""
     allowed = {"scale", "pause", "kill", "hold"}
@@ -175,7 +177,7 @@ def geo():
         if recent else None
     )
 
-    result = [dict(g) for g in _core._MOCK_GEO]
+    result = [dict(g, sample=True) for g in _core._MOCK_GEO]
     if live_avg is not None:
         for entry in result:
             entry["system_avg_roas"] = live_avg
@@ -185,10 +187,10 @@ def geo():
 @router.get("/accounts")
 def accounts():
     """Account health: status, spend per account, risk flags."""
-    return list(_core._MOCK_ACCOUNTS)
+    return [dict(a, sample=True) for a in _core._MOCK_ACCOUNTS]
 
 
-@router.get("/alerts")
+@router.get("/alerts", dependencies=[Depends(event_read_gate)])
 def alerts():
     """Real-time alerts across all sub-systems with severity levels."""
     # Delegate to the /risk endpoint logic and aggregate

@@ -4,44 +4,41 @@ import { create } from "zustand";
 type AnyData = any;
 
 interface WsState {
-  connected: boolean;
   snapshot: AnyData | null;
   capitalHistory: [number, number][];
   roasHistory: [number, number][];
   lastWorker: string | null;
   taskInventory: AnyData | null;
-  setConnected: (v: boolean) => void;
   handleMessage: (msg: AnyData) => void;
 }
 
 export const useWsStore = create<WsState>((set) => ({
-  connected: false,
   snapshot: null,
   capitalHistory: [],
   roasHistory: [],
   lastWorker: null,
   taskInventory: null,
 
-  setConnected: (connected) => set({ connected }),
-
   handleMessage: (msg) =>
     set((s) => {
+      // /ws sends flat envelopes: the event's fields sit beside `type`.
+      const data = msg.data ?? msg;
       switch (msg.type) {
         case "snapshot":
-          return { snapshot: msg.data };
+          return { snapshot: data };
         case "tick": {
           const ts = Date.now();
-          const capital = msg.data?.capital ?? 0;
-          const roas    = msg.data?.avg_roas ?? 0;
+          const capital = data.capital ?? 0;
+          const roas    = data.avg_roas ?? 0;
           return {
             capitalHistory: [...s.capitalHistory.slice(-199), [ts, capital]] as [number, number][],
             roasHistory:    [...s.roasHistory.slice(-199),    [ts, roas]]    as [number, number][],
           };
         }
         case "worker":
-          return { lastWorker: msg.data?.worker_id ?? msg.data?.name ?? msg.data?.phase ?? "worker" };
+          return { lastWorker: data.worker ?? data.worker_id ?? data.name ?? data.phase ?? "worker" };
         case "task_inventory":
-          return { taskInventory: msg.data };
+          return { taskInventory: data };
         default:
           return {};
       }

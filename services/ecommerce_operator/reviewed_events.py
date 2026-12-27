@@ -19,7 +19,7 @@ from backend.economics.kernel import EvidenceRef, Money, realized_contribution
 from backend.experiments.envelope import CommercialRunEnvelope
 from backend.metrics.attribution import reconcile_revenue
 
-from .contribution_profit import _reviewable_source_type, _save, reconcile_reviewed_statement
+from .contribution_profit import _reconcile_statement, _reviewable_source_type, _save
 from .schemas import ContributionProfitResult, ContributionScope
 
 EVENT_ROLES = {
@@ -183,6 +183,9 @@ def _source_cutoff(role: str, review: ReviewedEventSource) -> datetime | None:
     reviewed = _aware_instant(review.review_reference.captured_at)
     if not cutoff <= observed <= reviewed:
         raise ReviewedEventError("cohort_cutoff_source_or_review_predates_coverage")
+    # Coverage cannot have been observed yet if the review is later than now.
+    if reviewed > datetime.now(timezone.utc):
+        raise ReviewedEventError("cohort_cutoff_or_review_in_future")
     return cutoff
 
 
@@ -214,7 +217,49 @@ def _review_time_complete(review: ReviewedEventSource) -> bool:
         return False
 
 
-def _row_reference(event: Event, source_ref: EvidenceRef) -> None:
+def _captured_after(reference: EvidenceRef, reviewed: datetime) -> bool:
+    """A declared capture time later than the review, or one that cannot be read."""
+    if not reference.captured_at:
+        return False
+    try:
+        return _aware_instant(reference.captured_at) > reviewed
+    except ReviewedEventError:
+        return True
+
+
+def _check_unexpired(reference: EvidenceRef, reviewed: datetime) -> None:
+    """A declared expiry must be readable and later than the review."""
+    if not reference.valid_until:
+        return
+    try:
+        expires = _aware_instant(reference.valid_until)
+    except ReviewedEventError:
+        raise ReviewedEventError("evidence_expired_at_review") from None
+    if reviewed >= expires:
+        raise ReviewedEventError("evidence_expired_at_review")
+
+
+def _check_row_chronology(event: Event, ref: EvidenceRef, source_ref: EvidenceRef, reviewed: datetime) -> None:
+    """event <= row capture <= source capture <= review < expiry; absent capture times are skipped."""
+    try:
+        occurred = datetime.fromtimestamp(event.occurred_at, timezone.utc)
+    except (ValueError, OverflowError, OSError, TypeError):
+        raise ReviewedEventError("event_scope_mismatch") from None
+    # The caller has already checked that a declared source capture is readable.
+    snapshot = _aware_instant(source_ref.captured_at) if source_ref.captured_at else None
+    if _captured_after(ref, reviewed):
+        raise ReviewedEventError("row_captured_after_review")
+    captured = _aware_instant(ref.captured_at) if ref.captured_at else None
+    if captured is not None and captured < occurred:
+        raise ReviewedEventError("row_captured_before_event")
+    if captured is not None and snapshot is not None and captured > snapshot:
+        raise ReviewedEventError("row_captured_after_source")
+    if occurred > (snapshot or reviewed):
+        raise ReviewedEventError("event_after_source_or_review")
+    _check_unexpired(ref, reviewed)
+
+
+def _row_reference(event: Event, source_ref: EvidenceRef, reviewed: datetime) -> None:
     try:
         ref = EvidenceRef.from_dict(event.payload["evidence_ref"])
     except (KeyError, ValueError, TypeError):
@@ -224,10 +269,12 @@ def _row_reference(event: Event, source_ref: EvidenceRef) -> None:
             or not ref.document_ref or ref.document_ref != source_ref.document_ref
             or not _hex_digest(ref.snapshot_hash)
             or event.payload.get("evidence_class") not in {None, "manual", "observed"}
-            or event.metadata.get("import_mode") == "fixture"
-            or event.metadata.get("synthetic") is True
+            or (event.metadata.get("import_mode") is not None
+                and not _reviewable_source_type(event.metadata.get("import_mode")))
+            or event.metadata.get("synthetic") not in (None, False)
             or event.payload.get("live_authority") is True or event.metadata.get("live_authority") is True):
         raise ReviewedEventError("unreviewable_row_evidence")
+    _check_row_chronology(event, ref, source_ref, reviewed)
 
 
 def _campaign_key(event: Event) -> tuple[str, str, str]:
@@ -261,6 +308,14 @@ def validate_reviewed_event_source(
             or not _hex_digest(source.snapshot_hash) or not _review_time_complete(review)):
         raise ReviewedEventError("independent_review_missing")
     cutoff = _source_cutoff(role, review)
+    # _review_time_complete has already proved this timestamp is timezone-aware.
+    reviewed = _aware_instant(reviewer.captured_at)
+    if reviewed > datetime.now(timezone.utc):
+        raise ReviewedEventError("review_in_future")
+    if _captured_after(source, reviewed):
+        raise ReviewedEventError("source_captured_after_review")
+    _check_unexpired(source, reviewed)
+    _check_unexpired(reviewer, reviewed)
     monetary = role != "leads"
     if monetary:
         if (not isinstance(review.expected_amount, Money) or review.expected_amount.currency != review.scope.currency
@@ -288,7 +343,7 @@ def validate_reviewed_event_source(
             raise ReviewedEventError("event_scope_mismatch")
         if review.campaign_key is not None and _campaign_key(event) != review.campaign_key:
             raise ReviewedEventError("event_campaign_scope_mismatch")
-        _row_reference(event, source)
+        _row_reference(event, source, reviewed)
         previous = unique.get(event.event_id)
         if previous is not None:
             if previous.replay_hash() != event.replay_hash():
@@ -641,4 +696,4 @@ def reconcile_reviewed_events(
         ))
     statement = dict(aggregation.statement)
     statement.pop("cohort_cutoff_at", None)  # typed event path carries the verified basis separately
-    return reconcile_reviewed_statement(envelope, statement, _event_aggregation=aggregation.diagnostics)
+    return _reconcile_statement(envelope, statement, aggregation.diagnostics)

@@ -17,7 +17,7 @@ the repository but outside the recommended process topology.
    the deterministic evidence path. A real public read remains an intentional
    manual command with `--allow-network`.
 6. Run `python scripts/mvp_readiness.py --json` in the deployment environment.
-7. Run `python scripts/deployment_smoke_check.py --backend-url <api-url> --json`
+7. Run `python scripts/deployment_smoke_check.py --backend-url <api-url> --json` (set `MARKETOS_OPERATOR_TOKEN` to verify operator-only endpoints; without it they report `gated`)
    and verify the operator dashboard at `/operator/events`.
 
 ## What goes where

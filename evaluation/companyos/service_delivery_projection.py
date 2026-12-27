@@ -160,11 +160,6 @@ _EVIDENCE_STRENGTH_RANK: dict[str, int] = {
     "unavailable": 0,
 }
 
-_NON_LIVE_EVIDENCE_CLASSES = frozenset(
-    {"fixture", "manual_import", "assumption", "simulated", "unavailable"}
-)
-
-
 def _build_operator_review_cues(row: Mapping[str, Any]) -> dict[str, Any]:
     """Derive additive, read-only triage cues for the operator pipeline scan.
 
@@ -175,11 +170,12 @@ def _build_operator_review_cues(row: Mapping[str, Any]) -> dict[str, Any]:
     evidence_set = row.get("evidence_set") if isinstance(row.get("evidence_set"), list) else []
     classes: list[str] = []
     for item in evidence_set:
-        if not isinstance(item, Mapping):
-            continue
-        evidence_class = item.get("evidence_class")
+        evidence_class = item.get("evidence_class") if isinstance(item, Mapping) else None
+        # An item without a class still counts: leaving it out could read the set as live validated.
         if isinstance(evidence_class, str) and evidence_class.strip():
             classes.append(evidence_class.strip())
+        else:
+            classes.append("unavailable")
 
     if classes:
         strongest = max(classes, key=lambda value: _EVIDENCE_STRENGTH_RANK.get(value, -1))
@@ -214,14 +210,10 @@ def _build_operator_review_cues(row: Mapping[str, Any]) -> dict[str, Any]:
     if len(action_short) > 96:
         action_short = action_short[:93].rstrip() + "..."
 
-    # Fixture/manual/assumption/simulated (or mixed/empty) must never read as
-    # live validation in the operator scan. Pure live_validated sets keep the
-    # class label but the review_note still denies commercial authority here.
-    not_live_evidence = (
-        not classes
-        or any(item in _NON_LIVE_EVIDENCE_CLASSES for item in classes)
-        or strongest != "live_validated"
-    )
+    # Any class other than live_validated (or no evidence at all) must never
+    # read as live validation in the operator scan. Pure live_validated sets
+    # keep the class label but the review_note still denies commercial authority.
+    not_live_evidence = not classes or any(item != "live_validated" for item in classes)
 
     return {
         "nba_owner": owner,

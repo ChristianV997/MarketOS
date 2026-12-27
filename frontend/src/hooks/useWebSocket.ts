@@ -1,12 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { resolveSocketUrl } from "../lib/apiBase.ts";
+import { onAuthTokenProviderChange, readAuthToken } from "../lib/authToken.ts";
 import type { RuntimeEnvelope, WsEvent } from "../types";
 
-// Matches the backend's actual route (backend/api.py: @app.websocket("/ws"))
-// and vite.config.ts's dev proxy stanza ("/ws" -> ws:true) — this URL
-// previously pointed at /ws/events, a path the backend never registered,
-// so the dashboard's live websocket connection silently never connected
-// (it fell back to polling via react-query, which masked the bug).
-const WS_URL = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`;
+// The backend route is `/ws` (api/ws.py). A browser cannot set Authorization on
+// a WebSocket handshake, so the token travels as a subprotocol and only when one
+// exists; the server refuses every connection without it.
+const EVENTS_PROTOCOL = "marketos.events.v1";
+
+export type LiveStatus = "connecting" | "live" | "reconnecting" | "signed_out" | "unavailable";
+
+export const LIVE_STATUS_LABEL: Record<LiveStatus, string> = {
+  connecting: "connecting",
+  live: "live",
+  reconnecting: "reconnecting",
+  signed_out: "not signed in",
+  unavailable: "unavailable",
+};
+
 const RECONNECT_MS = [1000, 2000, 4000, 8000, 16000];
 const MAX_RECONNECT_ATTEMPTS = RECONNECT_MS.length;
 const FLUSH_MS = 50;
@@ -31,13 +42,14 @@ function normalizeEvent(data: RuntimeEnvelope): WsEvent {
 }
 
 export function useWebSocket(onMessage: (e: WsEvent) => void) {
-  const [connected, setConnected] = useState(false);
+  const [status, setStatus] = useState<LiveStatus>("connecting");
   const wsRef = useRef<WebSocket | null>(null);
   const attemptsRef = useRef(0);
   const queueRef = useRef<WsEvent[]>([]);
   const flushTimerRef = useRef<number | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
   const activeRef = useRef(true);
+  const generationRef = useRef(0);
   const onMessageRef = useRef(onMessage);
   onMessageRef.current = onMessage;
 
@@ -83,17 +95,38 @@ export function useWebSocket(onMessage: (e: WsEvent) => void) {
     }, FLUSH_MS);
   }, [flushQueue]);
 
-  const connect = useCallback(() => {
+  const connect = useCallback(async () => {
     if (!activeRef.current || wsRef.current?.readyState === WebSocket.OPEN) {
       return;
     }
 
     clearReconnectTimer();
-    const ws = new WebSocket(WS_URL);
+    const generation = ++generationRef.current;
+    const token = await readAuthToken();
+    if (!activeRef.current) {
+      return;
+    }
+    // A newer connect or a sign out happened while waiting for the token.
+    if (generation !== generationRef.current) {
+      return;
+    }
+    if (!token) {
+      setStatus("signed_out");
+      return;
+    }
+
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(resolveSocketUrl("/ws", location.href), [EVENTS_PROTOCOL, `bearer.${token}`]);
+    } catch {
+      // The browser's error text quotes the protocol list, so it is dropped.
+      setStatus("unavailable");
+      return;
+    }
     wsRef.current = ws;
 
     ws.onopen = () => {
-      setConnected(true);
+      setStatus("live");
       attemptsRef.current = 0;
     };
 
@@ -107,46 +140,60 @@ export function useWebSocket(onMessage: (e: WsEvent) => void) {
       }
     };
 
-    ws.onclose = () => {
-      setConnected(false);
+    ws.onclose = (event) => {
+      if (!activeRef.current || wsRef.current !== ws) {
+        return;
+      }
       wsRef.current = null;
-      if (!activeRef.current) {
+      // 1008 is the server's policy refusal; asking again cannot succeed.
+      if (event.code === 1008 || attemptsRef.current >= MAX_RECONNECT_ATTEMPTS) {
+        setStatus("unavailable");
         return;
       }
-      if (attemptsRef.current >= MAX_RECONNECT_ATTEMPTS) {
-        return;
-      }
+      setStatus("reconnecting");
       const delay = RECONNECT_MS[attemptsRef.current];
       attemptsRef.current += 1;
       clearReconnectTimer();
       reconnectTimerRef.current = window.setTimeout(() => {
         reconnectTimerRef.current = null;
-        connect();
+        void connect();
       }, delay);
     };
 
     ws.onerror = () => ws.close();
   }, [clearReconnectTimer, scheduleFlush]);
 
+  // Drops the socket and any pending attempt without reporting a close.
+  const disconnect = useCallback(() => {
+    generationRef.current += 1;
+    clearReconnectTimer();
+    const ws = wsRef.current;
+    wsRef.current = null;
+    ws?.close();
+  }, [clearReconnectTimer]);
+
   useEffect(() => {
     activeRef.current = true;
     attemptsRef.current = 0;
 
-    connect();
+    void connect();
+    const unsubscribe = onAuthTokenProviderChange(() => {
+      disconnect();
+      attemptsRef.current = 0;
+      setStatus("connecting");
+      void connect();
+    });
 
     return () => {
       activeRef.current = false;
-      clearReconnectTimer();
+      unsubscribe();
+      disconnect();
       if (flushTimerRef.current !== null) {
         window.clearTimeout(flushTimerRef.current);
         flushTimerRef.current = null;
       }
-
-      const ws = wsRef.current;
-      wsRef.current = null;
-      ws?.close();
     };
-  }, [clearReconnectTimer, connect]);
+  }, [connect, disconnect]);
 
   useEffect(() => {
     const interval = window.setInterval(() => {
@@ -156,5 +203,5 @@ export function useWebSocket(onMessage: (e: WsEvent) => void) {
     return () => window.clearInterval(interval);
   }, [flushQueue]);
 
-  return { connected };
+  return { connected: status === "live", status };
 }

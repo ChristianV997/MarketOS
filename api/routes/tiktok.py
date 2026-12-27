@@ -1,8 +1,10 @@
 """api.routes.tiktok — launch, ROAS reporting, and anomaly check/act for TikTok campaigns."""
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
+
+from backend.identity.operator_gates import commerce_execution_gate
 
 router = APIRouter()
 
@@ -40,7 +42,7 @@ def _live_action_denial(
     return JSONResponse(status_code=403, content=content)
 
 
-@router.post("/tiktok/launch")
+@router.post("/tiktok/launch", dependencies=[Depends(commerce_execution_gate)])
 def tiktok_launch(product: str, phase: str = "EXPLORE"):
     """Launch a TikTok campaign from the best playbook for this product.
     The route only permits the adapter's no-network dry-run mode.
@@ -102,7 +104,7 @@ def tiktok_roas_report():
         )
 
 
-@router.post("/tiktok/check")
+@router.post("/tiktok/check", dependencies=[Depends(commerce_execution_gate)])
 def tiktok_check_and_act(campaign_id: str, spend: float, budget: float, roas: float):
     """Run anomaly check on a campaign: kill if overspend+bad ROAS, scale if win streak."""
     try:

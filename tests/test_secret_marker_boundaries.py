@@ -5,7 +5,16 @@ from collections.abc import Callable
 import pytest
 
 from evaluation.companyos import service_delivery
-from evaluation.commerce import commerce_operations_cycle, dataforseo_adapter, intelligence_adapter_plan
+from evaluation.commerce import (
+    commerce_operations_cycle,
+    consumer_attention_insights,
+    creative_experiment_brief,
+    dataforseo_adapter,
+    fulfillment_exception_report,
+    fulfillment_risk_lifecycle,
+    intelligence_adapter_plan,
+)
+from evaluation.secret_markers import contains_secret_shaped
 from evaluation.trustos import client_workspace_isolation, security_scanner_adapter
 from scripts import (
     run_client_service_intake,
@@ -18,6 +27,7 @@ from scripts import (
 )
 from services.consulting_engagement import schemas as engagement_schemas
 from services.consulting_offers import schemas as offer_schemas
+from services.consulting_proposal_draft import compose
 from services.market_research import report as market_research_report
 
 
@@ -257,3 +267,72 @@ def test_consumer_guards_accept_ordinary_mapping_keys(ordinary_key: str, name: s
     assert not predicate(payload), f"{name} falsely rejected ordinary key {ordinary_key}"
     commerce_operations_cycle.reject_unsafe_input(payload, label="fixture")
     market_research_report._validate_safe_inputs(payload)
+
+
+SHARED_SECRET_SHAPES = (
+    "sk-proj-abcdefgh12345678",
+    "sk%2Dproj%2Dabcdefgh12345678",
+    "sk%252Dproj%252Dabcdefgh12345678",
+    "sk_live_abcdefgh12345678",
+    "sk-ant-api03-abcdefgh12345678",
+    "sk-abcdefghijklmnop1234",
+    "see\\nsk-proj-abcdefgh12345678",
+    "ghp_abcdefghijklmnopqrstuvwxyz12",
+    "gho_abcdefghijklmnopqrstuvwxyz12",
+    "github_pat_abcdefghij1234567890",
+    "Bearer abcdef1234567890abcdef",
+    "-----BEGIN PRIVATE KEY-----",
+    "AKIAABCDEFGHIJKLMNOP",
+)
+ORDINARY_TEXT = (
+    "SK-II facial essence",
+    "SK-II Facial Treatment Essence 230ml",
+    "https://example.test/sk-ii-facial-treatment-essence-230ml",
+    "Cookie cutter set",
+    "Standard bearer flag",
+    "task-force desk organizer",
+    "ski-proof jacket",
+)
+
+
+@pytest.mark.parametrize("value", SHARED_SECRET_SHAPES)
+def test_shared_check_detects_secret_shapes(value: str) -> None:
+    assert contains_secret_shaped(value)
+
+
+@pytest.mark.parametrize("value", ORDINARY_TEXT)
+def test_shared_check_keeps_ordinary_product_text(value: str) -> None:
+    assert not contains_secret_shaped(value)
+
+
+FREE_TEXT_GUARDS: tuple[tuple[str, Guard], ...] = (
+    ("consumer_attention_insights", consumer_attention_insights._safe_phrase),
+    ("consulting_proposal_draft", lambda value: compose._code(value, "review_blocker") == "review_blocker"),
+    ("fulfillment_exception_report", lambda value: fulfillment_exception_report._reject_unsafe(value, "order_id")),
+    ("fulfillment_risk_lifecycle", lambda value: fulfillment_risk_lifecycle._assert_safe_serialized({"note": value})),
+    ("creative_experiment_brief", lambda value: creative_experiment_brief._require_safe({"note": value})),
+    ("creative_experiment_brief_key", lambda value: creative_experiment_brief._require_safe({value: "note"})),
+)
+
+
+@pytest.mark.parametrize(("name", "guard"), FREE_TEXT_GUARDS)
+@pytest.mark.parametrize(
+    "value",
+    ["sk-proj-abcdefgh12345678", "sk%2Dproj%2Dabcdefgh12345678", "gho_abcdefghijklmnopqrstuvwxyz12"],
+)
+def test_free_text_guards_use_the_shared_check(name: str, guard: Guard, value: str) -> None:
+    assert _rejects(guard, value), name
+
+
+def test_insight_phrase_is_checked_before_truncation() -> None:
+    assert consumer_attention_insights._safe_phrase("note sk-proj-abcdefgh12345678", 12) == ""
+
+
+def test_insight_report_does_not_echo_a_token_from_source_or_observation_key() -> None:
+    token = "sk-proj-abcdefgh12345678"
+    rows = [
+        {"candidate_id": "c1", "query": "q", "source": token, "observation_key": token, "observation_value": value}
+        for value in ("a", "b")
+    ]
+    report = consumer_attention_insights.build_consumer_attention_insights(rows).to_dict()
+    assert token not in json.dumps(report)

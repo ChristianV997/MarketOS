@@ -489,27 +489,39 @@ class FixtureEbayBrowseTransport:
         return self.payload
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib copies Authorization onto a redirected request, so a redirect is a provider error."""
+
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
 @dataclass
 class LiveEbayBrowseTransport:
     """Official Browse API GET transport (read-only item_summary/search).
 
     Authentication uses a caller-supplied token resolver keyed by
     ``credential_ref``.  This class never opens secret stores, never logs
-    tokens, and never performs write/order/inventory operations.
+    tokens, and never performs write/order/inventory operations.  Every call
+    consults the Approval Ledger itself, so calling it directly is no way
+    around the adapter's gate, and the token only goes to the official host.
     """
 
     credential_ref: str
     token_resolver: CredentialTokenResolver
-    api_base: str = DEFAULT_API_BASE
-    kind: str = TRANSPORT_KIND_LIVE
     opener: Callable[[urllib.request.Request, float], Any] | None = None
+    kind: str = field(default=TRANSPORT_KIND_LIVE, init=False)
 
     def __call__(self, request: EbayBrowseRequest, *, timeout_s: float) -> Mapping[str, Any]:
+        if not evaluate_ebay_browse_authorization().authorized:
+            raise PermissionError("approval_denied")
+        if request.path != BROWSE_PATH:  # any other text could change the URL's host
+            raise PermissionError("unexpected_request_path")
         token = self.token_resolver(self.credential_ref)
         if not token or not str(token).strip():
             raise PermissionError("credential_reference_resolved_empty")
         query = urllib.parse.urlencode(dict(request.params))
-        url = f"{self.api_base.rstrip('/')}{request.path}?{query}"
+        url = f"{DEFAULT_API_BASE}{BROWSE_PATH}?{query}"
         http_request = urllib.request.Request(
             url,
             method="GET",
@@ -520,7 +532,9 @@ class LiveEbayBrowseTransport:
                 "User-Agent": "MarketOS-EbayBrowseAdapter/1.0",
             },
         )
-        open_url = self.opener or (lambda req, timeout: urllib.request.urlopen(req, timeout=timeout))
+        open_url = self.opener or (
+            lambda req, timeout: urllib.request.build_opener(_NoRedirect()).open(req, timeout=timeout)
+        )
         try:
             with open_url(http_request, timeout_s) as response:
                 body = response.read()

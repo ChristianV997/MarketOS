@@ -144,3 +144,53 @@ def test_evaluation_distinguishes_authenticated_attempt_without_observation():
     assert metrics["authenticated_supplier_succeeded"] == 0
     assert metrics["credential_missing_count"] == 1
     assert metrics["supplier_source_distribution"] == {"authenticated_readonly_api": 1}
+
+
+def test_existing_phase1_read_still_reaches_cj_through_the_real_client(monkeypatch):
+    """The gated Phase 1 catalog read uses the real client; only HTTP and the token are faked."""
+    from backend.validation import suppliers
+
+    fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    payloads = {"/product/list": "list", "/product/query": "detail", "/product/stock/queryByVid": "stock"}
+    urls: list[str] = []
+
+    class Response:
+        def __init__(self, data):
+            self.data = data
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"data": self.data}
+
+    def fake_get(url, **kwargs):
+        path = url.split("/api2.0/v1", 1)[1]
+        urls.append(path)
+        return Response(fixture[payloads[path]])
+
+    monkeypatch.setattr("requests.get", fake_get)
+    monkeypatch.setattr(suppliers._cj_token_manager, "access_token", lambda: "fixture-token")
+    _env(monkeypatch, CJ_EMAIL="fixture@example.invalid", CJ_API_KEY="secret", MARKETOS_SUPPLIER_AUTH_READONLY="1")
+
+    result = CjReadOnlySupplierAdapter(clock=lambda: 123.0).search("espresso", allow_network=True)
+
+    assert result.status == "observed", result.warnings
+    assert result.best and result.best.price == 12.5
+    assert urls[0] == "/product/list"
+
+
+@pytest.mark.parametrize("path", ["/product/listV2"])
+def test_new_cj_paths_stay_blocked_for_live_calls(monkeypatch, path):
+    def forbidden(*args, **kwargs):
+        pytest.fail("blocked CJ path reached the network")
+
+    monkeypatch.setattr("requests.get", forbidden)
+    monkeypatch.setattr("requests.post", forbidden)
+    _env(monkeypatch, CJ_EMAIL="fixture@example.invalid", CJ_API_KEY="secret", MARKETOS_SUPPLIER_AUTH_READONLY="1")
+    client = CJDropshippingClient()
+    for allow_network in (False, True):
+        with pytest.raises(SupplierQuoteError):
+            client.read_only_get(path, allow_network=allow_network)
+        with pytest.raises(SupplierQuoteError):
+            client.read_only_post("/logistic/freightCalculate", allow_network=allow_network)

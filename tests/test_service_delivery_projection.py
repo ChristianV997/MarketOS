@@ -24,6 +24,7 @@ from evaluation.companyos.service_delivery_projection import (
     PROJECTION_REPORT_VERSION,
     build_service_engagement_projection,
     build_service_engagement_row,
+    _build_operator_review_cues,
 )
 
 
@@ -421,3 +422,27 @@ def test_mixed_currency_raises_mismatch_error_in_kernel():
             cac_before=Money("20", "CAD"),
             cac_after=Money("15", "CAD"),
         )
+
+
+@pytest.mark.parametrize(
+    "classes",
+    [["live_validated", "observed"], ["live_validated", "derived", "supplier_claimed"], []],
+)
+def test_review_cues_flag_any_non_live_evidence(classes):
+    cues = _build_operator_review_cues({"evidence_set": [{"evidence_class": item} for item in classes]})
+    assert cues["evidence_not_live_validated"] is True
+
+
+def test_review_cues_do_not_flag_a_purely_live_validated_set():
+    cues = _build_operator_review_cues({"evidence_set": [{"evidence_class": "live_validated"}]})
+    assert cues["evidence_not_live_validated"] is False
+
+
+@pytest.mark.parametrize(
+    "unclassed",
+    [{}, {"evidence_class": ""}, {"evidence_class": None}, "not-a-mapping"],
+)
+def test_review_cues_do_not_read_an_unclassed_item_as_live_validated(unclassed):
+    cues = _build_operator_review_cues({"evidence_set": [{"evidence_class": "live_validated"}, unclassed]})
+    assert cues["evidence_not_live_validated"] is True
+    assert cues["weakest_evidence_class"] == "unavailable"

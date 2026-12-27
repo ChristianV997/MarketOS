@@ -680,3 +680,29 @@ def test_brief_validation_requires_core_fields():
             language="en",
             intended_buyer="buyer",
         )
+
+
+def test_next_research_pillar_order_matches_the_owner_read_model():
+    from backend.commerce.owner_opportunity_read_model import _next_research_pillar
+
+    report = run_brief_driven_research(_brief())
+
+    missing = {pillar: {"missing": True} for pillar in ("marketplace", "supplier", "consumer_attention")}
+    first = _next_research_pillar(missing)
+    assert first == "supplier"
+    assert report.next_research_step == f"supply_{first}_offline_evidence:not_configured"
+
+
+@pytest.mark.parametrize(
+    "field", ["product_query", "category", "target_region", "language", "intended_buyer", "workspace_id"]
+)
+def test_brief_rejects_secret_shaped_text_without_echoing_it(field):
+    token = "sk-proj-abcdefgh12345678"
+    with pytest.raises(ValueError) as error:
+        _brief(**{field: f"x {token}"})
+    assert token not in str(error.value)
+
+
+@pytest.mark.parametrize("product", ["SK-II facial essence", "Cookie cutter set"])
+def test_brief_keeps_ordinary_product_names(product):
+    assert run_brief_driven_research(_brief(product_query=product)).brief.product_query == product
