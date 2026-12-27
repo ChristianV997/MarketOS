@@ -1,6 +1,6 @@
 # Public-signal event identity across workspaces: design decision
 
-**Status: proposed, awaiting review.** This change alters no persisted identity. It adds this note and five failing regression tests that reproduce the collision on `main`. Identity changes wait for the decision recorded here.
+**Status: option (a) accepted and implemented, 2026-12-27 (the owner delegated the choice).** New public observations get a workspace-scoped event ID; stored rows are not rewritten. See "Implementation review" at the end. The sections before it are the original proposal, kept as the record of why. PostgREST behaviour (Q4) has still not been run against a live database.
 
 ## Problem (verified in code and by reproduction)
 
