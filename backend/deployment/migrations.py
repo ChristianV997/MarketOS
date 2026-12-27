@@ -80,10 +80,33 @@ def apply_migrations(connect: Callable[[], Any]) -> list[str]:
             if cursor.fetchone()[0] is None:
                 raise MigrationError("prerequisite_missing:workspaces (apply deploy/supabase/schema.sql first)")
             cursor.execute(_LEDGER)
-            pending = _pending(_applied(cursor))
+            applied = _applied(cursor)
+            pending = _pending(applied)
             if not pending:
                 return done
+            if not applied:
+                cursor.execute("SELECT to_regclass('workspace_identity')")
+                if cursor.fetchone()[0] is not None:
+                    raise MigrationError("tables_exist_without_ledger (files were applied by hand)")
             name, digest, sql = pending[0]
             cursor.execute(sql)
             cursor.execute("INSERT INTO marketos_schema_migrations (name, sha256) VALUES (%s, %s)", (name, digest))
         done.append(name)
+
+
+def rollback_last(connect: Callable[[], Any], *, apply: bool = False) -> str | None:
+    """Undo the newest applied step, with its ledger rows, in one transaction. Deletes that step's data."""
+    with connect() as connection, connection.cursor() as cursor:
+        cursor.execute("SELECT pg_advisory_xact_lock(%s)", (_LOCK_ID,))
+        applied = _applied(cursor)
+        _pending(applied)  # refuse when a file changed after it was applied
+        for path, (name, _, _) in reversed(list(zip(MIGRATIONS, _files(), strict=True))):
+            if name in applied and name.endswith(".up.sql"):
+                if apply:
+                    cursor.execute(path.with_name(path.name.replace(".up.sql", ".down.sql")).read_text(encoding="utf-8"))
+                    cursor.execute(
+                        "DELETE FROM marketos_schema_migrations WHERE name = ANY(%s)",
+                        ([name, name.replace(".up.sql", ".rls.sql")],),
+                    )
+                return name
+    return None

@@ -2,6 +2,7 @@
 
   python scripts/identity_admin.py check
   python scripts/identity_admin.py migrate [--apply]
+  python scripts/identity_admin.py rollback [--apply]     # undoes one step and deletes its data
   python scripts/identity_admin.py create-workspace --type internal --name "My portfolio" --apply
   python scripts/identity_admin.py add-member --workspace ws_... --subject user_... --role internal_operator --apply
   python scripts/identity_admin.py remove-member --workspace ws_... --subject user_... --apply
@@ -29,7 +30,7 @@ from backend.deployment.identity_wiring import (  # noqa: E402
     read_identity_deployment,
 )
 from backend.identity.errors import IdentityFoundationError  # noqa: E402
-from backend.deployment.migrations import MigrationError, apply_migrations, pending_migrations  # noqa: E402
+from backend.deployment.migrations import MigrationError, apply_migrations, pending_migrations, rollback_last  # noqa: E402
 from backend.identity.repository import WORKSPACE_TYPES, PostgresWorkspaceRepository, new_workspace_id  # noqa: E402
 from backend.identity.roles import ROLES  # noqa: E402
 
@@ -39,6 +40,7 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("check", help="validate configuration and report pending migrations")
     commands.add_parser("migrate").add_argument("--apply", action="store_true")
+    commands.add_parser("rollback").add_argument("--apply", action="store_true")
     create = commands.add_parser("create-workspace")
     create.add_argument("--type", required=True, choices=WORKSPACE_TYPES)
     create.add_argument("--name", required=True)
@@ -72,6 +74,9 @@ def run(argv: list[str] | None = None) -> tuple[int, dict]:
         if args.apply:
             return 0, {"applied": apply_migrations(connect)}
         return 0, {"dry_run": True, "pending_migrations": pending_migrations(connect)}
+
+    if args.command == "rollback":
+        return 0, {"dry_run": not args.apply, "step": rollback_last(connect, apply=args.apply)}
 
     issuer = os.environ.get(ISSUER_VAR, "").strip()
     if args.command.endswith("-member") and not issuer:

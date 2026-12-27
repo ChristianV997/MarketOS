@@ -192,3 +192,31 @@ def test_admin_command_hides_connection_details(monkeypatch, capsys):
     monkeypatch.setenv("DATABASE_URL", "postgresql://u:hunter22@db.example.test/x")
     code, report = admin(capsys, "check")
     assert code == 1 and report["database"] == ["database_sslmode_not_explicit"] and "hunter22" not in json.dumps(report)
+
+
+def test_every_step_rolls_back_newest_first_and_reapplies(postgres_dsn):  # noqa: F811
+    connect = wiring.postgres_connector(postgres_dsn)
+    applied = runner.apply_migrations(connect)
+    expected = [name for name in reversed(applied) if name.endswith(".up.sql")]
+    assert runner.rollback_last(connect) == expected[0]
+    assert runner.pending_migrations(connect) == []  # a preview changes nothing
+    steps = []
+    while step := runner.rollback_last(connect, apply=True):
+        steps.append(step)
+        assert step in runner.pending_migrations(connect)
+    assert steps == expected
+    assert runner.apply_migrations(connect) == applied
+
+
+def test_hand_applied_tables_are_named_as_the_problem(postgres_dsn):  # noqa: F811
+    connect = wiring.postgres_connector(postgres_dsn)
+    with connect() as connection:
+        connection.execute(runner.MIGRATIONS[0].read_text())
+    with pytest.raises(runner.MigrationError, match="tables_exist_without_ledger"):
+        runner.apply_migrations(connect)
+
+
+def test_text_postgres_cannot_hold_is_a_storage_error_without_driver_text(connect):
+    with pytest.raises(StorageUnavailable) as caught:
+        PostgresWorkspaceRepository(connect)._run(lambda cursor: cursor.execute("SELECT %s", ("a\x00b",)))
+    assert "NUL" not in str(caught.value) and caught.value.__cause__ is None

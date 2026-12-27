@@ -113,7 +113,7 @@ class JwksFileSignatureVerifier:
         with self._lock:
             try:
                 stat = self._path.stat()
-                stamp = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+                stamp = (stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size, stat.st_ino)
                 if stamp != self._stamp:
                     self._keys = load_public_keys(self._path)
                     self._stamp = stamp
