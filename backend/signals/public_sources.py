@@ -6,13 +6,16 @@ set ``allow_network=True``; fixtures and cache paths stay deterministic.
 """
 from __future__ import annotations
 
+import hashlib
 import html
+import json
 import logging
 import re
 import time
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as element_tree
+from dataclasses import replace
 from datetime import timezone
 from email.utils import parsedate_to_datetime
 from typing import Any, Callable
@@ -138,9 +141,17 @@ def ingest_public_rss(
         return PublicSignalIngestionResult(RSS_SOURCE, query, "degraded", [], "none", errors=[f"network_failure:{type(exc).__name__}"], network_used=True, source_url=url)
 
 
+def public_signal_event_id(workspace_id: str, signal_id: str) -> str:
+    """Stable observation key scoped to the workspace; aggregate stays shared."""
+    if not isinstance(workspace_id, str) or not workspace_id.strip() or workspace_id.strip() != workspace_id:
+        raise ValueError("public signal workspace identity required")
+    scope = json.dumps([workspace_id, signal_id], ensure_ascii=False, separators=(",", ":"))
+    return "event:public-signal-v2:" + hashlib.sha256(scope.encode("utf-8")).hexdigest()
+
+
 def public_signal_event(signal: PublicSignal, workspace_id: str = "public-signal-dry-run", *, cache_status: str = "none") -> Event:
     return Event(
-        event_id=f"event:{signal.signal_id}", workspace_id=workspace_id, aggregate_type="public_signal",
+        event_id=public_signal_event_id(workspace_id, signal.signal_id), workspace_id=workspace_id, aggregate_type="public_signal",
         aggregate_id=signal.signal_id, event_type="public_signal_observed", schema_version=1,
         occurred_at=signal.observed_at, correlation_id=f"public-rss:{signal.query.strip().lower()}",
         source="backend.signals.public_sources", payload=signal.to_dict(),
@@ -150,9 +161,58 @@ def public_signal_event(signal: PublicSignal, workspace_id: str = "public-signal
     )
 
 
+def _stable_observation(event: Event) -> dict[str, Any]:
+    """Event content without the fields that legitimately vary between runs."""
+    data = event.to_dict()
+    data["payload"] = {key: value for key, value in data["payload"].items() if key not in {"rank", "score"}}
+    data["metadata"] = {key: value for key, value in data["metadata"].items() if key != "cache_status"}
+    return data
+
+
+def same_public_observation(first: Event, second: Event) -> bool:
+    """True when two events under one ID differ at most in rank, score or cache status."""
+    return _stable_observation(first) == _stable_observation(second)
+
+
+def find_stored_public_observation(repository: EventRepository, event: Event) -> tuple[Event, bool] | None:
+    """Return the row already holding this observation and whether it is unchanged.
+
+    The workspace-scoped ID is read first, then the unscoped ``event:<signal_id>``
+    ID used before scoping, which counts only when that row has the same
+    workspace. Read-only: a stored row is never rewritten.
+    """
+    stored = repository.get(event.event_id)
+    if stored is not None:
+        return stored, same_public_observation(stored, event)
+    legacy_id = f"event:{event.aggregate_id}"
+    historical = repository.get(legacy_id)
+    if historical is None or historical.workspace_id != event.workspace_id:
+        return None
+    return historical, same_public_observation(historical, replace(event, event_id=legacy_id))
+
+
 def append_public_signal_events(signals: list[PublicSignal], repository: EventRepository, *, workspace_id: str, cache_status: str) -> list[str]:
-    """Append only canonical public observations to an explicitly supplied repository."""
-    return [result.event_id for result in repository.append_many([public_signal_event(item, workspace_id, cache_status=cache_status) for item in signals])]
+    """Return only newly appended IDs; repeats keep the first stored version.
+
+    A difference in rank, score or cache status is a repeat. Any other change
+    under the same identity is refused: no silent overwrite, cross-workspace
+    suppression, or version promotion. This preflight is a local single-writer
+    guard, not transactional locking.
+    """
+    written: list[str] = []
+    for signal in signals:
+        event = public_signal_event(signal, workspace_id, cache_status=cache_status)
+        found = find_stored_public_observation(repository, event)
+        if found is not None:
+            stored, unchanged = found
+            if not unchanged:
+                kind = "scoped" if stored.event_id == event.event_id else "historical"
+                raise ValueError(f"conflicting {kind} public observation")
+            continue
+        result = repository.append(event)
+        if result.appended:
+            written.append(result.event_id)
+    return written
 
 
 def public_rss_readiness(cache: PublicSignalCache | None = None, query: str = "") -> dict[str, Any]:

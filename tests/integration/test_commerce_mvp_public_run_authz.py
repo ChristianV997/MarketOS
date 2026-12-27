@@ -21,6 +21,7 @@ from backend.identity.http import get_token_verifier, get_workspace_repository
 from backend.identity.principal import VerifiedPrincipal
 from backend.identity.roles import CLIENT_VIEWER, INTERNAL_OPERATOR
 from backend.identity.workspaces import WorkspaceAccess
+from backend.events.repository import AppendResult
 from backend.security.rate_limit import reset_rate_limits_for_tests
 
 ISSUER = "https://clerk.test"
@@ -228,8 +229,15 @@ def test_supabase_staging_write_carries_only_the_bound_workspace(runs, monkeypat
     written: list = []
 
     class RecordingRepository:
+        def get(self, event_id):
+            return None
+
+        def append(self, event):
+            written.append(event)
+            return AppendResult(event.event_id, appended=True)
+
         def append_many(self, events):
-            written.extend(events)
+            return [self.append(event) for event in events]
 
     monkeypatch.setattr(commerce_mvp, "explain_supabase_staging_readiness", lambda: {"configured": True})
     monkeypatch.setattr(commerce_mvp, "build_supabase_staging_repository", lambda: RecordingRepository())

@@ -7,8 +7,10 @@ from backend.mvp_commerce.runner import run_commerce_mvp_slice
 ROOT = Path(__file__).resolve().parents[2]
 class Table:
     def __init__(self): self.rows = []
-    def upsert(self, row, **kwargs): self.rows.append(row); return self
-    def execute(self): return {"data": self.rows}
+    def upsert(self, row, **kwargs):
+        assert kwargs == {"on_conflict": "event_id", "ignore_duplicates": True, "returning": "representation"}
+        self.rows.append(row); return self
+    def execute(self): return {"data": [self.rows[-1]]}
 class Client:
     def __init__(self): self.table_value = Table()
     def table(self, _): return self.table_value
