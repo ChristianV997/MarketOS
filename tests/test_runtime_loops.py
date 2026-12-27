@@ -185,3 +185,14 @@ def test_sleep_consolidation_runs_in_the_api_only_when_it_drives_cycles(monkeypa
     api._start_runtime_services()
 
     assert started == expected
+
+
+def test_orchestrator_consolidates_memory_in_every_phase():
+    """With the API leaving sleep consolidation to it, no phase may go without."""
+    import orchestrator.main as orchestrator
+
+    missing = [
+        phase.name for phase, workers in orchestrator._PHASE_WORKERS.items()
+        if orchestrator._run_sleep_consolidation not in workers
+    ]
+    assert missing == []
