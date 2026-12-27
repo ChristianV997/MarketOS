@@ -436,3 +436,13 @@ def test_review_cues_flag_any_non_live_evidence(classes):
 def test_review_cues_do_not_flag_a_purely_live_validated_set():
     cues = _build_operator_review_cues({"evidence_set": [{"evidence_class": "live_validated"}]})
     assert cues["evidence_not_live_validated"] is False
+
+
+@pytest.mark.parametrize(
+    "unclassed",
+    [{}, {"evidence_class": ""}, {"evidence_class": None}, "not-a-mapping"],
+)
+def test_review_cues_do_not_read_an_unclassed_item_as_live_validated(unclassed):
+    cues = _build_operator_review_cues({"evidence_set": [{"evidence_class": "live_validated"}, unclassed]})
+    assert cues["evidence_not_live_validated"] is True
+    assert cues["weakest_evidence_class"] == "unavailable"

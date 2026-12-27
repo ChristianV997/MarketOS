@@ -209,7 +209,9 @@ export function adaptServiceProjection(raw: unknown, generatedAt = "fixture"): A
     engagements.push(adapted.engagement);
   }
 
-  const availability = record.availability === "manual_import"
+  const availability = record.availability === "unavailable"
+    ? "unavailable"
+    : record.availability === "manual_import"
     ? "manual_import"
     : record.availability === "partial"
       ? "partial"

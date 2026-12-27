@@ -41,8 +41,9 @@ def pause_runner(_access: WorkspaceAccess = Depends(runtime_control_gate)):
 def resume_runner(_access: WorkspaceAccess = Depends(runtime_control_gate)):
     """Resume the background cycle runner if paused."""
     if not _core._bg_running:
+        _core._runner_generation += 1
         _core._bg_running = True
-        threading.Thread(target=_core._background_runner, daemon=True).start()
+        threading.Thread(target=_core._background_runner, args=(_core._runner_generation,), daemon=True).start()
     return {"bg_running": True}
 
 

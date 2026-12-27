@@ -755,3 +755,18 @@ def test_ordered_offset_aware_evidence_is_accepted(case):
     review = _dated_review(scope, rows, source={"captured_at": "2026-01-20T00:00:00Z"})
 
     assert len(validate_reviewed_event_source("payments", review, rows)) == 3
+
+
+@pytest.mark.parametrize("role", ["payments", "spend"])
+def test_a_review_dated_in_the_future_is_refused_without_a_cohort_cutoff(case, role):
+    env, scope, groups = case
+    reviews = reviews_for(scope, groups)
+    dated = replace(reviews[role], review_reference=replace(
+        reviews[role].review_reference, captured_at="2099-01-01T00:00:00Z", snapshot_hash=""))
+    reviews[role] = replace(dated, review_reference=replace(
+        dated.review_reference, snapshot_hash=source_review_hash(role, dated)))
+
+    result = reconcile_reviewed_events(env, scope=scope, events=flatten(groups), source_reviews=reviews)
+
+    assert not result.measurement_verified
+    assert f"{role}:review_in_future" in result.evidence_blockers

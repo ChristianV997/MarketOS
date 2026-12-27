@@ -252,11 +252,12 @@ def save(state: SystemState, path: str) -> None:
     )
 
 
-def load(path: str) -> SystemState | None:
+def load(path: str, read_only: bool = False) -> SystemState | None:
     if not os.path.exists(path):
         return None
 
-    con = _connect(path)
+    # read_only: for a process that follows a file another process writes.
+    con = duckdb.connect(path, read_only=True) if read_only else _connect(path)
 
     row = con.execute(
         "SELECT * FROM system_meta ORDER BY saved_at DESC LIMIT 1"

@@ -239,3 +239,57 @@ def test_unsupported_wording_is_flagged_and_never_quoted(overrides, claim):
     assert claim.replace(" ", "-") not in encoded
     insights = [*report.demand_themes, *report.objections, *report.audience_hints]
     assert any("unsupported_claim_not_promoted" in item.unsupported_claims for item in insights)
+
+
+@pytest.mark.parametrize("other", ["unavailable", "blocked", "malformed", "assumed", "derived", "fixture"])
+def test_one_manual_record_does_not_promote_weaker_records(other):
+    rows = [_row(source="source-0", evidence_mode="manual_import"), _row(source="source-1", evidence_mode=other)]
+
+    report = build_consumer_attention_insights(rows)
+
+    assert report.evidence_mode == "unavailable"
+    assert {item.evidence_class for item in report.demand_themes} == {"unavailable"}
+
+
+@pytest.mark.parametrize("modes", [("manual_import",), ("manual_csv_import", "observed")])
+def test_manual_records_keep_the_manual_label(modes):
+    rows = [_row(source=f"source-{index}", evidence_mode=mode) for index, mode in enumerate(modes)]
+
+    assert build_consumer_attention_insights(rows).evidence_mode == "manual_import"
+
+
+@pytest.mark.parametrize("linked", ["file", "directory"])
+def test_cli_output_does_not_write_through_a_symlink(tmp_path, linked):
+    repo = Path(__file__).parents[1]
+    workdir, outside = tmp_path / "work", tmp_path / "outside"
+    workdir.mkdir()
+    outside.mkdir()
+    target = outside / "report.json"
+    target.write_text("keep me", encoding="utf-8")
+    if linked == "file":
+        (workdir / "report.json").symlink_to(target)
+        output = "report.json"
+    else:
+        (workdir / "reports").symlink_to(outside, target_is_directory=True)
+        output = "reports/report.json"
+
+    completed = subprocess.run(
+        [sys.executable, str(repo / "scripts/run_consumer_attention_insights.py"), "--output", output],
+        input="[]", text=True, capture_output=True, cwd=workdir,
+    )
+
+    assert completed.returncode == 2
+    assert "unsafe_output_path" in completed.stdout
+    assert target.read_text(encoding="utf-8") == "keep me"
+
+
+def test_cli_output_writes_and_rewrites_a_plain_relative_path(tmp_path):
+    repo = Path(__file__).parents[1]
+    command = [sys.executable, str(repo / "scripts/run_consumer_attention_insights.py"), "--output", "reports/out.json"]
+
+    for _ in range(2):
+        completed = subprocess.run(command, input="[]", text=True, capture_output=True, cwd=tmp_path)
+        assert completed.returncode == 0, completed.stderr
+
+    written = json.loads((tmp_path / "reports" / "out.json").read_text(encoding="utf-8"))
+    assert written["authority"]["purchase_intent"] is False
