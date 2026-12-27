@@ -95,6 +95,16 @@ def test_operations_failure_stays_failed(monkeypatch):
     assert CANARY not in json.dumps(result)
 
 
+def test_operations_note_sync_failure_names_only_the_error_type(monkeypatch):
+    from backend.obsidian import sync
+    from backend.operations.operations_runner import _sync
+
+    monkeypatch.setattr(sync, "sync_progress_snapshot_note", _fail)
+    result = _sync("sync_progress_snapshot_note", object())
+    assert result["status"] == "warning"
+    assert CANARY not in json.dumps(result)
+
+
 def test_backend_invalid_evaluation_does_not_echo_input():
     from backend import api
 
