@@ -1103,15 +1103,17 @@ _PHASE_WORKERS: dict[Phase, list[Any]] = {
     # RESEARCH: discover signals + warm simulation; ingest first metrics
     Phase.RESEARCH:  [_run_simulation, _run_signal_ingestion, _run_signal_ingestion,
                       _run_execution_cycle, _run_fulfillment,
-                      _run_metrics_ingestion, _run_alerting, _run_obsidian_sync],
+                      _run_metrics_ingestion, _run_alerting,
+                      _run_sleep_consolidation, _run_obsidian_sync],
     # → organic posting → dropship cycle (rate-limited internally)
     Phase.EXPLORE:   [_run_simulation, _run_signal_ingestion, _run_commerce_cycle,
                       _run_execution_cycle, _run_execution_cycle, _run_feedback_collection,
                       _run_content_generation, _run_organic_posting,
                       _run_engagement_ingestion, _run_dropship_pipeline,
                       _run_fulfillment, _run_metrics_ingestion, _run_alerting,
-                      _run_obsidian_sync],
-    # VALIDATE: execution + feedback × 2 + organic validation + inventory + sleep
+                      _run_sleep_consolidation, _run_obsidian_sync],
+    # VALIDATE: execution + feedback × 2 + organic validation + inventory
+    # Sleep consolidation runs in every phase: an orchestrated API leaves it to us.
     Phase.VALIDATE:  [_run_signal_ingestion, _run_commerce_cycle, _run_execution_cycle,
                       _run_feedback_collection, _run_feedback_collection,
                       _run_content_generation, _run_organic_posting,

@@ -108,7 +108,7 @@ def test_backend_invalid_evaluation_does_not_echo_input():
         (RuntimeError, 503, "browser_unavailable"),
     ],
 )
-def test_browser_sidecar_failure_returns_a_fixed_code_and_logs_the_detail(
+def test_browser_sidecar_failure_returns_and_logs_only_a_fixed_code(
     monkeypatch, caplog, error_type, status, detail
 ):
     from fastapi.testclient import TestClient
@@ -130,7 +130,8 @@ def test_browser_sidecar_failure_returns_a_fixed_code_and_logs_the_detail(
 
     assert response.status_code == status
     assert response.json() == {"detail": detail}
-    assert CANARY in caplog.text
+    assert CANARY not in caplog.text
+    assert detail in caplog.text
 
 
 def test_browser_sidecar_says_when_the_refusal_is_a_missing_approval(monkeypatch):
@@ -201,7 +202,9 @@ def test_sanitized_failures_are_logged_server_side(monkeypatch, caplog, site):
     result = call()
 
     assert CANARY not in json.dumps(result)
-    assert CANARY in caplog.text
+    assert CANARY not in caplog.text
+    assert any(record.name.startswith("api.routes.") for record in caplog.records)
+    assert all(record.exc_info is None for record in caplog.records)
 
 
 def test_rejected_evaluation_request_is_logged_server_side(caplog):
@@ -210,4 +213,6 @@ def test_rejected_evaluation_request_is_logged_server_side(caplog):
     result = api.evaluation_product({"product": {CANARY: "invalid"}})
 
     assert CANARY not in json.dumps(result)
-    assert CANARY in caplog.text
+    assert CANARY not in caplog.text
+    assert "evaluation_product_failed" in caplog.text
+    assert all(record.exc_info is None for record in caplog.records)

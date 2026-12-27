@@ -61,7 +61,14 @@ _INTERNAL_MARKERS = tuple(
 _INTERNAL_VALUE = re.compile(
     r"(?i)(?:internal[_ -](?:prompt|scoring|formula|heuristic|strategy|pricing|upsell|instruction)"
     r"|source[_ ]code|raw(?:[_ ]provider)?[_ ]payload|provider[_ ]response"
-    r"|cross[_ -]client|other[_ -]client|pricing[_ -]note|upsell[_ -]note|agent[_ -]instruction)"
+    r"|cross[_ -]client|other[_ -]client|pricing[_ -]note|upsell[_ -]note|agent[_ -]instruction"
+    r"|internal[\s_-]+(?:note|notes|memo|only|margin)(?![a-z])|source-code)"
+)
+# Relative path traversal, and Python source quoted in the middle of a value.
+_EMBEDDED_CODE = re.compile(
+    r"""(?:^|[\s=(\[{,:"'\\/])\.\.[\\/]"""
+    r"|\bdef\s+\w+\s*\(.*\).*:"
+    r"|\bfrom\s+[a-z_][\w.]*\s+import\s+[\w*]"
 )
 # Source-code syntax, case-sensitive and anchored to what follows the keyword,
 # so titles such as "Import coffee sampler" or "Class A: stand" stay ordinary.
@@ -136,6 +143,7 @@ def _reject_leaked_values(value: Any, other_workspace_ids: frozenset[str]) -> No
         _LEAKED_VALUE.search(value)
         or _INTERNAL_VALUE.search(value)
         or _CODE_SHAPED_VALUE.search(value)
+        or _EMBEDDED_CODE.search(value)
         or any(marker in value.lower() for marker in (*_INTERNAL_MARKERS, *other_workspace_ids))
     ):
         raise ClientSafeProductOpportunityReportError("sensitive_value_rejected")

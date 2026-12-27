@@ -14,7 +14,7 @@ router=APIRouter(prefix="/api/commercial-intelligence",tags=["commercial-intelli
 def _limit(x,m): return max(1,min(int(x),m))
 _log=logging.getLogger(__name__)
 def _partial(code,exc):
-    _log.warning(code,exc_info=exc)
+    _log.warning("%s error_type=%s", code, type(exc).__name__)
     return {"status":"partial","warnings":[f"{code}:{type(exc).__name__}"]}  # never the message
 @router.post("/features/extract")
 def features_extract(payload:dict[str,Any]=Body(default={} ),access:WorkspaceAccess=Depends(commercial_intelligence_run_gate)):

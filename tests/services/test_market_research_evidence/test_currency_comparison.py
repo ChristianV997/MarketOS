@@ -17,11 +17,11 @@ from services.market_research_evidence.schemas import EvidenceProvenance, FieldO
 from services.market_research_evidence.conflict import comparison_has_issue
 
 
-def _provenance(source_ref: str, *, freshness_status: str = "supplied") -> EvidenceProvenance:
+def _provenance(source_ref: str, *, freshness_status: str = "supplied", field: str = "shipping_cost") -> EvidenceProvenance:
     return EvidenceProvenance(
         pillar="supplier",
         source=build_source_identity("supplier", source_ref),
-        observation=build_observation_identity("cand-1", "ws-1", "shipping_cost"),
+        observation=build_observation_identity("cand-1", "ws-1", field),
         evidence_mode="manual",
         observed_at="2026-09-01",
         freshness_status=freshness_status,
@@ -41,7 +41,7 @@ def _observation(
     return FieldObservation(
         field,
         value,
-        _provenance(source_ref, freshness_status=freshness_status),
+        _provenance(source_ref, freshness_status=freshness_status, field=field),
         currency=currency,
         unit=unit,
     )
@@ -616,6 +616,23 @@ def test_expected_workspace_is_enforced_even_when_observations_agree_with_each_o
     with pytest.raises(InvalidBindingError, match="binding mismatch"):
         compare_field_observations("cand-1", observations, workspace_id="ws-1")
     assert compare_field_observations("cand-1", observations, workspace_id="ws-2")[0].status == "comparable"
+
+
+def test_mismatched_field_binding_is_never_comparable():
+    from dataclasses import replace
+
+    first = _bound_observation("cand-1", "ws-1", "supplier-a")
+    second = _bound_observation("cand-1", "ws-1", "supplier-b")
+    mismatched = replace(
+        second,
+        provenance=replace(
+            second.provenance,
+            observation=build_observation_identity("cand-1", "ws-1", "price"),
+        ),
+    )
+    for observations in ((first, mismatched), (mismatched, first), (mismatched,)):
+        with pytest.raises(InvalidBindingError, match="field binding mismatch"):
+            compare_field_observations("cand-1", observations, workspace_id="ws-1")
 
 
 @pytest.mark.parametrize(

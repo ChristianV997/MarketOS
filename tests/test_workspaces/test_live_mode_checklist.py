@@ -13,6 +13,16 @@ class _FakeExperimentRegistry:
         return self._spend
 
 
+def _journaled(ws):
+    """This workspace's journal entries. The journal is shared by xdist workers,
+    so another test's entry may be the last one in the file."""
+    return [
+        e for e in event_store._iter_events()
+        if e.get("event") == "shadow_live_mode_checklist"
+        and e["data"].get("workspace_id") == ws.workspace_id
+    ]
+
+
 class TestLiveModeChecklistBlocks:
     def test_blocks_when_live_mode_disabled(self, monkeypatch):
         ws = ClientWorkspace(name="x", live_mode_enabled=False)
@@ -73,7 +83,7 @@ class TestLiveModeChecklistJournaling:
         ws = ClientWorkspace(name="x", live_mode_enabled=False)
         lmc.check(ws, "shopify", proposed_amount=1.0)
 
-        events = [e for e in event_store._iter_events() if e.get("event") == "shadow_live_mode_checklist"]
+        events = _journaled(ws)
         assert events
         assert events[-1]["data"]["allowed"] is False
         assert "checklist" in events[-1]["data"]
@@ -91,12 +101,9 @@ class TestLiveModeChecklistJournaling:
         )
         lmc.check(ws, "shopify", proposed_amount=50.0)
 
-        events = [e for e in event_store._iter_events() if e.get("event") == "shadow_live_mode_checklist"]
+        events = _journaled(ws)
         assert events
-        # The journal is shared by xdist workers; another worker may append a
-        # blocked check after this test's event. Assert this invocation exists
-        # instead of relying on global file ordering.
-        assert any(event["data"]["allowed"] is True for event in events)
+        assert events[-1]["data"]["allowed"] is True
 
 
 class TestModeIsOrthogonalToLiveGate:

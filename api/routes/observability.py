@@ -79,7 +79,7 @@ def snapshot():
             snap = build_snapshot(_core._state)
         return snap.to_dict()
     except Exception:
-        _log.warning("snapshot_failed", exc_info=True)
+        _log.warning("snapshot_failed")
         return {"error": "internal_error"}
 
 
@@ -95,7 +95,7 @@ def runtime_tasks():
             "tasks": task_registry.all(),
         }
     except Exception:
-        _log.warning("runtime_tasks_failed", exc_info=True)
+        _log.warning("runtime_tasks_failed")
         return {"error": "internal_error"}
 
 
@@ -114,7 +114,7 @@ def get_playbook(product: str = None):
             "patterns":  pattern_store.get_patterns(),
         }
     except Exception:
-        _log.warning("get_playbook_failed", exc_info=True)
+        _log.warning("get_playbook_failed")
         return {"error": "internal_error"}
 
 
@@ -127,7 +127,7 @@ def runtime_state():
         rs = build_runtime_state(_core._state)
         return rs.to_dict()
     except Exception:
-        _log.warning("runtime_state_failed", exc_info=True)
+        _log.warning("runtime_state_failed")
         return {"error": "internal_error"}
 
 
@@ -138,7 +138,7 @@ def observability_snapshot(workspace: str = "default"):
         from backend.observability.exporters import cognition_json
         return cognition_json(workspace=workspace)
     except Exception:
-        _log.warning("observability_snapshot_failed", exc_info=True)
+        _log.warning("observability_snapshot_failed")
         return {"error": "internal_error", "workspace": workspace}
 
 
@@ -149,7 +149,7 @@ def observability_entropy(workspace: str = "default"):
         from backend.observability.exporters import entropy_json
         return entropy_json(workspace=workspace)
     except Exception:
-        _log.warning("observability_entropy_failed", exc_info=True)
+        _log.warning("observability_entropy_failed")
         return {"error": "internal_error", "workspace": workspace}
 
 
@@ -160,7 +160,7 @@ def observability_traces(n: int = 20):
         from backend.observability.exporters import recent_traces_json
         return recent_traces_json(n=n)
     except Exception:
-        _log.warning("observability_traces_failed", exc_info=True)
+        _log.warning("observability_traces_failed")
         return {"error": "internal_error"}
 
 
@@ -171,7 +171,7 @@ def topology(workspace: str = "default"):
         from backend.runtime.topology.topology_snapshot import capture_topology_snapshot
         return capture_topology_snapshot(workspace=workspace).to_dict()
     except Exception:
-        _log.warning("topology_failed", exc_info=True)
+        _log.warning("topology_failed")
         return {"error": "internal_error", "workspace": workspace}
 
 
@@ -182,7 +182,7 @@ def topology_cognition(workspace: str = "default"):
         from backend.runtime.topology.cognition_map import cognition_map
         return cognition_map(workspace=workspace)
     except Exception:
-        _log.warning("topology_cognition_failed", exc_info=True)
+        _log.warning("topology_cognition_failed")
         return {"error": "internal_error", "workspace": workspace}
 
 
@@ -193,7 +193,7 @@ def topology_entropy(workspace: str = "default"):
         from backend.runtime.topology.entropy_map import entropy_overlay
         return entropy_overlay(workspace=workspace)
     except Exception:
-        _log.warning("topology_entropy_failed", exc_info=True)
+        _log.warning("topology_entropy_failed")
         return {"error": "internal_error", "workspace": workspace}
 
 
@@ -204,7 +204,7 @@ def governance_schemas():
         from backend.contracts.governance.registry import get_governance_registry
         return get_governance_registry().to_dict()
     except Exception:
-        _log.warning("governance_schemas_failed", exc_info=True)
+        _log.warning("governance_schemas_failed")
         return {"error": "internal_error"}
 
 

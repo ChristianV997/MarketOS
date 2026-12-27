@@ -151,7 +151,7 @@ async def set_store_info(
             "next_step_name": "API Credentials",
         }
     except Exception:
-        _log.error("failed_to_set_store_info session=%s", session_id, exc_info=True)
+        _log.error("failed_to_set_store_info")
         raise HTTPException(status_code=400, detail="Invalid store info")
 
 
@@ -190,7 +190,7 @@ async def verify_and_set_credential(
     try:
         store_credential(credential_key, credential_value)
     except Exception as exc:
-        _log.error("failed_to_verify_credential session=%s error=%s", session_id, type(exc).__name__)
+        _log.error("failed_to_verify_credential error_type=%s", type(exc).__name__)
         raise stable_error(400, "credential_store_failed") from None
     _log.info("credential_set session=%s service=%s", session_id, service)
     test_result = provider_test_result(service)  # mode after the store; never calls a provider
@@ -275,7 +275,7 @@ async def discover_products(
             "instructions": "Review these products and select one to validate",
         }
     except Exception:
-        _log.error("failed_to_discover_products session=%s", session_id, exc_info=True)
+        _log.error("failed_to_discover_products")
         raise HTTPException(status_code=500, detail="Discovery failed")
 
 
@@ -316,7 +316,7 @@ async def validate_selected_product(
                 "ready_to_launch": False,
             }
     except Exception:
-        _log.error("failed_to_validate_product session=%s product=%s", session_id, product_id, exc_info=True)
+        _log.error("failed_to_validate_product")
         raise HTTPException(status_code=500, detail="Validation failed")
 
 
@@ -359,7 +359,7 @@ async def launch_campaigns(
             ],
         }
     except Exception:
-        _log.error("failed_to_launch_campaigns session=%s", session_id, exc_info=True)
+        _log.error("failed_to_launch_campaigns")
         raise HTTPException(status_code=500, detail="Launch failed")
 
 

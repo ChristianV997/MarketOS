@@ -61,7 +61,7 @@ export default function Shell() {
 
   const snap   = wsSnap ?? restSnap;
   const phase  = snap?.phase ?? "—";
-  const cycles = snap?.total_cycles ?? 0;
+  const cycles = snap?.cycle ?? 0;
   const roas   = snap?.avg_roas ?? 0;
 
   const [drawerMode, setDrawerMode] = useState(readDrawerMode);
