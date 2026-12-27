@@ -97,7 +97,7 @@ async def execute(request: BrowserExecutionRequest, authorization: str | None = 
     # are not an independently verified MarketOS execution grant. Until the
     # canonical grant store is wired, this HTTP boundary is planning-only.
     if not request.context.dry_run:
-        raise HTTPException(status_code=403, detail="live browser execution blocked: verified approval required")
+        raise HTTPException(status_code=403, detail="browser_approval_required")
     try:
         worker = _new_worker()
         return await worker.execute(request.workflow, request.payload, context=request.context.to_context())
