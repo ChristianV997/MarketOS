@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from api.routes import commerce_mvp
-from backend.events.repository import InMemoryEventRepository, JsonlEventRepository
+from backend.events.repository import EventIdentityConflict, InMemoryEventRepository, JsonlEventRepository
 from backend.identity.roles import INTERNAL_OPERATOR
 from backend.identity.workspaces import WorkspaceAccess
 
@@ -305,3 +305,30 @@ def test_repeat_run_with_changed_content_is_reported_not_skipped(monkeypatch, tm
     assert changed_id not in report.get("skipped_event_ids", [])
     assert "skipped_event_ids" not in report
     assert stored()[changed_id] == first[changed_id]
+
+
+def test_conflict_found_while_writing_stops_dependent_events_and_later_targets(monkeypatch, tmp_path):
+    """Another writer can land between preflight and append on a shared store."""
+
+    class _RacedRepository(InMemoryEventRepository):
+        def __init__(self):
+            super().__init__()
+            self.attempted = []
+
+        def append(self, event):
+            self.attempted.append(event.event_id)
+            raise EventIdentityConflict("conflicting canonical event identity")
+
+    _feed, run, _stored = _repeatable_public_run(monkeypatch, tmp_path)
+    repository = _RacedRepository()
+    monkeypatch.setattr(commerce_mvp, "explain_supabase_staging_readiness", lambda: {"configured": True})
+    monkeypatch.setattr(commerce_mvp, "build_supabase_staging_repository", lambda: repository)
+
+    report = run(event_target="both")
+
+    assert report["status"] == "blocked"
+    assert "canonical_event_identity_conflict" in report["blockers"]
+    assert report["conflicting_event_ids"] == repository.attempted
+    assert len(repository.attempted) == 1
+    assert "jsonl" not in report["write_targets"]
+    assert not (tmp_path / "events.jsonl").exists()
