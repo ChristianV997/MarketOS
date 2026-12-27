@@ -296,7 +296,7 @@ def test_runner_resume_starts_one_daemon_thread_for_operator(api, store, effects
     assert response.status_code == 200
     assert response.json() == {"bg_running": True}
     assert api._bg_running is True
-    assert effects.calls == [("runner.thread_start", (), {"daemon": True})]
+    assert effects.calls == [("runner.thread_start", (), {"args": (api._runner_generation,), "daemon": True})]
 
 
 def test_killswitch_activate_keeps_response_contract_for_operator(api, store, effects, monkeypatch):
