@@ -331,7 +331,7 @@ def test_conflict_found_while_writing_stops_dependent_events_and_later_targets(m
     assert "canonical_event_identity_conflict" in report["blockers"]
     assert report["conflicting_event_ids"] == repository.attempted
     assert len(repository.attempted) == 1
-    assert "jsonl" not in report["write_targets"]
+    assert report["write_targets"] == []
     assert not (tmp_path / "events.jsonl").exists()
 
 

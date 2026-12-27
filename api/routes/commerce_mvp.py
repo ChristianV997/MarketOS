@@ -112,7 +112,7 @@ def _preflight_public_run_events(repository: EventRepository, events: list) -> t
     return skipped, conflicts
 
 
-def _append_public_run_events(repository: EventRepository, events: list, skipped: set[str], conflicts: set[str]) -> None:
+def _append_public_run_events(repository: EventRepository, events: list, skipped: set[str], conflicts: set[str]) -> bool:
     """Write in order, skipping exact repeats, and stop at the first conflict.
 
     A stored public observation that differs only in rank, score or cache status
@@ -120,6 +120,7 @@ def _append_public_run_events(repository: EventRepository, events: list, skipped
     found only here means another writer stored that ID in between, so the
     events that depend on it must not follow. Stored rows are never overwritten.
     """
+    appended = False
     for event in events:
         if event.event_type == "public_signal_observed":
             found = find_stored_public_observation(repository, event)
@@ -129,12 +130,14 @@ def _append_public_run_events(repository: EventRepository, events: list, skipped
                     skipped.add(stored.event_id)
                     continue
                 conflicts.add(stored.event_id)
-                return
+                return appended
         try:
-            repository.append(event)
+            result = repository.append(event)
+            appended = appended or result.appended
         except EventIdentityConflict:
             conflicts.add(event.event_id)
-            return
+            return appended
+    return appended
 
 
 @router.post("/public-run", dependencies=[Depends(admit_event_read)])
@@ -239,8 +242,8 @@ def public_run(request: PublicCommerceRunRequest, http_request: Request = None, 
         skipped.update(preflight_skipped)
         for name, repository in (("supabase_staging", supabase_repository), ("jsonl", jsonl_repository)):
             if repository is not None and not conflicts:
-                _append_public_run_events(repository, events, skipped, conflicts)
-                written.append(name)
+                if _append_public_run_events(repository, events, skipped, conflicts):
+                    written.append(name)
     report = result.to_dict()
     report.update({
         "status": result.status,
