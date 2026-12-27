@@ -8,7 +8,8 @@ client profiles. Design constraints:
   fallback, and no environment/credential handling here.
 * SQL is written once with ``?`` placeholders and translated to ``%s`` for
   ``paramstyle="format"`` (psycopg). Tests exercise the identical SQL on SQLite
-  (``paramstyle="qmark"``); it has not been run against a Postgres server here.
+  (``paramstyle="qmark"``) and, where a server is installed, on PostgreSQL
+  (``tests/identity/test_postgres_deployment.py``).
 * Every data method re-verifies membership and workspace type from the database
   for the ``WorkspaceAccess`` it is handed, so a forged or stale access object
   cannot reach another workspace's rows.
@@ -46,7 +47,7 @@ _log = logging.getLogger("marketos.identity")
 _T = TypeVar("_T")
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 
-_UNAVAILABLE_ERRORS = frozenset({"OperationalError", "InterfaceError", "InternalError", "ProgrammingError"})
+_UNAVAILABLE_ERRORS = frozenset({"OperationalError", "InterfaceError", "InternalError", "ProgrammingError", "DataError"})
 _CONFLICT_ERRORS = frozenset({"IntegrityError"})
 
 _SQL = {
@@ -55,6 +56,7 @@ _SQL = {
     "member_insert": (
         "INSERT INTO workspace_members (issuer, subject, workspace_id, role, created_at) VALUES (?, ?, ?, ?, ?)"
     ),
+    "member_delete": "DELETE FROM workspace_members WHERE issuer = ? AND subject = ? AND workspace_id = ?",
     "memberships": (
         "SELECT m.workspace_id, i.workspace_type, w.name, m.role FROM workspace_members m "
         "JOIN workspace_identity i ON i.workspace_id = m.workspace_id "
@@ -276,6 +278,15 @@ class PostgresWorkspaceRepository:
             cursor.execute(self._q("member_insert"), (issuer, subject, workspace_id, role, now))
 
         self._run(operation, write=True)
+
+    def remove_member(self, workspace_id: str, issuer: str, subject: str) -> bool:
+        """Revoke a membership. Every request re-reads memberships, so it takes effect on the next one."""
+
+        def operation(cursor: Any) -> bool:
+            cursor.execute(self._q("member_delete"), (issuer, subject, workspace_id))
+            return cursor.rowcount > 0
+
+        return self._run(operation, write=True)
 
     # -- resolution --
 

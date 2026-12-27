@@ -32,6 +32,7 @@ from typing import Any
 from fastapi import Body, Depends, FastAPI, Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from backend.deployment.identity_wiring import configure_identity
 from backend.identity.operator_gates import commerce_execution_gate
 from backend.identity.workspaces import WorkspaceAccess
 from backend.security.cors import parse_allowed_origins
@@ -133,6 +134,8 @@ async def _lifespan(_: FastAPI):
 
 
 app = FastAPI(title="MarketOS v4", version="4.0.0", lifespan=_lifespan)
+# Protected routes answer 503 unless the whole identity configuration is valid.
+configure_identity(app)
 
 # Governed, dry-run-only organization endpoints are kept in route modules so
 # they can evolve without duplicating the legacy runtime API below.
