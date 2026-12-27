@@ -53,6 +53,14 @@ class ReadBlocked(PermissionError):
         self.decision = decision
 
 
+class SourceEnded(Exception):
+    """Access or storage was lost during a source. ``__cause__`` is that error."""
+
+    def __init__(self, calls: int) -> None:
+        super().__init__("source_ended")
+        self.calls = calls
+
+
 @dataclass(frozen=True)
 class Gate:
     """Everything one source needs to ask permission. ``acquire`` counts one request or raises."""
@@ -223,6 +231,8 @@ def ebay_source(
         or gate.credential is None or gate.credential.provider_id != EBAY_PROVIDER_ID
         or gate.credential.credential_id != config.credential_ref
         or gate.request.region != region
+        # The live transport resolves its own reference; it must be the approved one.
+        or (transport.kind == "live" and getattr(transport, "credential_ref", None) != config.credential_ref)
     ):
         raise ValueError("the grant request does not match the provider configuration")
     if not 1 <= attempts <= MAX_ATTEMPTS:
@@ -236,7 +246,7 @@ def ebay_source(
         adapter = EbayBrowseAdapter(config, transport=gated, clock=lambda: gate.clock().timestamp())
         result = adapter.search_brief(brief)
         if gated.fatal is not None:
-            raise gated.fatal
+            raise SourceEnded(gated.calls) from gated.fatal
         return ebay_source_report(result, gated)
 
     return Source(source_id, "marketplace_report", gate.grant_id, run)
@@ -282,9 +292,9 @@ def collect(
         except (GrantNotFound, ReadBlocked):
             outcome("blocked", reasons=("grant_not_available",))
             continue
-        except IdentityFoundationError as exc:
-            ended = exc
-            outcome("failed", reasons=(str(exc),))
+        except (IdentityFoundationError, SourceEnded) as exc:
+            ended = exc.__cause__ if isinstance(exc, SourceEnded) else exc
+            outcome("failed", SourceReport(None, False, "failed", getattr(exc, "calls", 0)), (str(ended),))
             continue
         except Exception as exc:  # provider text is never kept
             outcome("failed", reasons=(type(exc).__name__,))

@@ -78,6 +78,7 @@ class EvidenceVersion:
 
 @dataclass(frozen=True)
 class StoredEvidence:
+    workspace_id: str
     subject: ResearchSubject
     pillars: Mapping[str, dict]
     versions: tuple[EvidenceVersion, ...]
@@ -145,8 +146,6 @@ class MarketEvidenceStore(PostgresWorkspaceRepository):
         stamp = timestamp(now)
 
         def operation(cursor: Any) -> tuple[EvidenceVersion, ...]:
-            grant_id, expires_at = authorize(cursor)
-            expiry = timestamp(expires_at) if expires_at is not None else None
             cursor.execute(self._sql(
                 f"INSERT INTO market_research_subjects (subject_id, workspace_id, {_SUBJECT_COLUMNS}, created_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (workspace_id, subject_id) DO NOTHING"
@@ -159,6 +158,9 @@ class MarketEvidenceStore(PostgresWorkspaceRepository):
                 "SELECT offering_kind, revision FROM market_research_subjects WHERE workspace_id = ? AND subject_id = ?"
             ), (workspace_id, subject.subject_id))
             kind, revision = cursor.fetchone()
+            # After the lock wait, or a revocation committed during it would be missed.
+            grant_id, expires_at = authorize(cursor)
+            expiry = timestamp(expires_at) if expires_at is not None else None
             if kind != subject.offering_kind:
                 raise ValueError("subject already exists with another offering kind")
             version = revision + 1
@@ -229,7 +231,7 @@ class MarketEvidenceStore(PostgresWorkspaceRepository):
                 raise ValueError("stored evidence does not match its digest")
             pillars[pillar] = json.loads(body)
             versions.append(EvidenceVersion(pillar, version, digest, mode, recorded_at))
-        return StoredEvidence(ResearchSubject(*row[1:]), pillars, tuple(versions))
+        return StoredEvidence(access.workspace_id, ResearchSubject(*row[1:]), pillars, tuple(versions))
 
     def purge_expired(self, *, now: datetime) -> int:
         """Delete evidence past its retention limit, in every workspace."""

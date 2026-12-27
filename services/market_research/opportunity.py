@@ -84,5 +84,7 @@ def evaluate_stored_opportunity(
     registry: WorkspaceRegistry | None = None,
 ) -> DiscoveryRun:
     """One read-only evaluation. ``workspace`` and ``registry`` enable the TrustOS export."""
+    if workspace is not None and workspace.workspace_id != stored.workspace_id:
+        raise ValueError("evidence belongs to another workspace")
     payload = discovery_payload(stored, run_id=run_id, now=now, economics=economics)
     return run_discovery("evaluate", payload, workspace=workspace, registry=registry)

@@ -10,6 +10,7 @@ import dataclasses
 import json
 import sqlite3
 import threading
+import time
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 
@@ -337,6 +338,7 @@ class Pages:
 
     def __init__(self, *script, kind="live"):
         self.script, self.kind, self.calls = list(script), kind, 0
+        self.credential_ref = CONFIG.credential_ref
 
     def __call__(self, request, *, timeout_s):
         step = self.script[self.calls]
@@ -474,6 +476,15 @@ def test_grant_for_something_else_cannot_open_the_provider(config, request_chang
         ebay_source("ebay", gate, config, Pages(1))
 
 
+def test_live_transport_with_another_credential_is_refused():
+    gate = Gate(None, A, "grant-1", read_request(), credential(), CAPABILITY, lambda: NOW)
+    for reference in ("other", None):
+        transport = Pages(1)
+        transport.credential_ref = reference
+        with pytest.raises(ValueError):
+            ebay_source("ebay", gate, CONFIG, transport)
+
+
 def losing(store, change):
     """A transport whose first page succeeds and then triggers ``change``."""
     pages = Pages(50, 50)
@@ -483,7 +494,7 @@ def losing(store, change):
         change()
         return body
 
-    call.kind, call.pages = "live", pages
+    call.kind, call.pages, call.credential_ref = "live", pages, CONFIG.credential_ref
     return call
 
 
@@ -499,7 +510,8 @@ def test_losing_access_mid_run_ends_it_and_stores_nothing(store, open_adapter_ga
                 clock=lambda: NOW, events=events, run_id="r")
     assert transport.pages.calls == 1
     (event,) = events.replay()
-    assert [item["reasons"] for item in event.payload["sources"]] == [["workspace_not_authorized"], ["run_ended"]]
+    assert [(item["reasons"], item["calls"]) for item in event.payload["sources"]] == [
+        (["workspace_not_authorized"], 1), (["run_ended"], 0)]
     with pytest.raises(LookupError):
         resolve(store)
 
@@ -547,13 +559,61 @@ def test_stored_evidence_reaches_decimal_economics_and_trustos(store, open_adapt
     assert decision["trustos_export"]["payload"]["workspace_id"] == "ws_a"
 
 
+def test_evidence_cannot_be_exported_for_another_workspace(store, tmp_path):
+    store.record("ws_a", SUBJECT, {"supplier_report": manual()}, now=NOW)
+    registry = WorkspaceRegistry(str(tmp_path / "workspaces.json"))
+    other = registry.register(ClientWorkspace("ws_b", "Other", "internal"))
+    with pytest.raises(ValueError):
+        evaluate_stored_opportunity(resolve(store), run_id="r", now=NOW, workspace=other, registry=registry)
+    with pytest.raises(ValueError):
+        report_from_evidence("ws_b", resolve(store), now=NOW)
+
+
 def test_stale_and_undated_evidence_is_named(store):
     store.record("ws_a", SUBJECT, {"supplier_report": manual(observed="2025-01-01"), "consumer_report": manual(observed="")}, now=NOW)
     gaps = evaluate_stored_opportunity(resolve(store), run_id="r-1", now=NOW).to_dict()["decisions"][0]["evidence_gaps"]
     assert {"supply_evidence_stale", "consumer_evidence_unknown"} <= set(gaps)
 
 
-# -- operator command --
+# -- PostgreSQL only: lock timing and the operator command --
+
+
+@pytest.mark.parametrize("change", ["revoke", "remove_member"])
+def test_authority_lost_while_a_write_waits_for_its_lock_stops_the_write(postgres_dsn, change):  # noqa: F811
+    from backend.deployment.identity_wiring import postgres_connector
+    from backend.deployment.migrations import apply_migrations
+
+    connect = postgres_connector(postgres_dsn)
+    apply_migrations(connect)
+    owner = ResearchGrantStore(connect)
+    owner.create_workspace("ws_a", OWNER_TYPE, "a")
+    owner.add_member("ws_a", ALICE.issuer, ALICE.subject, INTERNAL_OPERATOR)
+    owner.issue(A, grant())
+    assert reserve(owner).status == "contract_satisfied"
+    owner.record("ws_a", SUBJECT, {"consumer_report": manual()}, now=NOW)
+    errors = []
+
+    def write():
+        try:
+            granted(owner, {**manual(), "evidence_mode": "live_readonly"})
+        except Exception as exc:  # noqa: BLE001
+            errors.append(type(exc))
+
+    writer = threading.Thread(target=write)
+    with connect() as holder, closing(connect()) as watcher:
+        holder.execute("UPDATE market_research_subjects SET revision = revision")
+        writer.start()
+        deadline = time.monotonic() + 4
+        while not watcher.execute("SELECT count(*) FROM pg_locks WHERE NOT granted").fetchone()[0]:
+            assert time.monotonic() < deadline, "the write never waited"
+            watcher.rollback()
+            time.sleep(0.01)
+        if change == "revoke":
+            owner.revoke(A, "grant-1", reference="r", now=NOW)
+        else:
+            owner.remove_member("ws_a", ALICE.issuer, ALICE.subject)
+    writer.join(10)
+    assert errors == [GrantNotFound if change == "revoke" else WorkspaceAccessDenied]
 
 
 def test_import_command_checks_first_and_writes_only_with_apply(postgres_dsn, tmp_path, monkeypatch, capsys):  # noqa: F811
