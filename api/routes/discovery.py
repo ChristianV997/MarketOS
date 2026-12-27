@@ -8,7 +8,9 @@ from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 
-from backend.identity.http import resolve_workspace_access
+from backend.identity.http import require_workspace_permission, resolve_workspace_access
+from backend.identity.repository import OWNER_TYPE
+from backend.identity.roles import INTELLIGENCE_RUN
 from backend.identity.workspaces import WorkspaceAccess
 from backend.discovery.discovery_registry import get_discovery_registry
 from backend.discovery.acquisition_plan import build_acquisition_plan_from_recommendation
@@ -32,6 +34,7 @@ from backend.discovery.validation_sprint_registry import get_validation_sprint_r
 from backend.discovery.validation_sprint_runner import run_validation_sprint
 
 router = APIRouter(prefix="/api/discovery", tags=["discovery"])
+_discovery_write_access = require_workspace_permission(OWNER_TYPE, INTELLIGENCE_RUN)
 
 _WORKSPACE_SELECTOR_KEYS = frozenset(
     {
@@ -57,6 +60,13 @@ def _reject_workspace_selector(request: Request, payload: Mapping[str, Any]) -> 
     query_keys = {key.strip().lower().replace("-", "_").replace(" ", "_") for key in request.query_params}
     if query_keys & _WORKSPACE_SELECTOR_KEYS or _contains_workspace_selector(payload):
         raise HTTPException(status_code=422, detail={"code": "workspace_selector_rejected"})
+
+
+def _owned_opportunity(opportunity_id: str, workspace: WorkspaceAccess):
+    item = get_opportunity_registry().get_opportunity(opportunity_id)
+    if item is None or item.workspace_id != workspace.workspace_id:
+        raise HTTPException(status_code=404, detail={"code": "opportunity_not_found"})
+    return item
 
 
 # The CSV loader also allows the repository root. Caller-supplied import paths
@@ -554,9 +564,9 @@ def opportunity_gates(opportunity_id: str) -> dict[str, Any]:
     return {"status": "completed", "gates": evaluate_opportunity_gates(item, get_discovery_registry().list_evidence(workspace_id=item.workspace_id, limit=10000), [], gaps, get_calibration_registry().list_profiles(item.workspace_id, limit=500))}
 
 @router.post("/opportunities/{opportunity_id}/transition")
-def transition_opportunity(opportunity_id: str, payload: dict[str, Any] = Body(default_factory=dict)) -> dict[str, Any]:
-    registry = get_opportunity_registry(); item = registry.get_opportunity(opportunity_id); target = str(payload.get("to_stage", "")); reason = str(payload.get("reason", "")).strip()
-    if item is None: return {"status": "not_found", "opportunity_id": opportunity_id}
+def transition_opportunity(opportunity_id: str, request: Request, payload: dict[str, Any] = Body(default_factory=dict), workspace: WorkspaceAccess = Depends(_discovery_write_access)) -> dict[str, Any]:
+    _reject_workspace_selector(request, payload)
+    registry = get_opportunity_registry(); item = _owned_opportunity(opportunity_id, workspace); target = str(payload.get("to_stage", "")); reason = str(payload.get("reason", "")).strip()
     if target not in STAGES or target not in TRANSITIONS.get(item.stage, set()): return {"status": "blocked", "blocked_reasons": ["invalid_or_unauthorized_stage_transition"], "allowed_transitions": sorted(TRANSITIONS.get(item.stage, set()))}
     gates = opportunity_gates(opportunity_id).get("gates", {})
     if target == "launch_candidate" and gates.get("recommended_transition") != "launch_candidate": return {"status": "blocked", "blocked_reasons": ["launch_candidate_gate_not_passed"], "gates": gates}
@@ -581,11 +591,20 @@ def pipeline_snapshot(snapshot_id: str) -> dict[str, Any]:
     return {"status": "not_found", "snapshot_id": snapshot_id} if item is None else {"snapshot": item.to_dict()}
 
 @router.post("/validation-sprints")
-def validation_sprints_create(payload: dict[str, Any] = Body(default_factory=dict)) -> dict[str, Any]:
+def validation_sprints_create(request: Request, payload: dict[str, Any] = Body(default_factory=dict), workspace: WorkspaceAccess = Depends(_discovery_write_access)) -> dict[str, Any]:
+    _reject_workspace_selector(request, payload)
+    ids = payload.get("opportunity_ids")
+    if ids is not None:
+        if not isinstance(ids, list) or len(ids) > 25 or any(not isinstance(item, str) or not item for item in ids):
+            return {"status": "blocked", "blocked_reasons": ["opportunity_id_limit_exceeded"]}
+        # An explicit empty selection must not trigger the runner's default pool.
+        if not ids:
+            return {"status": "blocked", "blocked_reasons": ["no_validation_targets"]}
+        for opportunity_id in ids:
+            _owned_opportunity(opportunity_id, workspace)
     try:
-        limit=min(max(int(payload.get("limit",10)),0),25); ids=payload.get("opportunity_ids")
-        if ids is not None and (not isinstance(ids,list) or len(ids)>25): return {"status":"blocked","blocked_reasons":["opportunity_id_limit_exceeded"]}
-        return run_validation_sprint(str(payload.get("workspace_id","default")),ids,str(payload.get("title","Opportunity Validation Sprint")),str(payload.get("objective","Validate planning-ready opportunities with dry-run governed services")),limit,bool(payload.get("apply_transitions",True)))
+        limit=min(max(int(payload.get("limit",10)),0),25)
+        return run_validation_sprint(workspace.workspace_id,ids,str(payload.get("title","Opportunity Validation Sprint")),str(payload.get("objective","Validate planning-ready opportunities with dry-run governed services")),limit,bool(payload.get("apply_transitions",True)))
     except Exception as exc: return {"status":"error","error":"validation_sprint_failed","error_type":type(exc).__name__}
 
 @router.get("/validation-sprints")
@@ -605,7 +624,7 @@ def validation_scorecard(scorecard_id: str) -> dict[str,Any]:
     x=get_validation_sprint_registry().get_scorecard(scorecard_id); return {"status":"not_found","scorecard_id":scorecard_id} if x is None else {"scorecard":x.to_dict()}
 
 @router.post("/opportunities/{opportunity_id}/validation-sprint")
-def opportunity_validation_sprint(opportunity_id: str, payload: dict[str,Any]=Body(default_factory=dict)) -> dict[str,Any]:
-    from backend.discovery.opportunity_registry import get_opportunity_registry
-    if get_opportunity_registry().get_opportunity(opportunity_id) is None: return {"status":"not_found","opportunity_id":opportunity_id}
-    return run_validation_sprint(str(payload.get("workspace_id","default")),[opportunity_id],apply_transitions=bool(payload.get("apply_transitions",True)))
+def opportunity_validation_sprint(opportunity_id: str, request: Request, payload: dict[str,Any]=Body(default_factory=dict), workspace: WorkspaceAccess = Depends(_discovery_write_access)) -> dict[str,Any]:
+    _reject_workspace_selector(request, payload)
+    _owned_opportunity(opportunity_id, workspace)
+    return run_validation_sprint(workspace.workspace_id,[opportunity_id],apply_transitions=bool(payload.get("apply_transitions",True)))
