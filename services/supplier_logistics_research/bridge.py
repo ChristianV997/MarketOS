@@ -249,6 +249,11 @@ def build_report_from_supplier_evidence(
     """Build the existing deterministic report from imported evidence."""
     offer = build_offer_from_supplier_evidence(record, lane=lane)
     report = build_supplier_logistics_report(offer, generated_at=generated_at, target_price=target_price)
+    return with_availability_blockers(report, record)
+
+
+def with_availability_blockers(report: SupplierLogisticsReport, record: SupplierFeasibilityEvidence) -> SupplierLogisticsReport:
+    """Add the blockers for stock that cannot satisfy a current order."""
     availability_blockers: list[str] = []
     status = str(record.inventory_status or "unknown").strip().lower()
     if record.moq is not None and record.inventory_quantity is not None and record.inventory_quantity < record.moq:
@@ -260,4 +265,4 @@ def build_report_from_supplier_evidence(
     return replace(report, blockers=tuple(dict.fromkeys((*report.blockers, *availability_blockers))))
 
 
-__all__ = ["build_offer_from_supplier_evidence", "build_report_from_supplier_evidence"]
+__all__ = ["build_offer_from_supplier_evidence", "build_report_from_supplier_evidence", "with_availability_blockers"]

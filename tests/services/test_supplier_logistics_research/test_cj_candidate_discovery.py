@@ -354,6 +354,53 @@ def test_fixture_transport_failure_is_sanitized_and_does_not_leak_payload():
     assert result["supplier_records"] == []
 
 
+def test_logistics_report_keeps_missing_moq_missing_and_retains_source():
+    class NoMoqTransport(FakeCjTransport):
+        def read_only_get(self, path: str, *, params=None, **kwargs):
+            payload = super().read_only_get(path, params=params, **kwargs)
+            if path == "/product/listV2":
+                del payload["data"]["content"][0]["productList"][0]["directMinOrderNum"]
+            if path == "/product/query":
+                del payload["data"]["directMinOrderNum"]
+            return payload
+
+    result = research_cj_candidate(
+        {"candidate_id": "candidate-espresso-1", "title": "Portable Espresso Maker"},
+        {"country_code": "US"},
+        fixture_transport=NoMoqTransport(),
+        now=NOW,
+        clock=lambda: NOW,
+    )
+
+    record = result["supplier_records"][0]
+    assert record["moq"] is None and record["inventory_quantity"] == 37
+    report = result["logistics_reports"][0]
+    assert report["offer"]["goods"]["moq_availability"]["evidence"]["quality"] == "missing"
+    assert any(item.startswith("moq_availability:") for item in report["blockers"])
+    assert record["source_url"]
+    assert report["offer"]["price_evidence"]["evidence_ref"]["source_url"] == record["source_url"]
+
+
+def test_logistics_report_blocks_stock_below_minimum_order_quantity():
+    class ShortStockTransport(FakeCjTransport):
+        def read_only_get(self, path: str, *, params=None, **kwargs):
+            payload = super().read_only_get(path, params=params, **kwargs)
+            if path == "/product/stock/queryByVid":
+                payload["data"][0]["storageNum"] = payload["data"][0]["cjInventoryNum"] = 1
+            return payload
+
+    result = research_cj_candidate(
+        {"candidate_id": "candidate-espresso-1", "title": "Portable Espresso Maker"},
+        {"country_code": "US"},
+        fixture_transport=ShortStockTransport(),
+        now=NOW,
+        clock=lambda: NOW,
+    )
+
+    blockers = result["logistics_reports"][0]["blockers"]
+    assert "moq_availability: available quantity is below minimum order quantity" in blockers
+
+
 def test_invalid_destination_is_rejected_before_transport_use():
     transport = FakeCjTransport()
     result = research_cj_candidate(

@@ -24,6 +24,7 @@ from evaluation.commerce.opportunity_synthesis import build_product_opportunity_
 from evaluation.commerce.supplier_feasibility import build_report as build_supplier_feasibility_report
 from evaluation.companyos.approval_ledger import simulate_action
 from evaluation.trustos.gate_runner import evaluate_action
+from services.supplier_logistics_research.bridge import with_availability_blockers
 from services.supplier_logistics_research.controls import reject_unsafe_input
 from services.supplier_logistics_research.report import build_supplier_logistics_report
 from services.supplier_logistics_research.schemas import (
@@ -153,6 +154,7 @@ def _field_evidence(
     field_name: str,
     timestamp: float | None,
     note: str = "",
+    source_url: str = "",
 ) -> FieldEvidence:
     allowed_quality = quality if quality in {"fixture", "stale", "missing", "conflicting"} else "missing"
     evidence_ref = None
@@ -161,6 +163,7 @@ def _field_evidence(
         evidence_ref = EvidenceRef(
             evidence_id=f"cj-fixture-{field_name}-{stamp}",
             source_type="cj_readonly_fixture",
+            source_url=source_url,
             evidence_state="fixture",
             human_confirmed=False,
         )
@@ -389,12 +392,14 @@ def _logistics_reports(
             captured = _iso_timestamp(float(quote_at)) if quote_at is not None else record.observed_at
             price_evidence = _field_evidence(
                 "stale" if unit_stale else "conflicting" if mismatched else "fixture" if can_use_price else "missing",
+                source_url=record.source_url,
                 field_name="unit_cost",
                 timestamp=unit_timestamp,
                 note="Supplier price remains separate from any non-matching shipping currency." if mismatched else "CJ catalog price; fixture transport only.",
             )
             shipping_evidence = _field_evidence(
                 "stale" if stale else "conflicting" if unsupported_shipping_currency and cost is not None else "fixture" if shipping_money is not None else "missing",
+                source_url=record.source_url,
                 field_name="shipping_cost",
                 timestamp=float(quote_at) if quote_at is not None else None,
                 note=(
@@ -408,6 +413,7 @@ def _logistics_reports(
             moq_evidence = _field_evidence(
                 "stale" if moq_stale
                 else "fixture" if offer.get("minimum_order_quantity") is not None else "missing",
+                source_url=record.source_url,
                 field_name="moq",
                 timestamp=moq_timestamp,
                 note="Minimum order quantity from the catalog response." if offer.get("minimum_order_quantity") is not None else "MOQ unavailable in the catalog response.",
@@ -415,12 +421,14 @@ def _logistics_reports(
             inventory_evidence = _field_evidence(
                 "stale" if inventory_stale
                 else "fixture" if offer.get("destination_inventory_quantity") is not None else "missing",
+                source_url=record.source_url,
                 field_name="inventory",
                 timestamp=inventory_timestamp,
                 note=f"Destination inventory status: {offer.get('destination_inventory_status') or 'unknown'}.",
             )
             lead_evidence = _field_evidence(
                 "stale" if stale else "fixture" if delivery_min is not None or delivery_max is not None else "missing",
+                source_url=record.source_url,
                 field_name="delivery_window",
                 timestamp=float(quote_at) if quote_at is not None else None,
                 note=f"CJ freight method {logistic_name}; destination-bound quote." if quote_at is not None else "Delivery window unavailable.",
@@ -437,6 +445,14 @@ def _logistics_reports(
             availability_status = offer.get("destination_inventory_status")
             if availability_status not in AVAILABILITY_STATUSES:
                 availability_status = "unknown"
+            # Availability needs both a minimum order quantity and a stock count,
+            # as in the supplier evidence bridge. One alone proves neither.
+            if moq_stale or inventory_stale:
+                availability_evidence = moq_evidence if moq_stale else inventory_evidence
+            elif record.moq is None or record.inventory_quantity is None or availability_status == "unknown":
+                availability_evidence = _field_evidence("missing", field_name="moq", timestamp=None, note="MOQ or destination stock unavailable.")
+            else:
+                availability_evidence = inventory_evidence
             logistics_offer = SupplierLogisticsOffer(
                 identity=identity,
                 offering_kind="goods",
@@ -447,7 +463,7 @@ def _logistics_reports(
                         minimum_order_quantity=offer.get("minimum_order_quantity"),
                         available_quantity=offer.get("destination_inventory_quantity"),
                         availability_status=availability_status,
-                        evidence=inventory_evidence if offer.get("destination_inventory_quantity") is not None else moq_evidence,
+                        evidence=availability_evidence,
                     ),
                     lead_time=LeadTimeWindow(
                         minimum_days=delivery_min,
@@ -462,7 +478,8 @@ def _logistics_reports(
                         evidence=shipping_evidence,
                     ),
                     supplier_evidence=_field_evidence(
-                        "stale" if stale else "fixture",
+                "stale" if stale else "fixture",
+                        source_url=record.source_url,
                         field_name="supplier_terms",
                         timestamp=_numeric_timestamp(timestamps, "unit_cost"),
                         note=f"CJ productType={offer.get('product_type') or 'unavailable'}; reliability remains unknown.",
@@ -472,7 +489,7 @@ def _logistics_reports(
                 captured_at=captured or generated_at,
             )
             report = build_supplier_logistics_report(logistics_offer, generated_at=generated_at)
-            reports.append(report.to_dict())
+            reports.append(with_availability_blockers(report, record).to_dict())
     return reports
 
 

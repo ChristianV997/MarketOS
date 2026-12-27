@@ -312,6 +312,26 @@ class CJDropshippingClient(SupplierClient):
         "/product/stock/queryBySku",
     })
     _READ_ONLY_POST_PATHS = frozenset({"/logistic/freightCalculate"})
+    # Added for candidate discovery. Unlike the Phase 1 catalog GETs, live calls
+    # to these also need the TrustOS and Approval Ledger provider-read gates.
+    _POLICY_GATED_GET_PATHS = frozenset({"/product/listV2"})
+
+    def _require_provider_read_permission(self, injected: Any | None, access_token: str | None, allow_network: bool) -> None:
+        if injected is not None:
+            if not access_token:
+                raise SupplierQuoteError("cj_fixture_access_token_required", service=self.name)
+            return
+        if not allow_network:
+            raise SupplierQuoteError("cj_live_network_disabled", service=self.name)
+        from evaluation.companyos.approval_ledger import simulate_action
+        from evaluation.trustos.gate_runner import evaluate_action
+
+        trust_gate = evaluate_action("run_provider_readonly_call")
+        approval_gate = simulate_action("provider_call")
+        if trust_gate.decision != "allow" or approval_gate.result != "would_auto_allow_draft":
+            raise SupplierQuoteError("cj_provider_read_only_call_blocked_by_policy", service=self.name)
+        if not self.is_configured():
+            raise SupplierQuoteError("cj_credentials_missing", service=self.name)
 
     def read_only_get(
         self,
@@ -329,23 +349,13 @@ class CJDropshippingClient(SupplierClient):
         evidence adapter. It cannot reach order, payment, logistics-write, or
         any other non-catalog endpoint. ``request_get`` and ``access_token``
         are test seams; production uses the existing token manager.
+        ``allow_network`` applies only to ``_POLICY_GATED_GET_PATHS``; callers
+        of the other catalog paths apply their own gates.
         """
         if path not in self._READ_ONLY_PATHS:
             raise SupplierQuoteError("cj_read_only_endpoint_not_allowlisted", service=self.name)
-        if request_get is None:
-            if not allow_network:
-                raise SupplierQuoteError("cj_live_network_disabled", service=self.name)
-            from evaluation.companyos.approval_ledger import simulate_action
-            from evaluation.trustos.gate_runner import evaluate_action
-
-            trust_gate = evaluate_action("run_provider_readonly_call")
-            approval_gate = simulate_action("provider_call")
-            if trust_gate.decision != "allow" or approval_gate.result != "would_auto_allow_draft":
-                raise SupplierQuoteError("cj_provider_read_only_call_blocked_by_policy", service=self.name)
-            if not self.is_configured():
-                raise SupplierQuoteError("cj_credentials_missing", service=self.name)
-        elif not access_token:
-            raise SupplierQuoteError("cj_fixture_access_token_required", service=self.name)
+        if path in self._POLICY_GATED_GET_PATHS:
+            self._require_provider_read_permission(request_get, access_token, allow_network)
         import requests
         getter = request_get or requests.get
         response = getter(
@@ -373,26 +383,13 @@ class CJDropshippingClient(SupplierClient):
         """POST only the documented, read-only freight quote endpoint.
 
         Test transports must inject both ``request_post`` and a fixture token;
-        the production transport additionally requires the TrustOS and
+        the production transport requires the TrustOS and
         Approval Ledger provider-read gates. The endpoint allowlist excludes
         every order, payment, inventory-mutation, and fulfillment operation.
         """
         if path not in self._READ_ONLY_POST_PATHS:
             raise SupplierQuoteError("cj_read_only_endpoint_not_allowlisted", service=self.name)
-        if request_post is None:
-            if not allow_network:
-                raise SupplierQuoteError("cj_live_network_disabled", service=self.name)
-            from evaluation.companyos.approval_ledger import simulate_action
-            from evaluation.trustos.gate_runner import evaluate_action
-
-            trust_gate = evaluate_action("run_provider_readonly_call")
-            approval_gate = simulate_action("provider_call")
-            if trust_gate.decision != "allow" or approval_gate.result != "would_auto_allow_draft":
-                raise SupplierQuoteError("cj_provider_read_only_call_blocked_by_policy", service=self.name)
-            if not self.is_configured():
-                raise SupplierQuoteError("cj_credentials_missing", service=self.name)
-        elif not access_token:
-            raise SupplierQuoteError("cj_fixture_access_token_required", service=self.name)
+        self._require_provider_read_permission(request_post, access_token, allow_network)
 
         import requests
 
