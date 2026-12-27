@@ -8,10 +8,9 @@ the bound supplier, recompute retail price on meaningful cost drift, and
 pause listings whose supplier can no longer fulfill them.
 
 Always journals shadow_inventory_sync (legacy price/status vs proposed).
-When INVENTORY_SYNC_LIVE=true, stockout pauses are applied: they only reduce
-exposure. Reprices are never applied here: this path has no verified client
-workspace or approval, so a later authorized execution path must consume
-verified proposals.
+Stockout pauses require exact supplier/SKU evidence. Live storefront changes
+also require commerce dispatch authority; the legacy environment flag alone
+cannot grant it. Reprices remain proposals for an authorized execution path.
 """
 from __future__ import annotations
 
@@ -104,37 +103,10 @@ def _stock_state(quote: Any) -> tuple[str, str]:
 
 
 def _is_out_of_stock(quote: Any) -> tuple[bool, str]:
-    """Check whether *quote* indicates a stockout.
-
-    Returns (is_out_of_stock, reason).
-    Preserves unknown-versus-zero: inventory_units=None is unknown (in stock),
-    inventory_units <= 0 is an explicit zero / stockout.
-    """
-    if quote is None:
-        return True, "no_supplier_quote"
-
-    # Explicit stock_ok flag
-    stock_ok = _quote_value(quote, "stock_ok")
-    if stock_ok is False:
-        return True, "supplier_out_of_stock"
-
-    # Explicit in_stock flag
-    in_stock = _quote_value(quote, "in_stock")
-    if in_stock is False:
-        return True, "supplier_out_of_stock"
-
-    # Preserving unknown-versus-zero: None is unknown (in stock), <= 0 is zero (out of stock)
-    units = _quote_value(quote, "inventory_units")
-    if units is _MISSING:
-        units = None
-    if units is not None:
-        try:
-            int_units = int(units)
-            if int_units <= 0:
-                return True, "zero_inventory_units"
-        except (OverflowError, ValueError, TypeError):
-            pass
-
+    """Only explicit, valid and internally consistent evidence is a stockout."""
+    state, reason = _stock_state(quote)
+    if state == "stockout" and not _stock_observation_conflicts(quote):
+        return True, reason
     return False, ""
 
 
@@ -202,7 +174,7 @@ def _has_untrusted_time(quote: Any, *, max_age_hours: float = 48.0) -> bool:
 
 
 def _stock_observation_conflicts(quote: Any) -> bool:
-    """Availability and quantity can disagree; a pause is then conservative only."""
+    """Disagreement between availability and quantity is not actionable."""
     flags = (_quote_value(quote, "stock_ok"), _quote_value(quote, "in_stock"))
     quantity, units = _strict_inventory(quote)
     positive = any(flag is True for flag in flags) or (quantity == "quantity" and units > 0)
@@ -271,7 +243,9 @@ def _has_exact_quote_identity(quote: Any, bound: tuple[str, str]) -> bool:
                             (("product_id", "supplier_product_id"), bound[1])):
         for name in names:
             value = _quote_value(quote, name)
-            if value is not _MISSING and value is not None and value != "" and str(value) != expected:
+            if value is not _MISSING and value is not None and value != "" and (
+                not isinstance(value, str) or value != expected
+            ):
                 return False
     return True
 
@@ -398,7 +372,7 @@ def _stable_observation_key(quote: Any) -> tuple[str, ...]:
 
 @dataclass(frozen=True)
 class _ConflictingObservation:
-    """Fresh observations disagreed: usable to pause, never to reprice."""
+    """Fresh observations disagreed; retain a representative for classification."""
     quote: Any
 
 
@@ -406,9 +380,8 @@ def _select_consistent_observation(quotes: Sequence[Any]) -> Any | None:
     """Select a deterministic quote or fail closed on fresh disagreement.
 
     Stale observations are retained only when no fresh observation exists so
-    callers can preserve the existing skip-stale classification. If fresh
-    observations disagree, an explicit out-of-stock observation is the only
-    safe representative; otherwise no quote is returned, which pauses.
+    callers can preserve the existing skip-stale classification. A conflict
+    is marked for skipping, never resolved into an actionable stockout.
     """
     if not quotes:
         return None
@@ -424,9 +397,8 @@ def _select_consistent_observation(quotes: Sequence[Any]) -> Any | None:
             return representative
         return _ConflictingObservation(representative)
 
-    # A disagreement containing an explicit stockout must not be resolved to
-    # an optimistic in-stock observation. Preserve the zero/out-of-stock
-    # classification and its provenance while failing closed on other conflicts.
+    # Retain an explicit stockout as the conflict representative if available;
+    # callers must still skip the conflicting observation.
     conservative = [quote for quote in candidates if _is_out_of_stock(quote)[0]]
     if conservative:
         return _ConflictingObservation(sorted(conservative, key=_stable_observation_key)[0])
@@ -468,32 +440,6 @@ def _extract_provenance(entry: Any, quote: Any | None) -> dict[str, Any]:
     return {k: v for k, v in prov.items() if v}
 
 
-def _offer_matches_entry(
-    entry: Any,
-    quote: Any,
-    *,
-    mapping_key_is_authoritative: bool = False,
-) -> bool:
-    product_id = _quote_value(quote, "product_id")
-    if product_id is _MISSING or not product_id:
-        product_id = _quote_value(quote, "supplier_product_id")
-    product_name = _quote_value(quote, "product_name")
-    title = _quote_value(quote, "title")
-    has_product_name = any(
-        value is not _MISSING and bool(value)
-        for value in (product_name, title)
-    )
-    if mapping_key_is_authoritative and not has_product_name:
-        return True
-    return (
-        (product_id is not _MISSING and bool(product_id)
-         and product_id in (entry.product_id, entry.supplier_product_id))
-        or (product_name is not _MISSING and bool(product_name)
-            and product_name == entry.title)
-        or (title is not _MISSING and bool(title) and title == entry.title)
-    )
-
-
 def _requote(
     entry: Any,
     offers: Sequence[Any] | Mapping[str, Any] | None = None,
@@ -503,62 +449,37 @@ def _requote(
     If *offers* is provided (e.g. offline supplier offers or observations),
     reconciles directly against them. Otherwise queries quote_all(entry.title).
     Live provider fetching requires INVENTORY_SYNC_QUOTES_LIVE=true.
-    Prioritizes matching both supplier identity and supplier_product_id.
+    Only an exact bound supplier and supplier_product_id can be selected.
     """
     if offers is None and not _quote_fetch_live():
         return _NO_OBSERVATION
     if offers is not None and not offers:
         return _NO_OBSERVATION
 
-    quotes: list[Any] = []
+    bound = (entry.supplier, entry.supplier_product_id)
+    if not all(isinstance(value, str) and bool(value.strip()) for value in bound):
+        return None
+
+    quotes: Sequence[Any] = []
     if offers is not None:
         if isinstance(offers, Mapping):
             candidates: list[Any] = []
-            for key in (entry.product_id, entry.supplier_product_id, entry.title):
-                if key and key in offers:
+            for key in dict.fromkeys((entry.product_id, entry.supplier_product_id, entry.title, "")):
+                if key in offers:
                     val = offers[key]
                     if isinstance(val, (list, tuple)):
                         candidates.extend(val)
                     else:
                         candidates.append(val)
-            candidates = [
-                quote for quote in candidates
-                if _offer_matches_entry(entry, quote, mapping_key_is_authoritative=True)
-            ]
-            if not candidates and "" in offers:
-                fallback = offers[""]
-                candidates = list(fallback) if isinstance(fallback, (list, tuple)) else [fallback]
-                candidates = [quote for quote in candidates if _offer_matches_entry(entry, quote)]
             quotes = candidates
         elif isinstance(offers, (list, tuple)):
-            quotes = [quote for quote in offers if _offer_matches_entry(entry, quote)]
+            quotes = offers
     else:
         from backend.validation.suppliers import quote_all
         quotes = quote_all(entry.title)
 
-    if not quotes:
-        return None
-
-    # Exact match on both supplier and supplier_product_id
-    if entry.supplier and entry.supplier_product_id:
-        exact_matches = [
-            q for q in quotes
-            if _quote_identity(q) == (entry.supplier, entry.supplier_product_id)
-        ]
-        if exact_matches:
-            return _select_consistent_observation(exact_matches)
-
-    # Match on supplier name
-    if entry.supplier:
-        matches = [
-            q for q in quotes
-            if _quote_identity(q)[0] == entry.supplier
-        ]
-        if matches:
-            return _select_consistent_observation(matches)
-        return None  # bound supplier no longer quoting -> treat as stockout
-
-    return _select_consistent_observation(quotes)
+    matches = [quote for quote in (quotes or ()) if _has_exact_quote_identity(quote, bound)]
+    return _select_consistent_observation(matches)
 
 
 def _reprice_action(entry: Any, quote: Any) -> dict[str, Any] | None:
@@ -623,10 +544,9 @@ def reconcile_brand(
     Preserves unknown-versus-zero stock quantities, tracks supplier provenance,
     and handles duplicate/stale observations idempotently.
 
-    All actions are journaled as shadow_inventory_sync. With
-    INVENTORY_SYNC_LIVE=true a stockout pause is applied to the storefront: it
-    only stops sales, so it does not wait for stronger evidence. Reprices are
-    proposals only, and need evidence good enough to be proposed at all.
+    All actions are journaled as shadow_inventory_sync. A stockout proposal
+    requires exact identity and explicit evidence. The live flag requests
+    dispatch but cannot grant approval. Reprices remain proposals only.
     """
     from backend.commerce.catalog import STATUS_LIVE, STATUS_PAUSED, product_catalog
     from backend.commerce.storefront import get_storefront
@@ -665,13 +585,30 @@ def reconcile_brand(
             })
             continue
 
-        if quote is not None and _is_stale_observation(quote):
+        bound = (entry.supplier, entry.supplier_product_id)
+        if not _has_exact_quote_identity(quote, bound):
+            actions.append({
+                "action": "skip_unavailable",
+                "product_id": entry.product_id,
+                "reason": "no_supplier_quote",
+            })
+            continue
+
+        if _is_stale_observation(quote) or _has_untrusted_time(quote):
             _log.warning("inventory_sync_stale_observation product=%s brand=%s", entry.product_id, brand.brand_id)
             actions.append({
                 "action": "skip_stale",
                 "product_id": entry.product_id,
                 "reason": "stale_observation",
                 "provenance": _extract_provenance(entry, quote),
+            })
+            continue
+
+        if conflicting or _stock_observation_conflicts(quote):
+            actions.append({
+                "action": "skip_unavailable",
+                "product_id": entry.product_id,
+                "reason": "conflicting_observations",
             })
             continue
 
@@ -688,6 +625,12 @@ def reconcile_brand(
             if prov:
                 action["provenance"] = prov
             actions.append(action)
+            continue
+
+        state, reason = _stock_state(quote)
+        if state == "unknown":
+            actions.append({"action": "skip_unavailable", "product_id": entry.product_id,
+                            "reason": reason})
             continue
 
         action_type, reason = _reprice_blocker(entry, quote, conflicting)
@@ -707,7 +650,9 @@ def reconcile_brand(
 
     if live_requested:
         pauses = any(action["action"] == "pause_stockout" for action in actions)
-        storefront = get_storefront(brand) if pauses else None
+        from backend.commerce.live_authority import decide_dispatch
+        decision = decide_dispatch(dry_run=False) if pauses else None
+        storefront = get_storefront(brand) if decision and decision.allowed else None
         for action in actions:
             action["applied"] = False
             if action["action"] == "reprice":
@@ -718,6 +663,12 @@ def reconcile_brand(
                     else "unverified_supplier_observation"
                 )
             if action["action"] != "pause_stockout":
+                continue
+            if not decision or not decision.allowed:
+                action["apply_blocked_reason"] = (
+                    decision.reasons[0] if decision and decision.reasons
+                    else "live_approval_unavailable"
+                )
                 continue
             # Each pause applies independently so one storefront failure
             # doesn't abort the rest of the batch.
