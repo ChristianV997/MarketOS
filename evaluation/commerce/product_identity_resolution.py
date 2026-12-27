@@ -76,8 +76,9 @@ def normalize_gtin(value: Any) -> str:
 
     Does not invent identifiers: anything besides ASCII digits, spaces and
     hyphens is not a GTIN, and an all-zero placeholder identifies nothing.
-    Length + digit shape only (no check-digit gate — real catalogs often carry
-    off-by-one rows).
+    Length and digit shape only: real catalogs carry off-by-one rows, so a wrong
+    check digit is kept here. Such a value never proves an exact match; see
+    ``ProductObservation.verified_gtin``.
     """
     digits = _GTIN_SEPARATORS.sub("", _clean_text(value))
     if not _GTIN_DIGITS.fullmatch(digits) or not digits.strip("0"):
@@ -89,6 +90,12 @@ def normalize_gtin(value: Any) -> str:
     if len(digits) not in _GTIN_LENGTHS:
         return ""
     return digits
+
+
+def _gtin_check_digit_ok(gtin: str) -> bool:
+    """GS1 check digit: weights 3,1,3,1... from the right, excluding the check digit."""
+    total = sum(int(digit) * (3 if index % 2 == 0 else 1) for index, digit in enumerate(reversed(gtin[:-1])))
+    return (10 - total % 10) % 10 == int(gtin[-1])
 
 
 def normalize_asin(value: Any) -> str:
@@ -162,6 +169,11 @@ class ProductObservation:
         object.__setattr__(self, "observed_at", _clean_text(self.observed_at))
         object.__setattr__(self, "event_id", _clean_text(self.event_id))
         object.__setattr__(self, "candidate_id_hint", _clean_text(self.candidate_id_hint))
+
+    @property
+    def verified_gtin(self) -> str:
+        """The GTIN when its check digit holds; only that one may prove two rows are one product."""
+        return self.gtin if self.gtin and _gtin_check_digit_ok(self.gtin) else ""
 
     @property
     def normalized_title(self) -> str:
@@ -535,6 +547,32 @@ def resolve_product_identity(
                 else:
                     anchors.append(member)
 
+    def consider_review_only(group: Sequence[ProductObservation], *conflict_notes: str) -> None:
+        """A shared weak identifier: conflicting peers conflict, compatible ones wait for review."""
+        members = tuple(sorted(group, key=lambda item: item.observation_id))
+        for i, left in enumerate(members):
+            for right in members[i + 1 :]:
+                conflicts = _attribute_conflict(left, right)
+                if conflicts:
+                    conflict_for[left.observation_id].update(conflicts, conflict_notes)
+                    conflict_for[right.observation_id].update(conflicts, conflict_notes)
+                    conflict_peers[left.observation_id].add(right.observation_id)
+                    conflict_peers[right.observation_id].add(left.observation_id)
+                    review_state[left.observation_id] = "conflict"
+                    review_state[right.observation_id] = "conflict"
+                elif uf.find(left.observation_id) != uf.find(right.observation_id):
+                    # Compatible but weak — never exact.
+                    if not exact_basis[left.observation_id] or not exact_basis[right.observation_id]:
+                        review_peers[left.observation_id].add(right.observation_id)
+                        review_peers[right.observation_id].add(left.observation_id)
+                        if review_state.get(left.observation_id) != "conflict":
+                            review_state[left.observation_id] = "possible_match"
+                        if review_state.get(right.observation_id) != "conflict":
+                            review_state[right.observation_id] = "possible_match"
+
+    if any(obs.gtin and not obs.verified_gtin for obs in ordered):
+        warnings.append("gtin_check_digit_invalid_not_used_for_exact_match")
+
     by_workspace: dict[str, list[ProductObservation]] = {}
     for obs in ordered:
         by_workspace.setdefault(obs.workspace_id, []).append(obs)
@@ -542,7 +580,7 @@ def resolve_product_identity(
     for _workspace_id, workspace_obs in sorted(by_workspace.items()):
         for _key, group in sorted(_index_by(workspace_obs, lambda o: o.source_record_key).items()):
             consider_exact(group, "source_record")
-        for _key, group in sorted(_index_by(workspace_obs, lambda o: o.gtin).items()):
+        for _key, group in sorted(_index_by(workspace_obs, lambda o: o.verified_gtin).items()):
             consider_exact(group, "gtin")
         for _key, group in sorted(_index_by(workspace_obs, lambda o: o.asin).items()):
             consider_exact(group, "asin")
@@ -551,34 +589,12 @@ def resolve_product_identity(
         for _key, group in sorted(_index_by(workspace_obs, lambda o: o.seller_sku_key).items()):
             consider_exact(group, "seller_sku_scoped")
 
-        # candidate_id_hint is workspace-local sugar only. It never unions
-        # components into exact_match; shared hints with attribute conflicts
-        # surface conflict, and compatible hint-only peers stay review-only.
+        # candidate_id_hint is workspace-local sugar only, and a GTIN with a wrong
+        # check digit may be a typo. Neither unions components into exact_match.
         for _hint, group in sorted(_index_by(workspace_obs, lambda o: o.candidate_hint_key).items()):
-            if len(group) < 2:
-                continue
-            members = tuple(sorted(group, key=lambda item: item.observation_id))
-            for i, left in enumerate(members):
-                for right in members[i + 1 :]:
-                    conflicts = _attribute_conflict(left, right)
-                    if conflicts:
-                        conflict_for[left.observation_id].update(conflicts)
-                        conflict_for[right.observation_id].update(conflicts)
-                        conflict_for[left.observation_id].add("candidate_id_hint_does_not_override_variant")
-                        conflict_for[right.observation_id].add("candidate_id_hint_does_not_override_variant")
-                        conflict_peers[left.observation_id].add(right.observation_id)
-                        conflict_peers[right.observation_id].add(left.observation_id)
-                        review_state[left.observation_id] = "conflict"
-                        review_state[right.observation_id] = "conflict"
-                    elif uf.find(left.observation_id) != uf.find(right.observation_id):
-                        # Compatible but hint-only — never exact.
-                        if not exact_basis[left.observation_id] or not exact_basis[right.observation_id]:
-                            review_peers[left.observation_id].add(right.observation_id)
-                            review_peers[right.observation_id].add(left.observation_id)
-                            if review_state.get(left.observation_id) != "conflict":
-                                review_state[left.observation_id] = "possible_match"
-                            if review_state.get(right.observation_id) != "conflict":
-                                review_state[right.observation_id] = "possible_match"
+            consider_review_only(group, "candidate_id_hint_does_not_override_variant")
+        for _key, group in sorted(_index_by(workspace_obs, lambda o: "" if o.verified_gtin else o.gtin).items()):
+            consider_review_only(group)
 
         title_index = _index_by(workspace_obs, lambda o: o.normalized_title)
         for _title_key, group in sorted(title_index.items()):
@@ -638,14 +654,15 @@ def resolve_product_identity(
         components.items(), key=lambda item: (item[0][0], item[0][1])
     ):
         members = sorted(members, key=lambda item: item.observation_id)
-        gtin = next((m.gtin for m in members if m.gtin), "")
+        verified_gtin = next((m.verified_gtin for m in members if m.verified_gtin), "")
+        gtin = verified_gtin or next((m.gtin for m in members if m.gtin), "")
         asin = next((m.asin for m in members if m.asin), "")
         brand_mpn = next((m.brand_mpn_key for m in members if m.brand_mpn_key), "")
         seller_sku = next((m.seller_sku_key for m in members if m.seller_sku_key), "")
         source_record = next((m.source_record_key for m in members if m.source_record_key), "")
         has_exact = any(exact_basis[m.observation_id] for m in members)
-        if gtin and has_exact:
-            material, namespace = gtin, "gtin"
+        if verified_gtin and has_exact:
+            material, namespace = verified_gtin, "gtin"
         elif asin and has_exact:
             material, namespace = asin, "asin"
         elif brand_mpn and has_exact:

@@ -647,3 +647,38 @@ def test_normalize_gtin_rejects_non_gtin_shapes_and_placeholders(raw):
 )
 def test_normalize_gtin_keeps_spaced_and_hyphenated_gtins(raw, expected):
     assert normalize_gtin(raw) == expected
+
+
+def test_shared_gtin_with_a_wrong_check_digit_is_review_only():
+    """A mistyped barcode is not proof that two listings are the same product."""
+    shared = {"gtin": "012345678904", "model": "", "brand": ""}
+    report = resolve_product_identity(
+        [_obs(observation_id="b1", **shared), _obs(observation_id="b2", source_record_id="listing-2", **shared)]
+    )
+
+    assert {link.match_state for link in report.links} == {"possible_match"}
+    assert len({link.candidate_key for link in report.links}) == 2
+    assert not any("gtin" in link.match_basis for link in report.links)
+    assert "gtin_check_digit_invalid_not_used_for_exact_match" in report.warnings
+
+
+@pytest.mark.parametrize("gtin", ["96385074", "036000291452", "4006381333931", "10012345678902"])
+def test_shared_gtin_with_a_valid_check_digit_still_matches(gtin):
+    report = resolve_product_identity(
+        [_obs(observation_id="v1", gtin=gtin), _obs(observation_id="v2", source_record_id="listing-2", gtin=gtin)]
+    )
+
+    assert {link.match_state for link in report.links} == {"exact_match"}
+    assert "gtin" in report.links[0].match_basis
+    assert "gtin_check_digit_invalid_not_used_for_exact_match" not in report.warnings
+
+
+def test_different_wrong_check_digit_gtins_still_conflict():
+    report = resolve_product_identity(
+        [
+            _obs(observation_id="x1", gtin="012345678904", title="Same Title Widget"),
+            _obs(observation_id="x2", source_record_id="listing-2", gtin="012345678903", title="Same Title Widget"),
+        ]
+    )
+
+    assert {link.match_state for link in report.links} == {"conflict"}
