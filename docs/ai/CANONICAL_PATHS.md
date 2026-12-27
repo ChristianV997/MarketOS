@@ -19,6 +19,7 @@ Updated: 2026-12-26
 | Client export & isolation boundary | `evaluation/trustos/client_workspace_isolation.py` |
 | Resource execution governance | `evaluation/companyos/resource_execution_governor.py` |
 | Pre-integration policy gate & approval | `evaluation/companyos/approval_ledger.py` |
+| Research read grant decision seam (not wired; grants no runtime permission) | `evaluation/companyos/research_read_grant.py`, `docs/ai/LIVE_PROVIDER_READ_GRANT_ADR.md` |
 | Opportunity synthesis (3 pillars) | `evaluation/commerce/opportunity_synthesis.py` |
 | Service projection contracts | `evaluation/companyos/service_delivery_artifact.py`, `evaluation/companyos/service_engagement.py` |
 | Frontend API client & base URL | `frontend/src/lib/apiBase.ts` |
