@@ -492,7 +492,7 @@ def _integration_health_snapshot(*, force: bool = False) -> dict[str, dict[str, 
                 }
                 outcome = "reachable" if health.reachable else "unreachable"
             except Exception as exc:
-                _api_log.warning("integration_health_probe_failed provider=%s error_type=%s", provider.name, type(exc).__name__)
+                _api_log.warning("integration_health_probe_failed provider=%s error_type=%s", provider.name, type(exc).__name__, exc_info=True)
                 record = {"configured": False, "reachable": False, "capabilities": [], "detail": "provider_health_unavailable", "observed_at": datetime.now(timezone.utc).isoformat()}
                 outcome = "error"
             duration = time.monotonic() - started
@@ -772,6 +772,7 @@ def evaluation_product(payload: dict[str, Any] = Body(...)):
             offer = SupplierOffer(**offer_data, quality=offer_quality)
         return evaluate_product(product, offer).to_dict()
     except Exception:
+        _api_log.warning("evaluation_product_failed", exc_info=True)
         return {"launchable": False, "reasons": ["invalid_evaluation_request"]}
 
 
@@ -830,6 +831,7 @@ def commerce_cycle(payload: dict[str, Any] | None = Body(default=None), _access:
         )
         return report.to_dict()
     except Exception:
+        _api_log.warning("commerce_cycle_failed", exc_info=True)
         return {"launchable": False, "reasons": ["invalid_commerce_cycle_request"]}
 
 
@@ -864,6 +866,7 @@ def commerce_provider_cycle(payload: dict[str, Any] | None = Body(default=None),
         )
         return report.to_dict()
     except Exception:
+        _api_log.warning("commerce_provider_cycle_failed", exc_info=True)
         return {"launchable": False, "reasons": ["invalid_provider_cycle_request"]}
 
 
@@ -928,6 +931,7 @@ def integration_webhook(source: str, payload: dict[str, Any] = Body(...), x_webh
             "feedback": feedback,
         }
     except Exception:
+        _api_log.warning("integration_webhook_failed", exc_info=True)
         # Do not mark an event as permanently handled when downstream
         # publication failed; the source should be able to retry it.
         try:
@@ -965,6 +969,7 @@ def commerce_publish(payload: dict[str, Any] | None = Body(default=None), _acces
         )
         return {"published": bool(records), "dry_run": decision.dry_run, "records": records, "artifact_id": bundle.artifact_id}
     except Exception:
+        _api_log.warning("commerce_publish_failed", exc_info=True)
         return {"published": False, "reasons": ["invalid_publish_request"]}
 
 
@@ -991,6 +996,7 @@ def reconcile_postiz_analytics(payload: dict[str, Any] = Body(...), _access: Wor
         feedback = webhook_feedback_recorder.record_observation(observation)
         return {"reconciled": bool(feedback.get("recorded") or feedback.get("deduplicated")), "observation": _observation_dict(observation), "feedback": feedback}
     except Exception:
+        _api_log.warning("reconcile_postiz_analytics_failed", exc_info=True)
         return {"reconciled": False, "reasons": ["postiz_analytics_reconcile_failed"]}
 
 
@@ -1010,6 +1016,7 @@ def evaluation_campaign(payload: dict[str, Any] = Body(...)):
             observations.append(CampaignObservation(**row, quality=quality))
         return evaluate_campaign(campaign, observations).to_dict()
     except Exception:
+        _api_log.warning("evaluation_campaign_failed", exc_info=True)
         return {"launchable": False, "reasons": ["invalid_evaluation_request"]}
 
 

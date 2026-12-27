@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from fastapi import APIRouter, Body, Query
 
 from backend.operations.operations_registry import get_operations_registry
 from backend.operations.operations_runner import create_operating_plan_cycle, create_progress_review, update_task_status
+
+_log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/operations", tags=["operations"])
 
@@ -29,6 +32,7 @@ def create_plan(payload: dict[str, Any] = Body(default={} )):
             create_review_cadence=bool(payload.get("create_review_cadence", True)),
         )
     except Exception:
+        _log.warning("create_plan_failed", exc_info=True)
         return {"status": "failed", "errors": ["internal_error"]}
 
 

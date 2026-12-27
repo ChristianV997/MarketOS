@@ -8,10 +8,13 @@ sellable, audited `POST /api/services/profit-stack-advisor`
 """
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter
 
 from services.reporting import json_safe
 
+_log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/stack")
 
 
@@ -59,4 +62,5 @@ def recommend(
         result = recommend_stack(request)
         return json_safe({"result": result.to_dict()})
     except Exception:  # noqa: BLE001
+        _log.warning("recommend_failed", exc_info=True)
         return {"error": "internal_error"}

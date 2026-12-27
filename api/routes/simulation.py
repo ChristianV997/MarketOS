@@ -1,8 +1,11 @@
 """api.routes.simulation — simulation layer scores, health report, and calibration audit."""
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter
 
+_log = logging.getLogger(__name__)
 router = APIRouter()
 
 
@@ -29,6 +32,7 @@ def simulation_scores(limit: int = 20):
             "model_info": simulation_engine.report().get("model", {}),
         }
     except Exception:
+        _log.warning("simulation_scores_failed", exc_info=True)
         return {"error": "internal_error", "scores": []}
 
 
@@ -39,6 +43,7 @@ def simulation_report():
         from simulation.engine import simulation_engine
         return simulation_engine.report()
     except Exception:
+        _log.warning("simulation_report_failed", exc_info=True)
         return {"error": "internal_error"}
 
 
@@ -49,6 +54,7 @@ def simulation_calibration():
         from simulation.calibration import calibration_store
         return calibration_store.summary()
     except Exception:
+        _log.warning("simulation_calibration_failed", exc_info=True)
         return {"error": "internal_error"}
 
 
