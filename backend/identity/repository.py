@@ -47,7 +47,7 @@ _log = logging.getLogger("marketos.identity")
 _T = TypeVar("_T")
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
 
-_UNAVAILABLE_ERRORS = frozenset({"OperationalError", "InterfaceError", "InternalError", "ProgrammingError"})
+_UNAVAILABLE_ERRORS = frozenset({"OperationalError", "InterfaceError", "InternalError", "ProgrammingError", "DataError"})
 _CONFLICT_ERRORS = frozenset({"IntegrityError"})
 
 _SQL = {

@@ -241,3 +241,13 @@ def test_production_app_is_unconfigured_in_the_test_environment():
     for name in (wiring.ISSUER_VAR, wiring.PARTIES_VAR, wiring.JWKS_VAR):
         assert not os.environ.get(name)
     assert get_token_verifier not in app.dependency_overrides
+
+
+def test_removed_key_is_noticed_when_size_and_modified_time_are_preserved(jwks, keys):
+    app, _ = application(environment(jwks))
+    assert ask(app, sign(keys["k1"])).status_code == 200
+    before = jwks.stat()
+    jwks.write_text(jwks.read_text().replace('"k1"', '"kX"'))
+    os.utime(jwks, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert jwks.stat().st_size == before.st_size
+    assert ask(app, sign(keys["k1"])).status_code == 401

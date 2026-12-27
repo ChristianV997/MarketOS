@@ -38,11 +38,11 @@ The database role must own the tables. Row-level security is on with no policies
 * **Revoking a person:** `remove-member --apply`. Memberships are read on every request, so the next request is refused. A signed-out token stays valid until its `exp`; this service has no session revocation list.
 * **Outage:** a database that is down or not migrated gives 503 `storage_unavailable`. Connecting is limited to 5 s and a statement to 5 s.
 * **Lifecycle:** each repository call opens and closes its own connection, so there is no pool to drain at shutdown. Use a pooler close to the API if connection setup becomes a cost.
-* **Migrations:** each file commits with its ledger row in `marketos_schema_migrations`, under an advisory lock. An interrupted run resumes; a file edited after it was applied is refused.
+* **Migrations:** each file commits with its ledger row in `marketos_schema_migrations`, under an advisory lock. An interrupted run resumes; a file edited after it was applied is refused. A database where the files were applied by hand is refused too: start from a new one.
 
 ## Rollback
 
-Unset `MARKETOS_IDENTITY_*` and restart: every protected route returns to 503. To remove the tables, take a backup, then run `0002_workspace_member_roles.down.sql` and `0001_identity_workspace_foundation.down.sql`, and drop `marketos_schema_migrations`.
+Unset `MARKETOS_IDENTITY_*` and restart: every protected route returns to 503. To remove the tables, take a backup and run `python scripts/identity_admin.py rollback --apply` once per step, newest first; without `--apply` it only names the next step. Each step deletes its tables and its ledger rows together.
 
 ## Dependencies
 
