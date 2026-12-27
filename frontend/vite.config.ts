@@ -21,6 +21,8 @@ export default defineConfig({
       [BACKEND_ROOT_PROXY]: {
         target: BACKEND_TARGET,
         changeOrigin: true,
+        // Some app pages share a name with an API route: a page load gets the app, a fetch gets the API.
+        bypass: (req) => (req.headers.accept?.includes("text/html") ? "/index.html" : undefined),
       },
       "/api": {
         target: BACKEND_TARGET,

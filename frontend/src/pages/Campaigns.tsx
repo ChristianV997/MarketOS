@@ -50,6 +50,7 @@ export default function Campaigns() {
   const campaigns: Record<string, unknown>[] = camps ?? [];
   const geoRows:   Record<string, unknown>[] = geo ?? [];
   const accts:     Record<string, unknown>[] = accounts ?? [];
+  const sample = [...campaigns, ...geoRows, ...accts].some((row) => row.sample === true);
 
   return (
     <div className="p-5 space-y-4">
@@ -57,7 +58,7 @@ export default function Campaigns() {
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-sm font-semibold text-zinc-200">Campaigns</h1>
-          <p className="text-xs text-zinc-600 mt-0.5">{campaigns.length} tracked · TikTok + AJO</p>
+          <p className="text-xs text-zinc-600 mt-0.5">{campaigns.length} {sample ? "sample rows" : "tracked"} · TikTok + AJO</p>
         </div>
         <div className="flex items-center gap-2">
           <input
@@ -78,6 +79,12 @@ export default function Campaigns() {
         </div>
       </div>
 
+      {sample && (
+        <p role="status" className="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/20 rounded-lg px-3 py-2">
+          Sample data: no live campaign source is connected. These campaigns, regions and accounts are not real.
+        </p>
+      )}
+
       {lastControl.isError && (
         <p role="alert" className="text-xs text-red-300">{describeActionFailure(lastControl.error)}</p>
       )}
@@ -89,7 +96,7 @@ export default function Campaigns() {
 
       {/* Campaign table */}
       <Card>
-        <SectionHeader title="Active Campaigns" count={campaigns.length} />
+        <SectionHeader title={sample ? "Sample campaigns" : "Active Campaigns"} count={campaigns.length} />
         <div className="overflow-auto">
           <table className="w-full text-xs">
             <thead>

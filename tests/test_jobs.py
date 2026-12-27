@@ -117,3 +117,34 @@ def test_job_result_preserves_structured_handler_payload():
     assert result["status"] == "succeeded"
     assert result["payload"]["status"] == "partial"
     assert result["payload"]["sources"]["reddit"] == "failed"
+
+
+def _counting_scheduler(cron):
+    registry = JobRegistry(max_retries=0)
+    registry.register("ingestion", lambda: None)
+    return IngestionScheduler(registry, cron=cron, feature_flag="true")
+
+
+def _ran(scheduler, day, hour, minute):
+    return bool(scheduler.tick(now=datetime(2026, 1, day, hour, minute, tzinfo=timezone.utc)))
+
+
+def test_scheduler_runs_a_slot_that_fell_between_two_ticks():
+    scheduler = _counting_scheduler("0 * * * *")
+
+    assert not _ran(scheduler, 1, 10, 2)  # started after the slot: nothing is replayed
+    assert not _ran(scheduler, 1, 10, 57)
+    assert _ran(scheduler, 1, 11, 2)
+    assert not _ran(scheduler, 1, 11, 7)
+
+
+def test_scheduler_counts_a_late_run_against_the_slot_it_belongs_to():
+    scheduler = _counting_scheduler("58 * * * *")
+
+    assert not _ran(scheduler, 1, 9, 55)
+    assert _ran(scheduler, 1, 10, 0)  # the 09:58 slot
+    assert _ran(scheduler, 1, 11, 0)  # the 10:58 slot
+
+
+def test_scheduler_reads_weekday_zero_as_sunday():
+    assert _ran(_counting_scheduler("0 0 * * 0"), 4, 0, 0)  # 2026-01-04 is a Sunday

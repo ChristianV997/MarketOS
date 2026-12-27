@@ -111,8 +111,9 @@ async def _lifespan(_: FastAPI):
 
     _bg_running = True
     _runtime_services_ready = False
-    threading.Thread(target=_background_runner, daemon=True).start()
-    threading.Thread(target=_research_runner, daemon=True).start()
+    research_stop = threading.Event()
+    threading.Thread(target=_background_runner, args=(_runner_generation,), daemon=True).start()
+    threading.Thread(target=_research_runner, args=(research_stop,), daemon=True).start()
     _start_runtime_services()
     _runtime_services_ready = True
     try:
@@ -120,11 +121,15 @@ async def _lifespan(_: FastAPI):
     finally:
         _bg_running = False
         _runtime_services_ready = False
+        research_stop.set()
         _stop_runtime_services()
-        try:
-            save(_state, STATE_PATH)
-        except Exception:
-            pass
+        # An orchestrator that drives the cycles owns the state file. Saving the copy
+        # loaded at startup here would roll back its checkpoints.
+        if not _ORCHESTRATOR_HANDLES_CYCLES:
+            try:
+                save(_state, STATE_PATH)
+            except Exception:
+                pass
 
 
 app = FastAPI(title="MarketOS v4", version="4.0.0", lifespan=_lifespan)
@@ -224,6 +229,8 @@ app.add_middleware(RequestContextMiddleware)
 _state = SystemState()
 _lock = threading.Lock()
 _bg_running = False
+_runner_generation = 0  # bumped by resume, so a runner that was still sleeping when paused exits
+_cycle_lock = threading.Lock()  # its replacement waits for a cycle already in progress
 _runtime_services_ready = False
 _started_at = time.time()
 _last_cycle_at: float | None = None
@@ -237,23 +244,46 @@ _last_research_at: float = 0.0
 _api_log = logging.getLogger(__name__)
 
 
-def _background_runner():
+_checkpoint_seen: float | None = None  # mtime of the last orchestrator checkpoint read
+
+
+def _follow_checkpoint() -> Any:
+    """Adopt the orchestrator's latest checkpoint, keeping the current state if it cannot be read."""
+    global _state, _checkpoint_seen
+    try:
+        written = os.path.getmtime(STATE_PATH)
+        if written != _checkpoint_seen:
+            from backend.core.serializer import load
+            loaded = load(STATE_PATH, read_only=True)
+            if loaded:
+                with _lock:
+                    _state = loaded
+                _checkpoint_seen = written
+    except FileNotFoundError:
+        pass  # no checkpoint written yet
+    except Exception as exc:  # e.g. the orchestrator holds the file while saving
+        _api_log.warning("checkpoint_read_failed error=%s", type(exc).__name__)
+    with _lock:
+        return _state
+
+
+def _background_runner(generation: int):
     global _state, _last_cycle_at
     from backend.execution.loop import run_cycle
     sleep_s = 60.0 / _CYCLES_PER_MINUTE
-    while _bg_running:
+    while _bg_running and generation == _runner_generation:
         t0 = time.time()
         try:
             if not _ORCHESTRATOR_HANDLES_CYCLES:
                 # sole runner: execute the full cycle and update shared state
-                new_state = run_cycle(_state)   # compute outside lock
-                with _lock:
-                    _state = new_state
-                    _last_cycle_at = time.time()
+                with _cycle_lock:
+                    new_state = run_cycle(_state)   # compute outside the state lock
+                    with _lock:
+                        _state = new_state
+                        _last_cycle_at = time.time()
             else:
-                # orchestrator is the cycle driver; just read current state
-                with _lock:
-                    new_state = _state
+                # orchestrator is the cycle driver; publish what it last checkpointed
+                new_state = _follow_checkpoint()
 
             # Prometheus instrumentation
             if _PROMETHEUS_OK and not _ORCHESTRATOR_HANDLES_CYCLES:
@@ -311,14 +341,17 @@ def _research_intelligence_keywords(trend_store: Any) -> list[str]:
     ]
 
 
-def _research_runner():
+def _research_runner(stop: threading.Event):
     from backend.jobs.research_trend_v1 import build_research_registry
     from backend.jobs.scheduler import IngestionScheduler
     from backend.research import TrendRecordStore
     registry = build_research_registry()
     scheduler = IngestionScheduler(registry)
     trend_store = TrendRecordStore(path=os.getenv("RESEARCH_DB_PATH", "backend/state/research.db"))
-    while _bg_running:
+    while not stop.is_set():
+        if not _bg_running:  # paused: idle rather than exit, so resume needs no new thread
+            stop.wait(300)
+            continue
         try:
             scheduler.tick()
             # Feed fresh, cross-source-deduplicated topics into the intelligence loop.
@@ -336,7 +369,7 @@ def _research_runner():
             _tr.heartbeat("research_runner", status="ok")
         except Exception:
             pass
-        time.sleep(300)  # check every 5 minutes
+        stop.wait(300)  # check every 5 minutes
 
 
 def _start_runtime_services() -> None:
@@ -352,11 +385,13 @@ def _start_runtime_services() -> None:
     except Exception:
         pass
 
-    try:
-        from backend.runtime.sleep.replay_scheduler import get_scheduler
-        get_scheduler().start()
-    except Exception:
-        pass
+    # An orchestrator that drives the cycles also runs sleep consolidation.
+    if not _ORCHESTRATOR_HANDLES_CYCLES:
+        try:
+            from backend.runtime.sleep.replay_scheduler import get_scheduler
+            get_scheduler().start()
+        except Exception:
+            pass
 
 
 def _stop_runtime_services() -> None:
@@ -492,7 +527,7 @@ def _integration_health_snapshot(*, force: bool = False) -> dict[str, dict[str, 
                 }
                 outcome = "reachable" if health.reachable else "unreachable"
             except Exception as exc:
-                _api_log.warning("integration_health_probe_failed provider=%s error_type=%s", provider.name, type(exc).__name__, exc_info=True)
+                _api_log.warning("integration_health_probe_failed error_type=%s", type(exc).__name__)
                 record = {"configured": False, "reachable": False, "capabilities": [], "detail": "provider_health_unavailable", "observed_at": datetime.now(timezone.utc).isoformat()}
                 outcome = "error"
             duration = time.monotonic() - started
@@ -772,7 +807,7 @@ def evaluation_product(payload: dict[str, Any] = Body(...)):
             offer = SupplierOffer(**offer_data, quality=offer_quality)
         return evaluate_product(product, offer).to_dict()
     except Exception:
-        _api_log.warning("evaluation_product_failed", exc_info=True)
+        _api_log.warning("evaluation_product_failed")
         return {"launchable": False, "reasons": ["invalid_evaluation_request"]}
 
 
@@ -831,7 +866,7 @@ def commerce_cycle(payload: dict[str, Any] | None = Body(default=None), _access:
         )
         return report.to_dict()
     except Exception:
-        _api_log.warning("commerce_cycle_failed", exc_info=True)
+        _api_log.warning("commerce_cycle_failed")
         return {"launchable": False, "reasons": ["invalid_commerce_cycle_request"]}
 
 
@@ -866,7 +901,7 @@ def commerce_provider_cycle(payload: dict[str, Any] | None = Body(default=None),
         )
         return report.to_dict()
     except Exception:
-        _api_log.warning("commerce_provider_cycle_failed", exc_info=True)
+        _api_log.warning("commerce_provider_cycle_failed")
         return {"launchable": False, "reasons": ["invalid_provider_cycle_request"]}
 
 
@@ -931,7 +966,7 @@ def integration_webhook(source: str, payload: dict[str, Any] = Body(...), x_webh
             "feedback": feedback,
         }
     except Exception:
-        _api_log.warning("integration_webhook_failed", exc_info=True)
+        _api_log.warning("integration_webhook_failed")
         # Do not mark an event as permanently handled when downstream
         # publication failed; the source should be able to retry it.
         try:
@@ -969,7 +1004,7 @@ def commerce_publish(payload: dict[str, Any] | None = Body(default=None), _acces
         )
         return {"published": bool(records), "dry_run": decision.dry_run, "records": records, "artifact_id": bundle.artifact_id}
     except Exception:
-        _api_log.warning("commerce_publish_failed", exc_info=True)
+        _api_log.warning("commerce_publish_failed")
         return {"published": False, "reasons": ["invalid_publish_request"]}
 
 
@@ -996,7 +1031,7 @@ def reconcile_postiz_analytics(payload: dict[str, Any] = Body(...), _access: Wor
         feedback = webhook_feedback_recorder.record_observation(observation)
         return {"reconciled": bool(feedback.get("recorded") or feedback.get("deduplicated")), "observation": _observation_dict(observation), "feedback": feedback}
     except Exception:
-        _api_log.warning("reconcile_postiz_analytics_failed", exc_info=True)
+        _api_log.warning("reconcile_postiz_analytics_failed")
         return {"reconciled": False, "reasons": ["postiz_analytics_reconcile_failed"]}
 
 
@@ -1016,7 +1051,7 @@ def evaluation_campaign(payload: dict[str, Any] = Body(...)):
             observations.append(CampaignObservation(**row, quality=quality))
         return evaluate_campaign(campaign, observations).to_dict()
     except Exception:
-        _api_log.warning("evaluation_campaign_failed", exc_info=True)
+        _api_log.warning("evaluation_campaign_failed")
         return {"launchable": False, "reasons": ["invalid_evaluation_request"]}
 
 
