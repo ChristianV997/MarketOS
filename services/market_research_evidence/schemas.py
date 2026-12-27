@@ -8,11 +8,85 @@ sole responsibility of `evaluation.commerce.opportunity_synthesis`.
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
-from typing import Any
+from dataclasses import dataclass, field, fields
+from decimal import Context, Decimal, DecimalException, Rounded
+from math import isfinite
+from typing import Any, Mapping
+
+from backend.economics.kernel import EvidenceRef, Money
 
 MISSING = "missing"
 UNKNOWN = "unknown"
+
+
+def bounded_evidence_value(value: Any) -> tuple[bool, Any]:
+    """Project bounded JSON-like evidence without repr of untrusted values."""
+    remaining = 256
+    decimal_context = Context(prec=64, Emin=-128, Emax=128)
+    decimal_context.traps[Rounded] = True
+
+    def visit(item: Any, depth: int) -> Any:
+        nonlocal remaining
+        remaining -= 1
+        if remaining < 0 or depth > 8:
+            raise ValueError
+        if item is None or isinstance(item, bool):
+            return item
+        if isinstance(item, int):
+            if item.bit_length() > 256:
+                raise ValueError
+            return item
+        if isinstance(item, float):
+            if not isfinite(item):
+                raise ValueError
+            return item
+        if isinstance(item, str):
+            if len(item) > 4096:
+                raise ValueError
+            return item
+        if isinstance(item, Decimal):
+            if not item.is_finite():
+                raise ValueError
+            bounded = decimal_context.create_decimal(item)
+            if abs(bounded.as_tuple().exponent) > 64:
+                raise ValueError
+            return str(bounded)
+        if isinstance(item, (Money, EvidenceRef)):
+            for member in fields(item):
+                visit(getattr(item, member.name), depth + 1)
+            return item.to_dict()
+        if isinstance(item, Mapping):
+            if len(item) > 64:
+                raise ValueError
+            result = {}
+            for key, child in item.items():
+                if not isinstance(key, str) or len(key) > 256:
+                    raise ValueError
+                result[key] = visit(child, depth + 1)
+            return result
+        if isinstance(item, (list, tuple)):
+            if len(item) > 64:
+                raise ValueError
+            return [visit(child, depth + 1) for child in item]
+        raise ValueError
+
+    def canonicalize(projected: Any) -> Any:
+        # Sort only the already-bounded projection, including typed Money
+        # and EvidenceRef dictionaries. Preserve sequence order.
+        if isinstance(projected, dict):
+            return {key: canonicalize(projected[key]) for key in sorted(projected)}
+        if isinstance(projected, list):
+            return [canonicalize(child) for child in projected]
+        return projected
+
+    try:
+        return True, canonicalize(visit(value, 0))
+    except (ValueError, DecimalException, OverflowError):
+        return False, "invalid-evidence-value"
+
+
+def json_evidence_value(value: Any) -> Any:
+    return bounded_evidence_value(value)[1]
 
 FRESHNESS_STATUSES = ("supplied", "stale", "future", "unknown", "missing")
 DEFAULT_FRESHNESS_DAYS = 180
@@ -84,31 +158,46 @@ class FieldObservation:
     field: str
     value: Any
     provenance: EvidenceProvenance
+    currency: str | None = None
+    unit: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {"field": self.field, "value": self.value, "provenance": self.provenance.to_dict()}
+        return {
+            "field": self.field,
+            "value": json_evidence_value(self.value),
+            "currency": self.currency,
+            "unit": self.unit,
+            "provenance": self.provenance.to_dict(),
+        }
 
 
 @dataclass(frozen=True)
 class ConflictFinding:
-    """A deterministic, field-level disagreement between two or more
-    independently sourced observations of the same candidate/field —
-    computed directly from the supplied numeric values, not inferred
-    from `opportunity_synthesis`'s alias-collapse notes."""
+    """A deterministic field-level comparison or unresolved disagreement.
+
+    ``status`` makes non-comparable evidence explicit; a null ``delta`` is
+    intentional for currency, unit, freshness, or evidence failures.
+    """
 
     candidate_id: str
     field: str
     observations: tuple[dict[str, Any], ...]
-    delta: float
+    delta: Any
     note: str
+    status: str = "conflict"
+    currency: str | None = None
+    unit: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "candidate_id": self.candidate_id,
             "field": self.field,
             "observations": list(self.observations),
-            "delta": self.delta,
+            "delta": str(self.delta) if hasattr(self.delta, "as_tuple") else self.delta,
             "note": self.note,
+            "status": self.status,
+            "currency": self.currency,
+            "unit": self.unit,
         }
 
 
@@ -150,6 +239,7 @@ class EvidenceIntegrityResult:
     negative_controls: NegativeControls
     limitations: tuple[str, ...]
     fingerprint: str
+    comparison_results: tuple[ConflictFinding, ...] = ()
     dry_run: bool = True
     read_only: bool = True
     network_calls: bool = False
@@ -173,6 +263,7 @@ class EvidenceIntegrityResult:
             "field_observations": [item.to_dict() for item in self.field_observations],
             "missing_fields": list(self.missing_fields),
             "unknown_freshness_fields": list(self.unknown_freshness_fields),
+            "comparison_results": [item.to_dict() for item in self.comparison_results],
             "deterministic_conflicts": [item.to_dict() for item in self.deterministic_conflicts],
             "alias_collapse_notes": list(self.alias_collapse_notes),
             "deterministic_conflict_detected": self.deterministic_conflict_detected,

@@ -38,16 +38,20 @@ Missing amounts remain
 missing; explicit zero values remain explicit values. Currency conversion is
 never inferred or performed.
 
-The export envelope is produced only by
-`evaluation.trustos.client_workspace_isolation.export_client_evidence` and
-uses its existing metadata allowlist. Because that scan covers only the
-envelope, every client-visible key and value in `to_dict()` is also checked for
-another registered workspace id, secret-shaped text (including AWS access key
-ids), absolute filesystem paths, and the TrustOS export markers for internal
-notes, agent instructions and session/cookie assignments; any match rejects
-the report. The single generic TrustOS words are not applied to this product
-text, so names such as "Cookie cutter set" or "Token holder" pass. This is a
-substring screen, not proof that text is free of internal content. The projection excludes raw reports,
+The returned JSON and markdown are copies of one validated snapshot. The export
+envelope is produced only by
+`evaluation.trustos.client_workspace_isolation.export_client_evidence` and uses
+its existing metadata allowlist, so candidate names and categories are not
+copied into it. Every client-visible key and value is also checked for another
+registered workspace id, secret-shaped text (including AWS access key ids),
+absolute filesystem paths, source-code syntax, and the TrustOS export markers
+for internal notes, agent instructions and session/cookie assignments; any
+match rejects the report. Every field other than candidate id, name and category
+also passes the full TrustOS leakage screen. The single generic TrustOS words are
+not applied to product text, so names such as "Cookie cutter set" or "Token
+holder" pass. A product slug such as `token-holder` stays in the report and is
+carried in the envelope as an opaque `candidate_ref`. This is a substring
+screen, not proof that text is free of internal content. The projection excludes raw reports,
 prompts, formulas, heuristics, source code, raw provider payloads,
 credentials, filesystem paths, and cross-workspace data. It is deterministic,
 bounded, offline, read-only, and not evidence of supplier verification, legal
