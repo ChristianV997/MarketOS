@@ -27,6 +27,8 @@ def _run_operator(*args: str, python_path: str | None = None, env: dict[str, str
     ]
     if python_path is not None:
         command.extend(["-PythonPath", python_path])
+    elif not any(a.lower() == "-pythonpath" for a in args):
+        command.extend(["-PythonPath", sys.executable])
     return subprocess.run(
         command,
         cwd=ROOT,

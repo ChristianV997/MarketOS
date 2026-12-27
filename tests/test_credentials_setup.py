@@ -70,6 +70,9 @@ class TestCredentialStorage:
 
     def test_config_file_permissions(self, temp_config):
         """Config file has restricted permissions."""
+        import sys
+        if sys.platform == "win32":
+            pytest.skip("POSIX 0o600 mode bits are not enforced on Windows NTFS")
         set_credential("SECRET", "value")
         # Should be readable only by owner (0o600)
         if temp_config.exists():

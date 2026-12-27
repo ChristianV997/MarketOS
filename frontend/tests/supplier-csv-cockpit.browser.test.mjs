@@ -198,7 +198,13 @@ test("Supplier CSV Preview - Browser Interaction", { skip: !chromeBin }, async (
         try {
           await viteServer?.close();
         } finally {
-          await rm(scratch, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+          try {
+            await rm(scratch, { recursive: true, force: true, maxRetries: 15, retryDelay: 200 });
+          } catch (err) {
+            if (!(process.platform === "win32" && err?.code === "EBUSY")) {
+              throw err;
+            }
+          }
         }
       }
     }

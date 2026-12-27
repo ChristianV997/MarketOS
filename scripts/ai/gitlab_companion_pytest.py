@@ -106,7 +106,7 @@ def build_pytest_argv(command: str, *, junitxml: Path, maxfail: int) -> list[str
         raise execution_bundle.ExecutionBundleError(
             f"command not allowlisted after normalization ({verdict['reason']}): {command!r}"
         )
-    argv = list(argv) + [f"--junitxml={junitxml}", f"--maxfail={maxfail}"]
+    argv = list(argv) + [f"--junitxml={junitxml.as_posix()}", f"--maxfail={maxfail}"]
     # Flags are pytest options; validate_argv still accepts bare pytest executable.
     verdict = execution_bundle.validate_argv(argv)
     if verdict["classification"] != "ok":
