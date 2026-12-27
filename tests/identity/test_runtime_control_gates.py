@@ -161,11 +161,12 @@ def effects(api, monkeypatch) -> Effects:
         return SimpleNamespace(capital=1000.0, total_cycles=7, event_log=SimpleNamespace(rows=[1, 2]), detected_regime="RESEARCH")
 
     class _RecordingThread:
-        def __init__(self, *, target, daemon):
+        def __init__(self, *, target, daemon, args):
             self._daemon = daemon
+            self._args = args
 
         def start(self):
-            rec.record("runner.thread_start", daemon=self._daemon)
+            rec.record("runner.thread_start", args=self._args, daemon=self._daemon)
 
     def report(name: str):
         def run(*args, **kwargs):
@@ -249,6 +250,28 @@ def test_refused_identity_runs_no_handler_and_changes_nothing(
     assert _state(api, effects) == before
 
 
+@pytest.mark.parametrize("wiring, headers, status, code", REFUSALS)
+def test_alerts_read_is_refused_without_an_operator(api, store, monkeypatch, wiring, headers, status, code):
+    import api.routes.dashboard_panels as panels
+
+    calls: list = []
+    monkeypatch.setattr(panels, "risk", lambda: calls.append("risk") or {"alerts": []})
+    _wire(api, monkeypatch, store, wiring)
+
+    response = TestClient(api.app).get("/alerts", headers=headers)
+
+    assert response.status_code == status
+    assert response.json()["detail"]["code"] == code
+    assert calls == []
+
+
+def test_alerts_read_keeps_response_contract_for_operator(api, store, monkeypatch):
+    _wire(api, monkeypatch, store, "wired")
+    response = TestClient(api.app).get("/alerts", headers=OPERATOR_HEADERS)
+    assert response.status_code == 200
+    assert set(response.json()) == {"count", "system_health", "alerts"}
+
+
 def test_cycle_keeps_response_contract_for_operator(api, store, effects, monkeypatch):
     _wire(api, monkeypatch, store, "wired")
     response = TestClient(api.app).post("/cycle", headers=OPERATOR_HEADERS)
@@ -274,7 +297,7 @@ def test_runner_resume_starts_one_daemon_thread_for_operator(api, store, effects
     assert response.status_code == 200
     assert response.json() == {"bg_running": True}
     assert api._bg_running is True
-    assert effects.calls == [("runner.thread_start", (), {"daemon": True})]
+    assert effects.calls == [("runner.thread_start", (), {"args": (api._runner_generation,), "daemon": True})]
 
 
 def test_killswitch_activate_keeps_response_contract_for_operator(api, store, effects, monkeypatch):

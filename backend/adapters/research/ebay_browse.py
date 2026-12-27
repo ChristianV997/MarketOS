@@ -489,6 +489,13 @@ class FixtureEbayBrowseTransport:
         return self.payload
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """urllib copies Authorization onto a redirected request, so a redirect is a provider error."""
+
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
 @dataclass
 class LiveEbayBrowseTransport:
     """Official Browse API GET transport (read-only item_summary/search).
@@ -525,7 +532,9 @@ class LiveEbayBrowseTransport:
                 "User-Agent": "MarketOS-EbayBrowseAdapter/1.0",
             },
         )
-        open_url = self.opener or (lambda req, timeout: urllib.request.urlopen(req, timeout=timeout))
+        open_url = self.opener or (
+            lambda req, timeout: urllib.request.build_opener(_NoRedirect()).open(req, timeout=timeout)
+        )
         try:
             with open_url(http_request, timeout_s) as response:
                 body = response.read()

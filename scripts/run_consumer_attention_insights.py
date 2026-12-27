@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -19,6 +20,19 @@ from evaluation.commerce.consumer_attention_insights import (  # noqa: E402
     build_consumer_attention_insights,
     render_consumer_attention_insights_markdown,
 )
+
+
+def _write_report(destination: Path, text: str) -> bool:
+    """Write below the working directory only; a symlink must not redirect the report."""
+    if destination.is_absolute() or ".." in destination.parts:
+        return False
+    if destination.is_symlink() or not destination.parent.resolve().is_relative_to(Path.cwd().resolve()):
+        return False
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    with os.fdopen(os.open(destination, flags, 0o644), "w", encoding="utf-8") as handle:
+        handle.write(text)
+    return True
 
 
 def main() -> int:
@@ -43,12 +57,10 @@ def main() -> int:
     body = report.to_dict()
     rendered = render_consumer_attention_insights_markdown(body) if args.markdown else json.dumps(body, sort_keys=True)
     if args.output:
-        destination = Path(args.output)
-        if destination.is_absolute() or ".." in destination.parts:
+        text = rendered if args.markdown else json.dumps(body, indent=2, sort_keys=True) + "\n"
+        if not _write_report(Path(args.output), text):
             print(json.dumps({"status": "blocked", "warnings": ["unsafe_output_path"]}))
             return 2
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_text(rendered if args.markdown else json.dumps(body, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     sys.stdout.write(rendered if rendered.endswith("\n") else rendered + "\n")
     return 0
 

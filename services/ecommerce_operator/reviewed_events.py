@@ -310,6 +310,8 @@ def validate_reviewed_event_source(
     cutoff = _source_cutoff(role, review)
     # _review_time_complete has already proved this timestamp is timezone-aware.
     reviewed = _aware_instant(reviewer.captured_at)
+    if reviewed > datetime.now(timezone.utc):
+        raise ReviewedEventError("review_in_future")
     if _captured_after(source, reviewed):
         raise ReviewedEventError("source_captured_after_review")
     _check_unexpired(source, reviewed)
