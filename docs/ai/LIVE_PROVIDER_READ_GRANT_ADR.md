@@ -1,6 +1,6 @@
 # ADR: Research Read Grant Contract (Decision Seam Only)
 
-- Status: Accepted 2026-12-27 as a tested decision seam. Not wired to any runtime path.
+- Status: Accepted 2026-12-27 as a tested decision seam. A grant store now implements the authority; no runtime path issues a grant or calls a provider (see Update).
 - Date: 2026-10-14
 - Module: `evaluation/companyos/research_read_grant.py`
 - Tests: `tests/contracts/test_research_read_grant_contract.py`
@@ -38,6 +38,10 @@
 8. An active credential reference also needs a timezone-aware ISO-8601 expiry strictly after the evaluation time. Unconfigured, malformed, naive, and expired values block the decision. Registry defaults remain unconfigured.
 9. A proposed read must request at least one call. Zero-call requests cannot satisfy a zero rate cap or bypass usage accounting.
 
+## Update 2026-12-27: Grant Store
+
+`services/market_research/read_grants.py` implements `GrantAuthority` on PostgreSQL. It decides nothing itself: every reservation goes through `evaluate_read_grant`. It adds what the Context section lists as missing: grants tied to a verified internal operator, usage counted under a lock shared by all grants of one credential, and revocation read before every request. `authorize_research_read` still passes no authority. Collection stays blocked because no credential is active. See `docs/MARKET_EVIDENCE_STORE.md`. Statements below that say no authority or persistence exists describe `research_read_grant.py` alone.
+
 ## Status Vocabulary
 
 - `contract_satisfied`: every binding passed and the authority verified the grant. This is not runtime permission.
@@ -55,6 +59,6 @@
 
 ## Open Items
 
-- Decided 2026-12-27 (the owner delegated the choice): purpose codes `market_research` and `evidence_review`, a 7-day TTL ceiling and a 30-day retention ceiling. These are ceilings, not defaults. A grant must use a shorter retention where a provider's terms require one (some allow only 24 hours), and no code here deletes data yet, so wiring a real read also needs enforced deletion.
+- Decided 2026-12-27 (the owner delegated the choice): purpose codes `market_research` and `evidence_review`, a 7-day TTL ceiling and a 30-day retention ceiling. These are ceilings, not defaults. A grant must use a shorter retention where a provider's terms require one (some allow only 24 hours), and expired evidence is never served, but the command that deletes it must still be scheduled before a real read.
 - `backend/governance/approval_policy.py` approver detection uses substring matching on `decided_by_agent_id`. This predates this lane and needs an owner. It is not changed here.
 - Rate-window accounting belongs to the authority. The seam only compares the counts it is given.

@@ -20,6 +20,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from backend.deployment import identity_wiring as wiring  # noqa: E402
 from backend.identity.errors import IdentityError, IdentityProviderUnavailable, StorageUnavailable  # noqa: E402
 from backend.identity.http import get_token_verifier, get_workspace_repository, require_principal  # noqa: E402
+from services.market_research.evidence_store import get_market_evidence_store  # noqa: E402
 
 ISSUER = "https://issuer.example.test"
 PARTY = "https://app.example.test"
@@ -123,7 +124,7 @@ def test_explicit_tls_on_a_remote_host_is_accepted(jwks):
 def test_valid_configuration_verifies_a_real_signature(jwks, keys):
     app, result = application(environment(jwks))
     assert result.status == "ready"
-    assert {get_token_verifier, get_workspace_repository} == set(app.dependency_overrides)
+    assert {get_token_verifier, get_workspace_repository, get_market_evidence_store} == set(app.dependency_overrides)
     response = ask(app, sign(keys["k1"]))
     assert response.status_code == 200 and response.json() == {"subject": "user_1"}
 

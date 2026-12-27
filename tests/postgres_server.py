@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import tempfile
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -29,9 +30,8 @@ def _binary(name: str) -> str | None:
     return found[-1] if found else shutil.which(name)
 
 
-@pytest.fixture(scope="session")
-def postgres_server():
-    pytest.importorskip("psycopg")
+@contextmanager
+def temporary_server():
     initdb, pg_ctl = _binary("initdb"), _binary("pg_ctl")
     if not initdb or not pg_ctl:
         _unavailable("PostgreSQL server binaries are not installed")
@@ -57,8 +57,8 @@ def postgres_server():
         shutil.rmtree(root, ignore_errors=True)
 
 
-@pytest.fixture
-def postgres_dsn(postgres_server: str):
+@contextmanager
+def temporary_database(postgres_server: str):
     """A fresh database holding only the repository's own prerequisite schema."""
     import psycopg
 
@@ -72,3 +72,16 @@ def postgres_dsn(postgres_server: str):
     yield dsn
     with psycopg.connect(admin, autocommit=True) as connection:
         connection.execute(f"DROP DATABASE {name} WITH (FORCE)")
+
+
+@pytest.fixture(scope="session")
+def postgres_server():
+    pytest.importorskip("psycopg")
+    with temporary_server() as server:
+        yield server
+
+
+@pytest.fixture
+def postgres_dsn(postgres_server: str):
+    with temporary_database(postgres_server) as dsn:
+        yield dsn

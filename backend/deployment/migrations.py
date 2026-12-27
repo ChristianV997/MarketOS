@@ -13,12 +13,17 @@ from typing import Any
 
 _ROOT = Path(__file__).resolve().parents[1]
 _IDENTITY = _ROOT / "identity" / "migrations"
+_RESEARCH = _ROOT.parent / "services" / "market_research" / "migrations"
 
 MIGRATIONS: tuple[Path, ...] = (
     _IDENTITY / "0001_identity_workspace_foundation.up.sql",
     # Row-level security must follow the tables it protects without a gap an operator can forget.
     _IDENTITY / "0001_identity_workspace_foundation.rls.sql",
     _IDENTITY / "0002_workspace_member_roles.up.sql",
+    _RESEARCH / "0001_market_evidence.up.sql",
+    _RESEARCH / "0001_market_evidence.rls.sql",
+    _RESEARCH / "0002_research_read_grants.up.sql",
+    _RESEARCH / "0002_research_read_grants.rls.sql",
 )
 
 _LOCK_ID = 7_306_512_001  # any constant; serializes concurrent runners

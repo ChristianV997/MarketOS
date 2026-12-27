@@ -9,6 +9,7 @@ Updated: 2026-12-26
 | Replay certification & identity | `backend/events/replay_certification.py` |
 | Operator identity & route authorization | `backend/identity/http.py` (`require_workspace_permission`), `backend/identity/operator_gates.py` (runtime-control, commerce-execution and intelligence gates), `docs/IDENTITY_WORKSPACE_FOUNDATION.md` |
 | Identity deployment wiring & migrations | `backend/deployment/identity_wiring.py`, `backend/deployment/migrations.py`, `scripts/identity_admin.py`, `docs/IDENTITY_DEPLOYMENT.md` |
+| Stored market evidence, read grants & gated collection | `services/market_research/evidence_store.py`, `read_grants.py`, `collection.py`, `opportunity.py`, `scripts/market_evidence_admin.py`, `docs/MARKET_EVIDENCE_STORE.md` |
 | Event read/write gates, read rate limit, event-file size bound | `api/routes/event_access.py` |
 | Binding intelligence requests to the verified workspace | `api/routes/_workspace_binding.py` |
 | Live commerce dispatch decision (API routes only) | `backend/commerce/live_authority.py` |
