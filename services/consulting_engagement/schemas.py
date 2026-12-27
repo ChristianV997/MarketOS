@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
 from evaluation.commerce.kernel_integration import replay_fingerprint
-from evaluation.secret_markers import contains_boundary_prefixed_sk_token
+from evaluation.secret_markers import contains_boundary_prefixed_sk_token, contains_secret_shaped
 from services.consulting_offers import OFFER_IDS
 from services.reporting.render import render_markdown_report
 
@@ -45,7 +45,8 @@ def _safe_text(value: Any, field_name: str, *, required: bool = True, max_length
     if any(unicodedata.category(char).startswith("C") for char in value):
         raise SchemaValidationError(f"invalid {field_name}")
     lowered = value.casefold()
-    if contains_boundary_prefixed_sk_token(value) or any(marker in lowered for marker in SECRET_MARKERS):
+    if (contains_boundary_prefixed_sk_token(value) or contains_secret_shaped(value)
+            or any(marker in lowered for marker in SECRET_MARKERS)):
         raise SchemaValidationError(f"unsafe {field_name}")
     return value.strip()
 

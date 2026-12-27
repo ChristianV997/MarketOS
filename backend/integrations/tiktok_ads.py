@@ -31,8 +31,10 @@ Production activation: set TIKTOK_DRY_RUN=false and supply:
 from __future__ import annotations
 
 import logging
+import math
 import os
 import time
+from contextlib import nullcontext
 from typing import Any
 
 from backend.patterns.safe_call import safe_call
@@ -70,20 +72,40 @@ def is_configured() -> bool:
 
 
 def _unwrap(resp) -> dict:
-    """Normalize an SDK InlineResponse200 back into the plain
-    {"code", "message", "data"} shape the raw-REST response used to have,
-    so every caller's `.get("data", {}).get(...)` parsing is unchanged.
-    `resp.data` is already a plain dict (typed 'object' in the SDK's
-    swagger schema, never further model-parsed) — no bracket-only gotcha
-    here the way there was for Meta's/Stripe's SDK objects.
+    """Normalize an SDK response into {"code", "message", "data"}, the shape
+    every caller parses with `.get("data", {}).get(...)`.
+
+    SDK 1.1.x returns a {"data", "request_id"} dict and raises on a non-zero
+    code itself. A response object carrying its own code is checked here.
     """
-    return {"code": resp.code, "message": resp.message, "data": resp.data or {}}
+    if isinstance(resp, dict):
+        code, message, data = resp.get("code", 0), resp.get("message", "OK"), resp.get("data")
+    else:
+        code, message, data = resp.code, resp.message, resp.data
+    if code != 0:
+        # A successful HTTP response can still contain a provider rejection.
+        # Do not propagate the provider's potentially sensitive message.
+        raise RuntimeError("tiktok_provider_rejected")
+    return {"code": code, "message": message, "data": data or {}}
 
 
 def _post(path: str, payload: dict) -> dict:
     if _DRY_RUN:
         _log.info("tiktok_dry_run path=%s payload=%s", path, payload)
-        return {"code": 0, "message": "OK", "data": {"campaign_id": _next_dry_id()}}
+        id_key = {
+            "/campaign/create/": "campaign_id",
+            "/adgroup/create/": "adgroup_id",
+            "/ad/create/": "ad_id",
+        }.get(path, "campaign_id")
+        return {"code": 0, "message": "OK", "data": {id_key: _next_dry_id()}}
+
+    # Creating or re-enabling ads needs approval; pausing does not. Budget
+    # changes are gated in scale_budget, which knows increase from cut.
+    if path.endswith("/create/") or (
+        path == "/campaign/status/update/" and payload.get("opt_status") != "DISABLE"
+    ):
+        from backend.risk.gate import require_live_approval
+        require_live_approval()
 
     from business_api_client.api.campaign_creation_api import CampaignCreationApi
     from business_api_client.api.adgroup_api import AdgroupApi
@@ -152,6 +174,8 @@ def create_campaign(
     budget: float | None = None,
 ) -> str:
     """Create a campaign. Returns campaign_id."""
+    if budget is not None and not budget > 0:
+        raise ValueError("tiktok_non_positive_budget")
     resp = _post("/campaign/create/", {
         "advertiser_id": os.getenv("TIKTOK_ADVERTISER_ID", ""),
         "campaign_name": name,
@@ -159,7 +183,9 @@ def create_campaign(
         "budget_mode": "BUDGET_MODE_TOTAL",
         "budget": budget or _BUDGET_DAILY,
     })
-    cid = resp.get("data", {}).get("campaign_id", f"dry_{name}")
+    cid = resp.get("data", {}).get("campaign_id")
+    if not cid:
+        raise ValueError("tiktok_campaign_id_missing")
     _log.info("tiktok_campaign_created id=%s", cid)
     return str(cid)
 
@@ -179,6 +205,8 @@ def create_ad_group(
     payload — omit it (the default) for the exact previous behavior
     (TikTok's own defaults, no explicit targeting).
     """
+    if daily_budget is not None and not daily_budget > 0:
+        raise ValueError("tiktok_non_positive_budget")
     payload = {
         "advertiser_id": os.getenv("TIKTOK_ADVERTISER_ID", ""),
         "campaign_id": campaign_id,
@@ -194,7 +222,9 @@ def create_ad_group(
     if targeting:
         payload.update(targeting)
     resp = _post("/adgroup/create/", payload)
-    agid = resp.get("data", {}).get("adgroup_id", f"dry_ag_{name}")
+    agid = resp.get("data", {}).get("adgroup_id")
+    if not agid:
+        raise ValueError("tiktok_adgroup_id_missing")
     _log.info("tiktok_adgroup_created id=%s", agid)
     return str(agid)
 
@@ -217,7 +247,9 @@ def create_ad(
             "ad_text": f"{hook} {angle}".strip()[:100],
         }],
     })
-    ad_id = resp.get("data", {}).get("ad_id", f"dry_ad_{name}")
+    ad_id = resp.get("data", {}).get("ad_id")
+    if not ad_id:
+        raise ValueError("tiktok_ad_id_missing")
     _log.info("tiktok_ad_created id=%s", ad_id)
     return str(ad_id)
 
@@ -267,6 +299,23 @@ def pause_campaign(campaign_id: str) -> bool:
     return True
 
 
+def _platform_budget(campaign_id: str) -> float | None:
+    """The campaign's budget as TikTok holds it, or None when it cannot be read."""
+    try:
+        from business_api_client.api.campaign_creation_api import CampaignCreationApi
+        from business_api_client.models.filtering_campaign_get import FilteringCampaignGet
+
+        rows = _unwrap(CampaignCreationApi().campaign_get(
+            os.getenv("TIKTOK_ADVERTISER_ID", ""), os.environ["TIKTOK_ACCESS_TOKEN"],
+            filtering=FilteringCampaignGet(campaign_ids=[campaign_id]),
+        ))["data"].get("list", [])
+        return next((float(row["budget"]) for row in rows
+                     if str(row.get("campaign_id")) == str(campaign_id)), None)
+    except Exception as exc:
+        _log.warning("tiktok_budget_read_failed id=%s error_type=%s", campaign_id, type(exc).__name__)
+        return None
+
+
 @safe_call(default=False)
 def scale_budget(campaign_id: str, new_budget: float, current_budget: float = 0.0) -> bool:
     """Update campaign daily budget for scaling winners.
@@ -281,27 +330,43 @@ def scale_budget(campaign_id: str, new_budget: float, current_budget: float = 0.
     conservative choice, since it treats the full new_budget as newly
     committed rather than under-counting.
     """
+    if not (math.isfinite(new_budget) and math.isfinite(current_budget)):
+        _log.warning("budget_scale_refused id=%s reason=non_finite_budget", campaign_id)
+        return False
     delta = max(0.0, new_budget - current_budget)
-    committed_delta = delta
-    if not _DRY_RUN and delta > 0:
-        from backend.risk.gate import check_spend
-        gate = check_spend(delta)
-        if not gate["allowed"]:
-            _log.warning("budget_scale_blocked_by_risk_gate id=%s reason=%s",
-                        campaign_id, gate["reason"])
-            return False
-        committed_delta = gate["adjusted_amount"]
-        new_budget = current_budget + committed_delta
+    from backend.risk.gate import spend_lock
+    with spend_lock if delta > 0 else nullcontext():
+        committed_delta = delta
+        if not _DRY_RUN and delta > 0:
+            from backend.risk.gate import check_spend
+            gate = check_spend(delta)
+            if not gate["allowed"]:
+                _log.warning("budget_scale_blocked_by_risk_gate id=%s reason=%s",
+                            campaign_id, gate["reason"])
+                return False
+            committed_delta = gate["adjusted_amount"]
+            new_budget = current_budget + committed_delta
 
-    _post("/campaign/update/", {
-        "advertiser_id": os.getenv("TIKTOK_ADVERTISER_ID", ""),
-        "campaign_id": campaign_id,
-        "budget": round(new_budget, 2),
-    })
-    _log.info("tiktok_budget_scaled id=%s budget=%s", campaign_id, new_budget)
-    if not _DRY_RUN and committed_delta > 0:
-        from backend.risk.gate import record_spend
-        record_spend(committed_delta)
+        if not _DRY_RUN:
+            from backend.risk.gate import live_action_approved
+            if not live_action_approved():
+                # current_budget is our own record and can be stale, so a cut
+                # is only a cut if TikTok's budget says so.
+                actual = _platform_budget(campaign_id)
+                if actual is None or not 0 < new_budget <= actual:
+                    _log.warning("budget_scale_refused id=%s reason=not_a_verified_cut", campaign_id)
+                    return False
+
+        _post("/campaign/update/", {
+            "advertiser_id": os.getenv("TIKTOK_ADVERTISER_ID", ""),
+            "campaign_id": campaign_id,
+            "budget": round(new_budget, 2),
+        })
+        _log.info("tiktok_budget_scaled id=%s budget=%s", campaign_id, new_budget)
+        if not _DRY_RUN and committed_delta > 0:
+            from backend.risk.gate import record_spend
+            record_spend(committed_delta)
+
     return True
 
 
@@ -426,7 +491,8 @@ def check_and_act(
 
     # Kill-switch: overspend with bad ROAS
     if spend > budget * _KILL_SPEND_RATIO and roas < _KILL_ROAS_FLOOR:
-        pause_campaign(campaign_id)
+        if not pause_campaign(campaign_id):
+            return "pause_failed"
         _roas_streaks.pop(campaign_id, None)
         return "killed"
 
@@ -437,7 +503,8 @@ def check_and_act(
         streak.pop(0)
     if len(streak) >= _SCALE_WIN_STREAK and all(r >= 1.5 for r in streak):
         new_budget = round(budget * _SCALE_MULTIPLIER, 2)
-        scale_budget(campaign_id, new_budget, current_budget=budget)
+        if not scale_budget(campaign_id, new_budget, current_budget=budget):
+            return "scale_failed"
         _roas_streaks[campaign_id] = []  # reset streak after scaling
         return f"scaled_to_{new_budget}"
 
@@ -446,49 +513,84 @@ def check_and_act(
 
 # ── playbook → campaign launcher ──────────────────────────────────────────────
 
+def usable_video_ids(raw: object) -> list[str]:
+    """Uploaded creative ids from a list or tuple; anything else gives none."""
+    return [
+        v.strip() for v in (raw if isinstance(raw, (list, tuple)) else [])
+        if isinstance(v, str) and v.strip()
+    ]
+
+
 def launch_from_playbook(playbook: dict, phase: str = "EXPLORE") -> dict:
     """Create a full campaign from a playbook dict. Safe in dry-run mode.
 
-    Returns a summary dict with campaign_id, adgroup_id, ad_ids.
+    Returns a summary dict with campaign_id, adgroup_id, ad_ids. ``status`` is
+    "ok", "error" (no campaign was created) or "partial" (a campaign exists but
+    the launch did not finish; ``paused`` says whether it could be disabled).
+    A live launch needs uploaded ``video_ids`` in the playbook.
     """
     product = playbook.get("product", "unknown")
     hooks   = playbook.get("top_hooks", ["This changed everything…"])
     angles  = playbook.get("top_angles", ["Problem-solution"])
     budget  = playbook.get("estimated_roas", 1.0) * _BUDGET_DAILY
+    video_ids = usable_video_ids(playbook.get("video_ids"))
 
-    if not _DRY_RUN:
-        from backend.risk.gate import check_spend
-        gate = check_spend(budget)
-        if not gate["allowed"]:
-            _log.warning("playbook_launch_blocked_by_risk_gate product=%s reason=%s",
-                        product, gate["reason"])
-            return {"status": "error", "reason": f"risk_gate_blocked: {gate['reason']}"}
-        budget = gate["adjusted_amount"]
+    from backend.risk.gate import spend_lock
+    with spend_lock:
+        if not _DRY_RUN:
+            from backend.risk.gate import check_spend
+            gate = check_spend(budget)
+            if not gate["allowed"]:
+                _log.warning("playbook_launch_blocked_by_risk_gate product=%s reason=%s",
+                            product, gate["reason"])
+                return {"status": "error", "reason": f"risk_gate_blocked: {gate['reason']}"}
+            budget = gate["adjusted_amount"]
+            # Never create a paid campaign around placeholder creative ids.
+            if not video_ids:
+                _log.warning("playbook_launch_blocked_no_video_ids product=%s", product)
+                return {"status": "error", "reason": "video_ids_required"}
 
-    campaign_id = create_campaign(
-        name=f"marketos_{product}_{phase}_{int(time.time())}",
-        budget=round(budget, 2),
-    )
-    if not campaign_id:
-        return {"status": "error", "reason": "campaign_create_failed"}
+        campaign_id = create_campaign(
+            name=f"marketos_{product}_{phase}_{int(time.time())}",
+            budget=round(budget, 2),
+        )
+        if not campaign_id:
+            return {"status": "error", "reason": "campaign_create_failed"}
+
+        # A created campaign may already commit budget even if a later step fails.
+        if not _DRY_RUN:
+            from backend.risk.gate import record_spend
+            record_spend(budget)
+
+
+    ad_ids: list[str] = []
+
+    def _partial(reason: str, adgroup_id: str) -> dict:
+        # Pausing only reduces spend, so it needs no gate.
+        paused = pause_campaign(campaign_id)
+        _log.warning("playbook_launch_partial product=%s campaign_id=%s reason=%s paused=%s",
+                     product, campaign_id, reason, paused)
+        return {
+            "status": "partial", "reason": reason, "paused": paused, "dry_run": _DRY_RUN,
+            "campaign_id": campaign_id, "adgroup_id": adgroup_id, "ad_ids": ad_ids,
+            "product": product, "budget": round(budget, 2),
+        }
 
     adgroup_id = create_ad_group(campaign_id, name=f"ag_{product}", daily_budget=budget)
-    ad_ids = []
+    if not adgroup_id:
+        return _partial("adgroup_create_failed", "")
     for i, hook in enumerate(hooks[:3]):
         angle = angles[i % len(angles)] if angles else ""
         ad_id = create_ad(
             adgroup_id=adgroup_id,
-            creative_id=f"creative_{product}_{i}",
+            creative_id=video_ids[i % len(video_ids)] if video_ids else f"creative_{product}_{i}",
             name=f"ad_{product}_{i}",
             hook=hook,
             angle=angle,
         )
-        if ad_id:
-            ad_ids.append(ad_id)
-
-    if not _DRY_RUN:
-        from backend.risk.gate import record_spend
-        record_spend(budget)
+        if not ad_id:
+            return _partial("ad_create_failed", adgroup_id)
+        ad_ids.append(ad_id)
 
     return {
         "status": "ok",

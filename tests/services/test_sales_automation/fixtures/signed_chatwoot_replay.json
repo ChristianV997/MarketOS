@@ -1,0 +1,36 @@
+{
+  "inbox": {
+    "workspace_id": "workspace-fixture",
+    "inbox_id": "inbox-fixture",
+    "channel": "whatsapp",
+    "vertical": "car_sales",
+    "context_ref": "fixture-faq-v1"
+  },
+  "chatwoot_binding": {
+    "installation_ref": "fixture-installation",
+    "account_id": "11",
+    "provider_inbox_id": "12"
+  },
+  "as_of": 1800000000,
+  "approved_faq_context": {
+    "What are your opening hours?": "Our showroom is open Monday through Friday."
+  },
+  "signed_deliveries": [
+    {
+      "raw_body": "{\n  \"event\": \"message_created\",\n  \"id\": 15,\n  \"content\": \"What are your opening hours?\",\n  \"message_type\": \"incoming\",\n  \"content_type\": \"text\",\n  \"private\": false,\n  \"created_at\": 1799999990,\n  \"account\": {\n    \"id\": 11\n  },\n  \"inbox\": {\n    \"id\": 12\n  },\n  \"sender\": {\n    \"id\": 14,\n    \"type\": \"contact\"\n  },\n  \"conversation\": {\n    \"id\": 13,\n    \"inbox_id\": 12,\n    \"channel\": \"Channel::Whatsapp\",\n    \"contact_inbox\": {\n      \"contact_id\": 14,\n      \"inbox_id\": 12\n    }\n  }\n}",
+      "headers": {
+        "X-Chatwoot-Timestamp": "1800000000",
+        "X-Chatwoot-Signature": "sha256=ee6ec12b9a3c876ba35854b586ffb231c90f6ad56ff4ab19c19c70d3cfeeae91"
+      },
+      "received_at": 1800000000
+    },
+    {
+      "raw_body": "{\n  \"event\": \"message_created\",\n  \"id\": 15,\n  \"content\": \"What are your opening hours?\",\n  \"message_type\": \"incoming\",\n  \"content_type\": \"text\",\n  \"private\": false,\n  \"created_at\": 1799999990,\n  \"account\": {\n    \"id\": 11\n  },\n  \"inbox\": {\n    \"id\": 12\n  },\n  \"sender\": {\n    \"id\": 14,\n    \"type\": \"contact\"\n  },\n  \"conversation\": {\n    \"id\": 13,\n    \"inbox_id\": 12,\n    \"channel\": \"Channel::Whatsapp\",\n    \"contact_inbox\": {\n      \"contact_id\": 14,\n      \"inbox_id\": 12\n    }\n  }\n}",
+      "headers": {
+        "X-Chatwoot-Timestamp": "1800000000",
+        "X-Chatwoot-Signature": "sha256=ee6ec12b9a3c876ba35854b586ffb231c90f6ad56ff4ab19c19c70d3cfeeae91"
+      },
+      "received_at": 1800000000
+    }
+  ]
+}

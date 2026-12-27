@@ -19,6 +19,10 @@ def create_campaign(token: str, payload: dict[str, Any]) -> dict[str, Any]:
     dict
         API response dict, or an error dict when the request fails.
     """
+    from backend.risk.gate import NOT_APPROVED, live_action_approved
+    if not live_action_approved():
+        return {"error": NOT_APPROVED}
+
     try:
         import requests  # type: ignore[import]
     except ImportError:

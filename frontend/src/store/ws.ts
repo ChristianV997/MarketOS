@@ -4,25 +4,20 @@ import { create } from "zustand";
 type AnyData = any;
 
 interface WsState {
-  connected: boolean;
   snapshot: AnyData | null;
   capitalHistory: [number, number][];
   roasHistory: [number, number][];
   lastWorker: string | null;
   taskInventory: AnyData | null;
-  setConnected: (v: boolean) => void;
   handleMessage: (msg: AnyData) => void;
 }
 
 export const useWsStore = create<WsState>((set) => ({
-  connected: false,
   snapshot: null,
   capitalHistory: [],
   roasHistory: [],
   lastWorker: null,
   taskInventory: null,
-
-  setConnected: (connected) => set({ connected }),
 
   handleMessage: (msg) =>
     set((s) => {

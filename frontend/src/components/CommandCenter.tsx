@@ -8,6 +8,7 @@ import {
   YAxis,
 } from "recharts";
 
+import { apiJson, describeActionFailure } from "../lib/apiRequest.ts";
 import { useRuntimeStore } from "../runtimeStore";
 import type { RuntimeSnapshot, RuntimeEnvelope } from "../types";
 import { DeploymentTimeline } from "./DeploymentTimeline";
@@ -99,17 +100,13 @@ function buildStats(events: RuntimeEnvelope[]): RuntimeStats {
 }
 
 async function trigger(endpoint: string) {
-  await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-  });
+  await apiJson(endpoint, { method: "POST" });
 }
 
 export function CommandCenter({ snapshot, connected }: Props) {
   const events = useRuntimeStore((state) => state.events);
   const [busy, setBusy] = useState<string | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
 
   const stats = useMemo(() => buildStats(events), [events]);
 
@@ -127,7 +124,10 @@ export function CommandCenter({ snapshot, connected }: Props) {
   const executeControl = async (action: string, endpoint: string) => {
     try {
       setBusy(action);
+      setFailure(null);
       await trigger(endpoint);
+    } catch (error) {
+      setFailure(describeActionFailure(error));
     } finally {
       setBusy(null);
     }
@@ -209,6 +209,8 @@ export function CommandCenter({ snapshot, connected }: Props) {
             <div className="text-white font-semibold mb-5">
               Desktop Operator Controls
             </div>
+
+            {failure && <p role="alert" className="mb-3 text-sm text-red-300">{failure}</p>}
 
             <div className="grid grid-cols-1 gap-3">
               <button

@@ -26,7 +26,7 @@ import logging
 import math
 import threading
 import time
-from collections import deque
+from collections import Counter, deque
 from typing import Any
 
 from backend.core.persistence import save_json_atomic, load_json, state_path
@@ -191,6 +191,12 @@ class CalibrationStore:
             "ready":         n_recs >= 20,
             "by_product":    top_products,
         }
+
+    def product_counts(self, n: int = 200) -> dict[str, int]:
+        """Paired records per product in the last ``n``, for every product."""
+        with self._lock:
+            recs = list(self._records)[-n:]
+        return dict(Counter(r.product for r in recs))
 
     def is_calibrated(self) -> bool:
         """True when enough paired records exist for reliable statistics."""

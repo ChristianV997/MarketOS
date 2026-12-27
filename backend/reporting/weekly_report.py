@@ -31,8 +31,8 @@ _REPORT_DIR = Path(state_path("reports"))
 def generate_report(period_days: int = 7, persist: bool = True) -> dict[str, Any]:
     """Build (and optionally persist) the full status report.
 
-    Every section degrades independently — a broken stream reports its error
-    instead of sinking the whole document.
+    Every section degrades independently — a broken stream reports a stable
+    code and its exception type instead of sinking the whole document.
     """
     report: dict[str, Any] = {
         "generated_at": time.time(),
@@ -44,8 +44,8 @@ def generate_report(period_days: int = 7, persist: bool = True) -> dict[str, Any
         try:
             report[name] = builder()
         except Exception as exc:
-            _log.debug("report_section_failed section=%s error=%s", name, exc)
-            report[name] = {"status": "error", "error": str(exc)}
+            _log.debug("report_section_failed section=%s error_type=%s", name, type(exc).__name__)
+            report[name] = {"status": "error", "error": "report_section_failed", "error_type": type(exc).__name__}
 
     from backend.metrics.profitability import calculate_profitability, revenue_forecast
     from backend.metrics.calibration_tuning import confidence_report

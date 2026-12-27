@@ -1,4 +1,6 @@
 """Tests for services.digital_products.validation.validate_digital_product."""
+import pytest
+
 from services.digital_products.offer import create_digital_offer
 from services.digital_products.validation import validate_digital_product
 
@@ -34,3 +36,46 @@ class TestValidateDigitalProduct:
         offer = create_digital_offer("Thing", price=99.0)
         result = validate_digital_product(offer, target_buyers=-5)
         assert result.verdict == "unsafe"
+
+
+
+
+@pytest.mark.parametrize("rate", [0, -1, 101, float("nan"), float("inf"), -float("inf"), True, "5"])
+def test_invalid_rate_is_unsafe_and_estimate_is_unavailable(rate):
+    offer = create_digital_offer("Thing", price=99.0)
+    result = validate_digital_product(offer, target_buyers=10, assumed_conversion_rate_pct=rate)
+    assert result.verdict == "unsafe"
+    assert result.required_traffic_estimate is None
+    assert result.required_conversion_rate_pct is None
+    assert result.traffic_estimate_status == "unavailable"
+    assert result.conversion_rate_basis == "unavailable"
+
+
+@pytest.mark.parametrize("rate, expected", [(100, 10), (1.5, 667), (5, 200)])
+def test_valid_rate_is_an_assumption_and_ceil_is_exact(rate, expected):
+    offer = create_digital_offer("Thing", price=99.0)
+    result = validate_digital_product(offer, target_buyers=10, assumed_conversion_rate_pct=rate)
+    assert result.required_traffic_estimate == expected
+    assert result.required_conversion_rate_pct == rate
+    assert result.conversion_rate_basis == "caller_assumption"
+    assert result.traffic_estimate_status == "scenario"
+    assert "not measured demand" in result.reasoning
+
+
+def test_default_scenarios_and_tiny_positive_rate_do_not_raise():
+    offer = create_digital_offer("Thing", price=99.0)
+    cold = validate_digital_product(offer)
+    warm = validate_digital_product(offer, has_existing_audience=True)
+    tiny = validate_digital_product(offer, assumed_conversion_rate_pct=1e-320)
+    assert (cold.required_traffic_estimate, cold.conversion_rate_basis) == (667, "default_cold_assumption")
+    assert (warm.required_traffic_estimate, warm.conversion_rate_basis) == (200, "default_warm_assumption")
+    assert tiny.required_traffic_estimate > 10000
+    assert tiny.verdict == "unsafe"
+
+
+@pytest.mark.parametrize("target", [0, -1, 1.5, True, float("inf")])
+def test_invalid_buyer_target_is_unsafe_and_traffic_unknown(target):
+    offer = create_digital_offer("Thing", price=99.0)
+    result = validate_digital_product(offer, target_buyers=target)
+    assert result.verdict == "unsafe"
+    assert result.required_traffic_estimate is None

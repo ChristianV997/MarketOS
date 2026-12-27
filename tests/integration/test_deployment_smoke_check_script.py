@@ -51,3 +51,27 @@ def test_smoke_cli_exit_code_tracks_readiness_status(monkeypatch, capsys, status
     )
     assert smoke_cli.main(["--local", "--json"]) == expected_exit
     assert json.loads(capsys.readouterr().out)["status"] == status
+
+
+def test_frontend_check_covers_names_from_both_forbidden_lists(monkeypatch, tmp_path):
+    """A name added to only one of the two contract lists must still be checked."""
+    from backend.deployment.environment_contract import load_environment_contract
+
+    contract = json.loads(smoke_cli.CONTRACT_PATH.read_text(encoding="utf-8"))
+    contract["forbidden_frontend_secret_names"].append("ONLY_IN_LEGACY_LIST")
+    contract["forbidden_frontend_variable_names"].append("ONLY_IN_VARIABLE_LIST")
+    contract_path = tmp_path / "env.contract.json"
+    contract_path.write_text(json.dumps(contract), encoding="utf-8")
+    (tmp_path / "frontend").mkdir()
+    (tmp_path / "frontend/.env").write_text("ONLY_IN_LEGACY_LIST=a\nONLY_IN_VARIABLE_LIST=b\n", encoding="utf-8")
+    monkeypatch.setattr(smoke_cli, "CONTRACT_PATH", contract_path)
+    monkeypatch.setattr(smoke_cli, "ROOT", tmp_path)
+    expected = ["ONLY_IN_LEGACY_LIST", "ONLY_IN_VARIABLE_LIST"]
+
+    check = next(item for item in build_report(environ={})["checks"] if item["name"] == "frontend_secret_names")
+    assert check["status"] == "failed"
+    assert check["forbidden_names_found"] == expected
+
+    loaded = load_environment_contract(contract_path).forbidden_frontend_secrets
+    assert set(expected) <= set(loaded)
+    assert len(loaded) == len(set(loaded))
