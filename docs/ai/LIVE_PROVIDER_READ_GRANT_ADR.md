@@ -1,6 +1,6 @@
 # ADR: Research Read Grant Contract (Decision Seam Only)
 
-- Status: Proposed. Implemented as a tested decision seam. Not wired to any runtime path.
+- Status: Accepted 2026-12-27 as a tested decision seam. Not wired to any runtime path.
 - Date: 2026-10-14
 - Module: `evaluation/companyos/research_read_grant.py`
 - Tests: `tests/contracts/test_research_read_grant_contract.py`
