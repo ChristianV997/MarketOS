@@ -135,14 +135,15 @@ Not covered here: the run-level `write_targets` claim. Its assertion depends on 
 
 New observations use `event:public-signal-v2:<sha256>` of the canonical
 JSON pair (workspace ID, signal ID). Aggregate and signal identity remain
-unchanged. The standalone ingestion append helper reports newly appended IDs
-only. Exact existing rows are unchanged; a matching legacy ID in the same
-workspace with exactly equal canonical body is treated as already stored.
-A legacy row in another workspace never suppresses a new observation.
-Changed observation payload or cache provenance under an existing identity
-fails closed rather than replacing evidence or pretending to be idempotent.
-This intentionally defers observation-revision semantics. The helper performs
-a single-writer preflight, not atomic compare-and-swap.
+unchanged. The standalone ingestion append helper and the public-run route
+share one lookup (`find_stored_public_observation`). It reads the scoped ID
+first, then the legacy ID, which counts only in the same workspace, so a
+legacy observation is not stored a second time. A legacy row in another
+workspace never suppresses a new observation. A repeat that differs only in
+rank, score or cache status keeps the first stored version and writes nothing.
+Any other change to an existing observation fails closed rather than replacing
+evidence. This intentionally defers observation-revision semantics. Both paths
+assume a single writer; neither is an atomic compare-and-swap.
 
 Existing files and replay hashes are not rewritten. The fixture golden
 represents only newly generated events. Other raw event writers and read-side

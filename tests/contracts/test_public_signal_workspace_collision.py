@@ -145,14 +145,50 @@ def test_legacy_exact_same_workspace_retry_does_not_rewrite_or_hide_other_worksp
     assert load_canonical_jsonl(path)[0].replay_hash() == legacy.replay_hash()
 
 
-def test_changed_cache_or_body_is_visible_conflict_not_silent_success(tmp_path):
+def test_changed_body_is_visible_conflict_not_silent_success(tmp_path):
     from dataclasses import replace
     import pytest
     path = tmp_path / "signals.jsonl"
     signal = _signals()[0]
     append_public_signal_events([signal], JsonlEventRepository(path), workspace_id=WORKSPACE_ALPHA, cache_status="fixture")
     before = path.read_bytes()
-    for observation, cache in [(signal, "stale"), (replace(signal, description="Modified synthetic observation"), "fixture")]:
+    for observation in [
+        replace(signal, description="Modified synthetic observation"),
+        replace(signal, observed_at=signal.observed_at + 1),
+        replace(signal, attribution={"publisher": "Another synthetic publisher"}),
+    ]:
         with pytest.raises(ValueError, match="conflicting scoped public observation"):
-            append_public_signal_events([observation], JsonlEventRepository(path), workspace_id=WORKSPACE_ALPHA, cache_status=cache)
+            append_public_signal_events([observation], JsonlEventRepository(path), workspace_id=WORKSPACE_ALPHA, cache_status="fixture")
+    assert path.read_bytes() == before
+
+
+def _rerun_variants(signal):
+    """Same observation as a later run sees it: feed reorder, then a stale cache."""
+    from dataclasses import replace
+    return [(replace(signal, rank=signal.rank + 3, score=0.25), "fixture"), (signal, "stale")]
+
+
+def test_rank_score_and_cache_status_keep_the_first_stored_observation(tmp_path):
+    path = tmp_path / "signals.jsonl"
+    signal = _signals()[0]
+    append_public_signal_events([signal], JsonlEventRepository(path), workspace_id=WORKSPACE_ALPHA, cache_status="fixture")
+    before = path.read_bytes()
+    for observation, cache in _rerun_variants(signal):
+        assert append_public_signal_events([observation], JsonlEventRepository(path), workspace_id=WORKSPACE_ALPHA, cache_status=cache) == []
+    assert path.read_bytes() == before
+
+
+def test_legacy_row_is_matched_on_the_same_terms_as_a_scoped_row(tmp_path):
+    from dataclasses import replace
+    import pytest
+    path = tmp_path / "legacy-signals.jsonl"
+    signal = _signals()[0]
+    legacy = replace(public_signal_event(signal, WORKSPACE_ALPHA, cache_status="fixture"), event_id=f"event:{signal.signal_id}")
+    JsonlEventRepository(path).append(legacy)
+    before = path.read_bytes()
+    for observation, cache in _rerun_variants(signal):
+        assert append_public_signal_events([observation], JsonlEventRepository(path), workspace_id=WORKSPACE_ALPHA, cache_status=cache) == []
+    with pytest.raises(ValueError, match="conflicting historical public observation"):
+        append_public_signal_events([replace(signal, description="Modified synthetic observation")],
+                                    JsonlEventRepository(path), workspace_id=WORKSPACE_ALPHA, cache_status="fixture")
     assert path.read_bytes() == before

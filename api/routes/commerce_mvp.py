@@ -20,6 +20,7 @@ from backend.identity.http import http_exception
 from backend.identity.workspaces import WorkspaceAccess
 from backend.mvp_commerce.public_run import run_commerce_mvp_from_public_rss
 from backend.security.rate_limit import check_rate_limit, public_run_policy
+from backend.signals.public_sources import find_stored_public_observation, same_public_observation
 
 router = APIRouter(prefix="/api/commerce-mvp", tags=["commerce-mvp"])
 ROOT = Path(__file__).resolve().parents[2]
@@ -76,20 +77,6 @@ def _server_jsonl_path() -> Path | None:
     return path if ARTIFACTS in path.parents else None
 
 
-def _stable_observation(event) -> dict:
-    """Return event content without the fields that legitimately vary between runs."""
-    data = event.to_dict()
-    data["payload"] = {key: value for key, value in data["payload"].items() if key not in {"rank", "score"}}
-    data["metadata"] = {key: value for key, value in data["metadata"].items() if key != "cache_status"}
-    return data
-
-
-def _same_stored_event(existing, candidate) -> bool:
-    if candidate.event_type == "public_signal_observed":
-        return _stable_observation(existing) == _stable_observation(candidate)
-    return existing.canonical_json() == candidate.canonical_json()
-
-
 def _preflight_public_run_events(repository: EventRepository, events: list) -> tuple[set[str], set[str]]:
     """Find no-op duplicates and identity conflicts before a batch can write.
 
@@ -98,24 +85,30 @@ def _preflight_public_run_events(repository: EventRepository, events: list) -> t
     target batch; otherwise later events could describe a run whose source
     observation was rejected. New IDs are tracked locally so conflicts
     between two events in the same request are caught before the first write.
+    Skipped and conflicting observations are reported by their stored ID,
+    which is the unscoped one for a row written before workspace scoping.
     """
     known: dict[str, object] = {}
     skipped: set[str] = set()
     conflicts: set[str] = set()
     for event in events:
-        if event.event_id not in known:
-            existing = repository.get(event.event_id)
-            known[event.event_id] = existing if existing is not None else event
-            if existing is not None and _same_stored_event(existing, event):
-                if event.event_type == "public_signal_observed":
-                    skipped.add(event.event_id)
-                continue
-            if existing is not None:
+        public = event.event_type == "public_signal_observed"
+        first = known.get(event.event_id)
+        if first is not None:
+            unchanged = same_public_observation(first, event) if public else first.canonical_json() == event.canonical_json()
+            if not unchanged:
                 conflicts.add(event.event_id)
             continue
-        if _same_stored_event(known[event.event_id], event):
+        known[event.event_id] = event
+        if public:
+            found = find_stored_public_observation(repository, event)
+            if found is not None:
+                stored, unchanged = found
+                (skipped if unchanged else conflicts).add(stored.event_id)
             continue
-        conflicts.add(event.event_id)
+        existing = repository.get(event.event_id)
+        if existing is not None and existing.canonical_json() != event.canonical_json():
+            conflicts.add(event.event_id)
     return skipped, conflicts
 
 
@@ -129,12 +122,13 @@ def _append_public_run_events(repository: EventRepository, events: list, skipped
     """
     for event in events:
         if event.event_type == "public_signal_observed":
-            stored = repository.get(event.event_id)
-            if stored is not None:
-                if _stable_observation(stored) == _stable_observation(event):
-                    skipped.add(event.event_id)
+            found = find_stored_public_observation(repository, event)
+            if found is not None:
+                stored, unchanged = found
+                if unchanged:
+                    skipped.add(stored.event_id)
                     continue
-                conflicts.add(event.event_id)
+                conflicts.add(stored.event_id)
                 return
         try:
             repository.append(event)

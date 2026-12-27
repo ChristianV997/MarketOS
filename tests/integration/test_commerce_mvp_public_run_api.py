@@ -7,6 +7,7 @@ from api.routes import commerce_mvp
 from backend.events.repository import EventIdentityConflict, InMemoryEventRepository, JsonlEventRepository
 from backend.identity.roles import INTERNAL_OPERATOR
 from backend.identity.workspaces import WorkspaceAccess
+from backend.signals.public_sources import ingest_public_rss, public_signal_event
 
 OPERATOR_ACCESS = WorkspaceAccess("https://clerk.test", "user_operator", "commerce-mvp-public", "internal", "synthetic", INTERNAL_OPERATOR)
 
@@ -332,3 +333,56 @@ def test_conflict_found_while_writing_stops_dependent_events_and_later_targets(m
     assert len(repository.attempted) == 1
     assert "jsonl" not in report["write_targets"]
     assert not (tmp_path / "events.jsonl").exists()
+
+
+def _seed_legacy_observations(tmp_path, workspace_id):
+    """Rows as main stored them: unscoped ID, everything else as public_signal_event builds it."""
+    signals = ingest_public_rss("portable espresso maker", fixture_xml=_rss("alpha", "beta")).signals
+    journal = tmp_path / "events.jsonl"
+    repository = JsonlEventRepository(journal)
+    for signal in signals:
+        event = public_signal_event(signal, workspace_id, cache_status="fresh")
+        repository.append(replace(event, event_id=f"event:{signal.signal_id}"))
+    return journal, sorted(f"event:{signal.signal_id}" for signal in signals)
+
+
+def test_route_does_not_store_a_second_row_for_a_legacy_observation(monkeypatch, tmp_path):
+    feed, run, stored = _repeatable_public_run(monkeypatch, tmp_path)
+    journal, legacy_ids = _seed_legacy_observations(tmp_path, "commerce-mvp-public")
+    before = journal.read_bytes()
+
+    feed["xml"] = _rss("beta", "alpha")
+    report = run()
+
+    assert report["status"] == "succeeded"
+    assert report["skipped_event_ids"] == legacy_ids
+    assert _public_ids(stored()) == legacy_ids
+    assert journal.read_bytes().startswith(before)
+
+
+def test_route_blocks_when_a_legacy_observation_has_changed(monkeypatch, tmp_path):
+    feed, run, _stored = _repeatable_public_run(monkeypatch, tmp_path)
+    journal, legacy_ids = _seed_legacy_observations(tmp_path, "commerce-mvp-public")
+    before = journal.read_bytes()
+
+    feed["xml"] = _rss("alpha", "beta").replace("05 Jan 2026", "06 Jan 2026")
+    report = run()
+
+    assert report["status"] == "blocked"
+    assert report["write_targets"] == []
+    assert report["conflicting_event_ids"] == legacy_ids
+    assert journal.read_bytes() == before
+
+
+def test_route_ignores_another_workspaces_legacy_observation(monkeypatch, tmp_path):
+    _feed, run, stored = _repeatable_public_run(monkeypatch, tmp_path)
+    journal, legacy_ids = _seed_legacy_observations(tmp_path, "workspace-a")
+    before = journal.read_bytes()
+
+    report = run(workspace_id="workspace-b")
+
+    assert report["status"] == "succeeded"
+    assert "skipped_event_ids" not in report
+    written = [event for key, event in stored().items() if key in _public_ids(stored()) and key not in legacy_ids]
+    assert [event.workspace_id for event in written] == ["workspace-b", "workspace-b"]
+    assert journal.read_bytes().startswith(before)

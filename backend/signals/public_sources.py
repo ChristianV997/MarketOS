@@ -161,26 +161,53 @@ def public_signal_event(signal: PublicSignal, workspace_id: str = "public-signal
     )
 
 
-def append_public_signal_events(signals: list[PublicSignal], repository: EventRepository, *, workspace_id: str, cache_status: str) -> list[str]:
-    """Return only newly appended IDs; exact legacy retries preserve history.
+def _stable_observation(event: Event) -> dict[str, Any]:
+    """Event content without the fields that legitimately vary between runs."""
+    data = event.to_dict()
+    data["payload"] = {key: value for key, value in data["payload"].items() if key not in {"rank", "score"}}
+    data["metadata"] = {key: value for key, value in data["metadata"].items() if key != "cache_status"}
+    return data
 
-    Changed payload/cache provenance under the same identity is not an exact
-    retry. No silent overwrite, cross-workspace suppression, or version promotion.
-    This preflight is a local single-writer guard, not transactional locking.
+
+def same_public_observation(first: Event, second: Event) -> bool:
+    """True when two events under one ID differ at most in rank, score or cache status."""
+    return _stable_observation(first) == _stable_observation(second)
+
+
+def find_stored_public_observation(repository: EventRepository, event: Event) -> tuple[Event, bool] | None:
+    """Return the row already holding this observation and whether it is unchanged.
+
+    The workspace-scoped ID is read first, then the unscoped ``event:<signal_id>``
+    ID used before scoping, which counts only when that row has the same
+    workspace. Read-only: a stored row is never rewritten.
+    """
+    stored = repository.get(event.event_id)
+    if stored is not None:
+        return stored, same_public_observation(stored, event)
+    legacy_id = f"event:{event.aggregate_id}"
+    historical = repository.get(legacy_id)
+    if historical is None or historical.workspace_id != event.workspace_id:
+        return None
+    return historical, same_public_observation(historical, replace(event, event_id=legacy_id))
+
+
+def append_public_signal_events(signals: list[PublicSignal], repository: EventRepository, *, workspace_id: str, cache_status: str) -> list[str]:
+    """Return only newly appended IDs; repeats keep the first stored version.
+
+    A difference in rank, score or cache status is a repeat. Any other change
+    under the same identity is refused: no silent overwrite, cross-workspace
+    suppression, or version promotion. This preflight is a local single-writer
+    guard, not transactional locking.
     """
     written: list[str] = []
     for signal in signals:
         event = public_signal_event(signal, workspace_id, cache_status=cache_status)
-        existing = repository.get(event.event_id)
-        if existing is not None:
-            if existing.canonical_json() != event.canonical_json():
-                raise ValueError("conflicting scoped public observation")
-            continue
-        legacy = replace(event, event_id=f"event:{signal.signal_id}")
-        historical = repository.get(legacy.event_id)
-        if historical is not None and historical.workspace_id == workspace_id:
-            if historical.canonical_json() != legacy.canonical_json():
-                raise ValueError("conflicting historical public observation")
+        found = find_stored_public_observation(repository, event)
+        if found is not None:
+            stored, unchanged = found
+            if not unchanged:
+                kind = "scoped" if stored.event_id == event.event_id else "historical"
+                raise ValueError(f"conflicting {kind} public observation")
             continue
         result = repository.append(event)
         if result.appended:
