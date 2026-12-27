@@ -1338,3 +1338,58 @@ def test_conflicting_or_hidden_cost_alias_cannot_understate_quote(commerce, quot
     result = inv_mod.reconcile_brand(brand, offers=[_verified_offer(**quote_fields)])
     assert result["actions"][0]["action"] == "skip_invalid"
     assert result["actions"][0]["reason"] == "invalid_landed_cost"
+
+
+def _bare_offer(product_id="", **fields):
+    # The title is what matches an offer to the listing when its SKU does not.
+    offer = {"supplier_id": "cjdropshipping", "title": "Jade Roller", **fields}
+    if product_id:
+        offer["product_id"] = product_id
+    return offer
+
+
+@pytest.mark.parametrize("offers", [
+    [_bare_offer("other-sku", inventory_units=0)],
+    [_bare_offer("other-sku", stock_ok=False)],
+    [_bare_offer("other-sku", inventory_units=0), _bare_offer("third-sku", inventory_units=9)],
+    # Two other SKUs disagreeing is not a conflict about this listing either.
+    [_bare_offer("other-sku", landed_cost=8), _bare_offer("third-sku", landed_cost=9)],
+])
+def test_another_skus_evidence_does_not_pause_a_bound_listing(commerce, monkeypatch, offers):
+    import backend.commerce.inventory_sync as inv_mod
+
+    monkeypatch.setenv("INVENTORY_SYNC_LIVE", "true")
+    _, catalog, brand = commerce
+    catalog.update("jade-roller", supplier_product_id="exact-sku")
+    result = inv_mod.reconcile_brand(brand, offers=offers)
+    action = result["actions"][0]
+    assert (action["action"], action["reason"], action["applied"]) == (
+        "skip_unavailable", "supplier_sku_mismatch", False)
+    # The operator can see which SKU the supplier answered with.
+    assert action["provenance"]["supplier_product_id"] in {"other-sku", "third-sku"}
+    assert catalog.get("jade-roller").status == STATUS_LIVE
+    assert catalog.get("jade-roller").stock_ok is True
+
+
+@pytest.mark.parametrize("stockout", [
+    _bare_offer("exact-sku", inventory_units=0),
+    _bare_offer("jade-roller", inventory_units=0),  # keyed by our own product id
+    _bare_offer(inventory_units=0),                 # names no SKU at all
+    _bare_offer("other-sku", supplier_product_id="exact-sku", inventory_units=0),
+])
+@pytest.mark.parametrize("other_units", [0, 9])
+def test_another_sku_never_masks_a_stockout_of_this_listing(
+    commerce, monkeypatch, stockout, other_units,
+):
+    import backend.commerce.inventory_sync as inv_mod
+
+    monkeypatch.setenv("INVENTORY_SYNC_LIVE", "true")
+    _, catalog, brand = commerce
+    catalog.update("jade-roller", supplier_product_id="exact-sku")
+    offers = [_bare_offer("aaa-other", inventory_units=other_units), stockout]
+    for sequence in (offers, list(reversed(offers))):
+        catalog.update("jade-roller", status=STATUS_LIVE, stock_ok=True)
+        action = inv_mod.reconcile_brand(brand, offers=sequence)["actions"][0]
+        assert (action["action"], action["applied"]) == ("pause_stockout", True)
+        assert action.get("provenance", {}).get("supplier_product_id") != "aaa-other"
+        assert catalog.get("jade-roller").stock_ok is False

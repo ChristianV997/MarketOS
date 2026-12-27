@@ -276,6 +276,23 @@ def _has_exact_quote_identity(quote: Any, bound: tuple[str, str]) -> bool:
     return True
 
 
+def _names_another_sku(entry: Any, quote: Any) -> bool:
+    """True when *quote* names SKUs and none of them is this listing's.
+
+    Only meaningful for a listing bound to a SKU. A quote naming no SKU, or our
+    own product id, is not another product's evidence.
+    """
+    if not entry.supplier_product_id:
+        return False
+    names = {
+        str(value)
+        for value in (_quote_value(quote, "product_id"),
+                      _quote_value(quote, "supplier_product_id"))
+        if value is not _MISSING and value is not None and value != ""
+    }
+    return bool(names) and not names & {str(entry.supplier_product_id), str(entry.product_id)}
+
+
 def _inventory_signature(quote: Any) -> tuple[str, Any]:
     """Return a stable quantity state, retaining unknown versus explicit zero."""
     units = _quote_value(quote, "inventory_units")
@@ -555,7 +572,11 @@ def _requote(
             if _quote_identity(q)[0] == entry.supplier
         ]
         if matches:
-            return _select_consistent_observation(matches)
+            ours = [q for q in matches if not _names_another_sku(entry, q)]
+            if ours:
+                return _select_consistent_observation(ours)
+            # Only other SKUs: the supplier still quotes, but not this listing.
+            return sorted(matches, key=_stable_observation_key)[0]
         return None  # bound supplier no longer quoting -> treat as stockout
 
     return _select_consistent_observation(quotes)
@@ -625,8 +646,10 @@ def reconcile_brand(
 
     All actions are journaled as shadow_inventory_sync. With
     INVENTORY_SYNC_LIVE=true a stockout pause is applied to the storefront: it
-    only stops sales, so it does not wait for stronger evidence. Reprices are
-    proposals only, and need evidence good enough to be proposed at all.
+    only stops sales, so it does not wait for stronger evidence, including a
+    bound supplier returning no quote at all. Evidence naming only another SKU
+    is not evidence about the listing and neither pauses nor reprices it.
+    Reprices are proposals only, and need evidence good enough to be proposed.
     """
     from backend.commerce.catalog import STATUS_LIVE, STATUS_PAUSED, product_catalog
     from backend.commerce.storefront import get_storefront
@@ -662,6 +685,16 @@ def reconcile_brand(
                     "supplier_quote_fetch_disabled"
                     if offers is None else "no_supplier_observation"
                 ),
+            })
+            continue
+
+        # Another SKU's stock or cost says nothing about this listing.
+        if quote is not None and _names_another_sku(entry, quote):
+            actions.append({
+                "action": "skip_unavailable",
+                "product_id": entry.product_id,
+                "reason": "supplier_sku_mismatch",
+                "provenance": _extract_provenance(entry, quote),
             })
             continue
 
