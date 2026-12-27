@@ -12,11 +12,11 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from evaluation.commerce.opportunity_synthesis import build_product_opportunity_synthesis
 from evaluation.commerce.public_market_benchmark import (
     build_public_market_benchmark,
     load_public_market_seed,
     markdown_report,
-    synthesize_from_public_market,
     to_marketplace_trend_report,
 )
 
@@ -84,7 +84,7 @@ def _dump(value: object) -> str:
 
 def _enrich(report: dict[str, object]) -> dict[str, object]:
     marketplace = to_marketplace_trend_report(report).to_dict()
-    synthesis = synthesize_from_public_market(report).to_dict()
+    synthesis = build_product_opportunity_synthesis(marketplace, None, None).to_dict()
     enriched = dict(report)
     enriched["marketplace_trend_report"] = marketplace
     enriched["opportunity_synthesis"] = synthesis

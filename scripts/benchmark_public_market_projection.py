@@ -13,13 +13,13 @@ from pathlib import Path
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from evaluation.commerce.opportunity_synthesis import build_product_opportunity_synthesis
+from evaluation.commerce.public_market_benchmark import synthesize_from_public_market
 from scripts import run_phase1_public_market_benchmark as cli
 
 
-def single_pass(report):
+def legacy_two_pass(report):
     market = cli.to_marketplace_trend_report(report).to_dict()
-    synthesis = build_product_opportunity_synthesis(market, None, None)
+    synthesis = synthesize_from_public_market(report)
     return {**report, "marketplace_trend_report": market, "opportunity_synthesis": synthesis.to_dict()}
 
 
@@ -44,8 +44,8 @@ def benchmark(iterations=100):
     if report["evidence_mode"] != "fixture_demo":
         raise ValueError("expected fixture_demo")
     original = json.dumps(report, sort_keys=True, allow_nan=False)
-    expected = cli._enrich(report)
-    variants = [("cli", cli._enrich), ("single_pass", single_pass)]
+    expected = legacy_two_pass(report)
+    variants = [("legacy_two_pass", legacy_two_pass), ("cli", cli._enrich)]
     samples = {key: [] for key, _ in variants}
     for index in range(iterations + 1):
         for key, fn in variants:
