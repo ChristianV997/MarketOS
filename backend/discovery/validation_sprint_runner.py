@@ -6,12 +6,16 @@ from typing import Mapping
 from .opportunity_registry import get_opportunity_registry
 from .opportunity_pipeline import OpportunityStageTransition
 from .validation_sprint import ValidationSprint,ValidationSprintTarget,ValidationServiceResult,PlannedValidationTarget,ValidationSprintPlan,stable_sprint_id
-from .validation_service_plan import build_validation_service_plan,build_service_inputs_for_opportunity
+from .validation_service_plan import build_validation_service_plan,build_service_inputs_for_opportunity,validation_service_candidates
 from .validation_scorecard import build_validation_scorecard
 from .validation_sprint_registry import get_validation_sprint_registry
 from .discovery_registry import get_discovery_registry
-from backend.organization.planner_executor_reviewer import run_planner_executor_reviewer
 from backend.organization.report_registry import get_report_registry
+
+def run_planner_executor_reviewer(*args, **kwargs):
+    """Load the stateful executor only on the stateful execution path."""
+    from backend.organization.planner_executor_reviewer import run_planner_executor_reviewer as run
+    return run(*args, **kwargs)
 
 def select_validation_targets(workspace_id="default",opportunity_ids=None,limit=10):
     registry=get_opportunity_registry(); items=[]
@@ -47,10 +51,12 @@ def _policy_fingerprint(value):
 def _candidate_fingerprint(items):
     return sorted((x.workspace_id,x.opportunity_type,x.name,x.category_name,x.stage,round(float(x.score or 0.0),6),sorted(str(e) for e in x.evidence_ids),json.dumps(x.metadata or {},sort_keys=True,default=str)) for x in items)
 
-def plan_validation_sprint(candidates,*,workspace_id="default",requested_ids=None,title="Opportunity Validation Sprint",objective=PLAN_OBJECTIVE,limit=10,evidence_records=(),learning_context=None,acknowledged_learning_for=(),budgets=None,portfolio=None,runaway=None,warnings=())->ValidationSprintPlan:
+def plan_validation_sprint(candidates,*,workspace_id="default",requested_ids=None,title="Opportunity Validation Sprint",objective=PLAN_OBJECTIVE,limit=10,evidence_records=(),learning_context=None,acknowledged_learning_for=(),budgets=None,portfolio=None,runaway=None,warnings=(),_offline_service_plan_snapshot=None)->ValidationSprintPlan:
     """Pure, deterministic sprint preflight over supplied opportunities.
 
-    Reads no registry, writes no state, invokes no service, and transitions no stage. Governance runs in canonical
+    Writes no state, invokes no service, and transitions no stage. The normal path
+    checks the service-contract catalog; the private offline snapshot path never
+    probes services and must not be treated as contract verification. Governance runs in canonical
     (score, name, id) order regardless of input or request order, so the shared quota and budget fall on the same
     targets for permuted or repeated inputs. The limit is applied after that ordering and is reported, never silent.
     Fail-closed rules: conflicting records for one id, unresolved evidence references, absent evidence, unknown
@@ -61,6 +67,9 @@ def plan_validation_sprint(candidates,*,workspace_id="default",requested_ids=Non
     """
     from evaluation.companyos.learning_ledger import EVENT_TYPES,FAILURE_REASONS,OUTCOMES,SUCCESS_REASONS,build_learning_ledger_report,derive_governor_influence
     from evaluation.companyos.resource_execution_governor import ACTION_TYPES,ExecutionDecisionRequest,apply_learning_influence,evaluate_execution_request
+    if _offline_service_plan_snapshot is not None:
+        if not isinstance(_offline_service_plan_snapshot, Mapping): raise ValueError("offline service snapshot must be a mapping")
+        warnings=(*warnings,"offline_service_contract_snapshot_unverified")
     if learning_context is not None and not isinstance(learning_context,Mapping): raise ValueError("learning_context must be a mapping")
     if learning_context is not None and set(learning_context)-{"events"}: raise ValueError("learning_context accepts only 'events'")
     events=list((learning_context or {}).get("events",[]) or [])
@@ -114,8 +123,18 @@ def plan_validation_sprint(candidates,*,workspace_id="default",requested_ids=Non
         if conflicted: reasons.append("duplicate_evidence_records:"+",".join(conflicted))
         unresolved=sorted(str(x) for x in opp.evidence_ids if str(x) not in evidence_by_id)
         if unresolved: reasons.append(("unresolved_evidence_reference:" if pool_complete else "evidence_reference_outside_loaded_pool:")+",".join(unresolved))
-        services=build_validation_service_plan(opp)
-        if not services: reasons.append("no_permitted_services")
+        if _offline_service_plan_snapshot is None:
+            services=build_validation_service_plan(opp)
+        else:
+            # Fixture-only projection: never import or validate a service here.
+            # A snapshot cannot establish current contract safety or authority.
+            declared=validation_service_candidates(opp)
+            supplied=_offline_service_plan_snapshot.get(oid,())
+            if not isinstance(supplied,(list,tuple)) or any(not isinstance(s,str) or s not in declared for s in supplied):
+                raise ValueError("offline service snapshot contains undeclared services")
+            services=[s for s in declared if s in supplied]
+        if not services:
+            reasons.append("no_permitted_services" if _offline_service_plan_snapshot is None else "offline_service_snapshot_missing_or_empty")
         for service in services:
             service_inputs=build_service_inputs_for_opportunity(opp,service,evidence)
             if service_inputs.get("_unsupported"): unsupported.append(service); continue
@@ -201,7 +220,11 @@ def plan_validation_sprint(candidates,*,workspace_id="default",requested_ids=Non
     ready=sorted(t.opportunity_id for t in targets if t.status in {"planned","partial"})
     if ready: steps.add("resolve_execution_authorization_before_running")
     handoff={"callable":PLAN_CALLABLE,"authorized":False,"requires_explicit_invocation":True,"requires_human_approval":True,"payload":None if not ready else {"workspace_id":workspace_id,"opportunity_ids":ready,"title":title,"apply_transitions":False,"limit":len(ready)},"side_effects_disclosed":list(_SIDE_EFFECTS_DISCLOSED)}
+    if _offline_service_plan_snapshot is not None:
+        handoff={"callable":None,"authorized":False,"payload":None,"requires_human_approval":True}
     safety={"planning_only":True,"read_only":True,"execution_authorized":False,"service_executor_invocations":0,"registry_writes":0,"opportunity_stage_transitions":0,"obsidian_writes":0,"network_calls":False,"provider_calls":False,"external_mutations":False,"approval_authority":"CompanyOS Approval Ledger (not granted by this plan)","governor_authority":"evaluation.companyos.resource_execution_governor","learning_source":"caller-supplied fixture-backed events","scorecard_mode":"preview_unregistered","trustos_gate":"not_evaluated_by_plan","workspace_isolation_gate":"not_evaluated_by_plan","launch_authority":"none","run_binding":"not_bound_run_validation_sprint_does_not_read_this_plan"}
+    if _offline_service_plan_snapshot is not None:
+        safety["service_contracts"]="unverified_offline_snapshot"
     summary={"action_type":DEEP_VALIDATION_ACTION,"resource_type":SPRINT_RESOURCE,"outcomes":dict(sorted(outcome_counts.items())),"consumed_actions":consumed_actions,"consumed_amount":round(consumed_amount,4)}
     body={"status":plan_status,"targets":[asdict(t) for t in targets],"reasons":plan_reasons,"governor_summary":summary,"approvals_required":approvals,"next_safe_steps":sorted(steps),"execution_handoff":handoff,"safety":safety,"warnings":warnings}
     plan_id="vsplan_"+_digest("plan",inputs,body)[:16]
