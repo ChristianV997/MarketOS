@@ -3,6 +3,8 @@ top-level entrypoint tying offer/funnel/content-plan/validation/checklist
 together into one CommercialRunEnvelope-backed result."""
 from __future__ import annotations
 
+import math
+
 from backend.experiments.audit_log import log_transition
 from backend.experiments.envelope import CommercialRunEnvelope
 from backend.experiments.registry import get_experiment_registry
@@ -40,6 +42,8 @@ def build_digital_product_plan(
     workspace: ClientWorkspace | None = None,
 ) -> tuple[DigitalProductPlan, CommercialRunEnvelope]:
     """Never raises: every function above is individually fail-soft."""
+    if not math.isfinite(price):
+        price = 0.0  # inf/nan is not a price; it would pass "price is set" and break strict JSON
     workspace = workspace or _default_workspace()
     workspace = get_workspace_registry().register(workspace)
     registry = get_experiment_registry()

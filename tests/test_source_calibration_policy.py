@@ -915,3 +915,32 @@ def test_run_records_are_capped_and_the_newest_are_kept(tmp_path):
         assert registry.record_run([], [], run)
     assert len(registry.runs) == RUN_RETENTION
     assert "calibration_000" not in registry.runs and f"calibration_{RUN_RETENTION + 4:03d}" in registry.runs
+
+
+# --------------------------------------------------------------------------- attribution order and empty scopes
+
+
+def test_an_import_created_after_a_comparison_is_not_attributed_to_it(world):
+    add_discovery(world, "base", []); add_discovery(world, "cur", ["supplier"])
+    add_comparison(world, "cmp", "base", "cur", created_at=T0 - DAY)
+    add_import(world, "imp_later", "supplier")  # created at T0, after the comparison
+    run = engine.run_source_calibration(WS, as_of=AS_OF)
+    compared = [s for s in run.signals if s.comparison_id]
+    assert compared and all(s.exclusion_reason == "unmatched_import" and s.related_import_id == "" for s in compared)
+
+
+@pytest.mark.parametrize("scope", [{"comparison_ids": []}, {"import_ids": []}, {"comparison_ids": [], "import_ids": []}])
+def test_an_empty_id_list_selects_nothing_and_keeps_workspace_profiles(world, scope):
+    single_source_comparisons(world, 3)
+    engine.run_source_calibration(WS, as_of=AS_OF)
+    before = world.calibration.get_profile("supplier", workspace_id=WS).to_dict()
+    run = engine.run_source_calibration(WS, as_of=AS_OF + DAY, **scope)
+    assert run.metadata["scope"] == "scoped"
+    assert not [s for s in run.signals if s.related_import_id and s.eligible]
+    assert world.calibration.get_profile("supplier", workspace_id=WS).to_dict() == before
+
+
+def test_an_omitted_scope_still_reads_the_whole_workspace(world):
+    single_source_comparisons(world, 3)
+    run = engine.run_source_calibration(WS, comparison_ids=None, import_ids=None, as_of=AS_OF)
+    assert run.metadata["scope"] == "workspace" and run.status == "completed"

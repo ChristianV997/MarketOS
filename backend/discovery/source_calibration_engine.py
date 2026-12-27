@@ -40,17 +40,18 @@ class _Derived(NamedTuple):
     import_window_truncated: bool
 
 
-def _attribute(names: list[str], job_for: Callable[[str], Any], selected: set[str] | None) -> list[tuple[str, Any, str]]:
+def _attribute(names: list[str], job_for: Callable[[str], Any], selected: set[str] | None, compared_at: float) -> list[tuple[str, Any, str]]:
     """Return (source_name, import_job_or_None, attribution) for each source a comparison touches.
 
     A change is single-source only when the baseline and current discoveries together name exactly one source,
-    and that source has exactly one import job in the workspace, and the caller selected that job. Otherwise the
-    change cannot be split between sources, so it is recorded as excluded.
+    and that source has exactly one import job in the workspace, and the caller selected that job, and the job
+    existed when the comparison was made. Otherwise the change cannot be split between sources, so it is recorded
+    as excluded.
     """
     result = []
     for name in names:
         raw = job_for(name)
-        job = None if raw is None or raw is _DUPLICATE or (selected is not None and raw.import_id not in selected) else raw
+        job = None if raw is None or raw is _DUPLICATE or (selected is not None and raw.import_id not in selected) or float(raw.created_at) > compared_at else raw
         if len(names) > 1:
             attribution = EXCLUSION_AMBIGUOUS
         elif raw is _DUPLICATE:
@@ -68,7 +69,7 @@ def _derive(workspace_id, comparison_ids, import_ids, as_of):
     import_registry = get_import_registry()
     refinement = get_refinement_registry()
     exclusions: Counter[str] = Counter()
-    if comparison_ids:
+    if comparison_ids is not None:
         comparisons = []
         for comparison_id in dict.fromkeys(comparison_ids):  # a repeated id is one comparison, not two
             comparison = refinement.get_comparison(comparison_id)
@@ -93,7 +94,7 @@ def _derive(workspace_id, comparison_ids, import_ids, as_of):
     comparisons = sorted({c.comparison_id: c for c in selected_comparisons}.values(), key=lambda x: (x.created_at, x.comparison_id))
     # The reference time comes from the data unless the caller supplies one, so identical inputs give identical output.
     reference = float(as_of) if as_of is not None else max((x.created_at for x in comparisons), default=0.0)
-    selected = set(import_ids) if import_ids else None
+    selected = None if import_ids is None else set(import_ids)  # an empty list selects nothing; only None means "all"
     def visible(job) -> bool:
         return job is not None and job.workspace_id == workspace_id and (as_of is None or float(job.created_at) <= float(as_of))
 
@@ -135,7 +136,7 @@ def _derive(workspace_id, comparison_ids, import_ids, as_of):
             exclusions["source_unattributed"] += 1
             continue
         stale = (reference - comparison.created_at) > STALE_AFTER_SECONDS
-        for source_name, job, attribution in _attribute(names, job_for, selected):
+        for source_name, job, attribution in _attribute(names, job_for, selected, comparison.created_at):
             reason = EXCLUSION_STALE if stale else ("" if attribution == "single_source" else attribution)
             if reason:
                 exclusions[reason] += 1
@@ -205,7 +206,7 @@ def run_source_calibration(workspace_id="default", comparison_ids=None, import_i
     signals, exclusions, reference, comparisons, truncated, import_truncated = derived
     profiles = build_source_calibration_profiles(signals)
     observed = [p for p in profiles if p.evidence_status == "observed"]
-    scoped = bool(comparison_ids or import_ids)
+    scoped = comparison_ids is not None or import_ids is not None
     incomplete_workspace_window = not scoped and (truncated or import_truncated)
     # With nothing in view (for example, the refinement registry was reset), the run is recorded and existing state is kept.
     nothing_in_view = not scoped and not comparisons

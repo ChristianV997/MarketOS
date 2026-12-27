@@ -9,6 +9,8 @@ permanently 0.0).
 """
 import pytest
 
+pytestmark = pytest.mark.usefixtures("live_approved")
+
 
 @pytest.fixture(autouse=True)
 def _fresh_engine(monkeypatch):

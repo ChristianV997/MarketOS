@@ -15,12 +15,16 @@ from dataclasses import dataclass
 from typing import Any, Mapping
 
 from backend.commerce.owner_opportunity_read_model import (
+    PILLAR_AREAS,
     OwnerOpportunityReadModelError,
     build_owner_opportunity_read_model,
+    reference_text,
 )
 from backend.workspaces.client_workspace import ClientWorkspace
 from backend.workspaces.registry import WorkspaceRegistry
+from evaluation.secret_markers import contains_secret_shaped
 from evaluation.trustos.client_workspace_isolation import (
+    _FORBIDDEN_VALUE_MARKERS,
     ClientWorkspaceEvidenceExport,
     ClientWorkspaceExportError,
     check_workspace_leakage,
@@ -31,56 +35,48 @@ from evaluation.trustos.client_workspace_isolation import (
 REPORT_VERSION = "client-safe-product-opportunity-report-v1"
 REPORT_PROVENANCE = "derived://client-safe-product-opportunity"
 MAX_REPORT_BYTES = 64_000
+
 _SECRET_SHAPED_VALUE = re.compile(r"(?i)(?:sk[_-](?:live|test|proj)[_-][A-Za-z0-9_-]{4,})")
+# Secret-shaped or absolute-path text. Deliberately narrower than the TrustOS
+# free-text rules, whose generic words ("cookie", "token", "strategy", ...)
+# are ordinary product vocabulary.
 _LEAKED_VALUE = re.compile(
     r"(?i)(?:ghp_|github_pat_|-----BEGIN"
+    r"|(?<![a-z0-9])(?-i:AKIA[0-9A-Z]{16})"
     r"|\bbearer\s+(?=[a-z._~+/=-]*\d)[a-z0-9._~+/=-]{16,}"
     r"|(?<![a-z0-9])sk-(?=[a-z_-]*\d)[a-z0-9_-]{16,}"
     r"|file://"
-    r'''|(?:^|[\s=(\[{,:"'])(?:[a-z]:[\\/]|\\\\[^\s\\]|/[^\s/]))'''
+    r"""|(?:^|[\s=(\[{,:"'])(?:[a-z]:[\\/]|\\\\[^\s\\]|/[^\s/]))"""
 )
+# The TrustOS export markers (internal notes, instructions, session/cookie
+# assignments) minus the single words above, so to_dict() is held to the same
+# classes as the export envelope.
+_INTERNAL_MARKERS = tuple(
+    marker
+    for marker in _FORBIDDEN_VALUE_MARKERS
+    if marker not in {"prompt", "formula", "heuristic", "strategy", "credential", "token", "cookie", "bearer "}
+) + ("internal prompt", "internal strategy", "internal heuristic")
+# Separator variants of the internal phrases above. These name internal material,
+# not products, so they apply to every value.
 _INTERNAL_VALUE = re.compile(
     r"(?i)(?:internal[_ -](?:prompt|scoring|formula|heuristic|strategy|pricing|upsell|instruction)"
     r"|source[_ ]code|raw(?:[_ ]provider)?[_ ]payload|provider[_ ]response"
-    r"|cross[_ -]client|other[_ -]client|professional packet|unredacted"
-    r"|pricing[_ -]note|upsell[_ -]note|agent[_ -]instruction)"
+    r"|cross[_ -]client|other[_ -]client|pricing[_ -]note|upsell[_ -]note|agent[_ -]instruction)"
 )
+# Source-code syntax, case-sensitive and anchored to what follows the keyword,
+# so titles such as "Import coffee sampler" or "Class A: stand" stay ordinary.
 _CODE_SHAPED_VALUE = re.compile(
-    r"(?im)^\s*(?:(?:async\s+)?def\s+\w+\s*\(|class\s+\w+(?:\s*\([^)]*\))?\s*:"
-    r"|import\s+\w+|from\s+[\w.]+\s+import\s+"
-    r"|(?:export\s+)?(?:async\s+)?function\s+\w+\s*\()"
-    r"|^\s*(?:export\s+)?(?:const|let|var)\s+\w+\s*="
+    r"(?m)^\s*(?:(?:async\s+)?def\s+\w+\s*\("
+    r"|class\s+\w+(?:\s*\([^)]*\))?\s*:\s*(?:$|pass\b)"
+    r"|import\s+[\w.]+(?:\s+as\s+\w+)?\s*;?\s*$"
+    r"|from\s+[\w.]+\s+import\s+[\w*(]"
+    r"|(?:export\s+)?(?:async\s+)?function\s+\w+\s*\("
+    r"|(?:export\s+)?(?:const|let|var)\s+\w+\s*=)"
 )
-_SENSITIVE_KEY = re.compile(
-    r"(?i)(?:internal[_ -](?:prompt|scoring|formula|heuristic|strategy|pricing|upsell|instruction)"
-    r"|source[_ ]code|raw(?:[_ ]provider)?[_ ]payload|provider[_ ](?:response|payload)"
-    r"|cross[_ -]client|other[_ -]client|credential|secret|password|api[_ -]key"
-    r"|access[_ -]token|refresh[_ -]token|authorization|cookie|token)"
-)
-_SAFE_CANDIDATE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
-_TRUSTOS_ID_COLLISION_MARKERS = (
-    "cookie",
-    "token",
-    "prompt",
-    "formula",
-    "heuristic",
-    "strategy",
-    "credential",
-    "source_code",
-    "provider_response",
-    "raw_payload",
-    "pricing_note",
-    "upsell_note",
-    "agent_instruction",
-)
-_DISPLAY_TEXT_FIELDS = frozenset({"candidate_id", "name", "category"})
-_CANDIDATE_ID_FIELDS = frozenset({"candidate_id", "ranked_candidate_ids"})
-
-_PILLAR_AREAS = {
-    "marketplace": frozenset({"market", "marketplace", "demand"}),
-    "supplier": frozenset({"supplier", "supply"}),
-    "consumer_attention": frozenset({"consumer", "attention", "consumer_attention"}),
-}
+# Single words the TrustOS envelope rejects that are ordinary in a product slug.
+_ENVELOPE_ID_COLLISIONS = ("cookie", "token", "prompt", "formula", "heuristic", "strategy", "credential")
+_SLUG_CANDIDATE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_DISPLAY_TEXT_FIELDS = ("candidate_id", "name", "category")
 _COVERAGE_FIELDS = (
     "status",
     "evidence_mode",
@@ -96,7 +92,6 @@ _COVERAGE_FIELDS = (
     "evidence_refs",
 )
 _MAX_COVERAGE_REFERENCES = 32
-_MAX_COVERAGE_REFERENCE_BYTES = 512
 
 
 class ClientSafeProductOpportunityReportError(ValueError):
@@ -116,7 +111,7 @@ def _fingerprint(value: Any) -> str:
 
 
 def _reject_secret_shaped_values(value: Any) -> None:
-    """Supplement TrustOS for underscore-form provider keys."""
+    """Protect the report itself in addition to the canonical export scan."""
     if isinstance(value, Mapping):
         for key, child in value.items():
             _reject_secret_shaped_values(key)
@@ -124,41 +119,26 @@ def _reject_secret_shaped_values(value: Any) -> None:
     elif isinstance(value, (list, tuple)):
         for child in value:
             _reject_secret_shaped_values(child)
-    elif isinstance(value, str) and _SECRET_SHAPED_VALUE.search(value):
+    elif isinstance(value, str) and (_SECRET_SHAPED_VALUE.search(value) or contains_secret_shaped(value)):
         raise ClientSafeProductOpportunityReportError("sensitive_value_rejected")
 
 
-def _reject_leaked_values(
-    value: Any, other_workspace_ids: frozenset[str], *, field_name: str | None = None
-) -> None:
-    """Check the full projection with a narrow opaque-ID exception."""
+def _reject_leaked_values(value: Any, other_workspace_ids: frozenset[str]) -> None:
+    """Screen every client-visible key and value, product text included."""
     if isinstance(value, Mapping):
         for key, child in value.items():
-            if isinstance(key, str) and _SENSITIVE_KEY.search(key):
-                raise ClientSafeProductOpportunityReportError("sensitive_value_rejected")
             _reject_leaked_values(key, other_workspace_ids)
-            _reject_leaked_values(
-                child,
-                other_workspace_ids,
-                field_name=key if isinstance(key, str) else None,
-            )
+            _reject_leaked_values(child, other_workspace_ids)
     elif isinstance(value, (list, tuple)):
         for child in value:
-            _reject_leaked_values(child, other_workspace_ids, field_name=field_name)
-    elif isinstance(value, str):
-        if field_name in _CANDIDATE_ID_FIELDS and _SAFE_CANDIDATE_ID.fullmatch(value):
-            if _LEAKED_VALUE.search(value) or any(
-                workspace_id in value.lower() for workspace_id in other_workspace_ids
-            ):
-                raise ClientSafeProductOpportunityReportError("sensitive_value_rejected")
-            return
-        if (
-            _LEAKED_VALUE.search(value)
-            or _INTERNAL_VALUE.search(value)
-            or _CODE_SHAPED_VALUE.search(value)
-            or any(workspace_id in value.lower() for workspace_id in other_workspace_ids)
-        ):
-            raise ClientSafeProductOpportunityReportError("sensitive_value_rejected")
+            _reject_leaked_values(child, other_workspace_ids)
+    elif isinstance(value, str) and (
+        _LEAKED_VALUE.search(value)
+        or _INTERNAL_VALUE.search(value)
+        or _CODE_SHAPED_VALUE.search(value)
+        or any(marker in value.lower() for marker in (*_INTERNAL_MARKERS, *other_workspace_ids))
+    ):
+        raise ClientSafeProductOpportunityReportError("sensitive_value_rejected")
 
 
 def _evidence_view(item: Mapping[str, Any]) -> dict[str, Any]:
@@ -175,21 +155,13 @@ def _evidence_view(item: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _bounded_coverage_text(value: Any) -> str | None:
-    if not isinstance(value, str) or not value.isprintable():
-        return None
-    if len(value.encode("utf-8")) > _MAX_COVERAGE_REFERENCE_BYTES:
-        return None
-    return value
-
-
 def _bounded_coverage_strings(value: Any) -> list[str]:
     if not isinstance(value, (list, tuple, set)):
         return []
     values = {
         text
         for item in value
-        if (text := _bounded_coverage_text(item)) is not None
+        if (text := reference_text(item)) is not None
     }
     return sorted(values)
 
@@ -200,11 +172,11 @@ def _coverage_reference_view(value: Any) -> dict[str, Any] | None:
         return None
     projected: dict[str, Any] = {}
     for field in ("evidence_id", "source_type", "source_ref", "status"):
-        text = _bounded_coverage_text(value.get(field))
+        text = reference_text(value.get(field))
         if text is not None:
             projected[field] = text
     for field in ("evidence_class", "freshness"):
-        text = _bounded_coverage_text(value.get(field))
+        text = reference_text(value.get(field))
         projected[field] = text if text is not None else "unknown"
     conflicting = value.get("conflicting")
     if isinstance(conflicting, bool):
@@ -219,7 +191,7 @@ def _evidence_coverage_view(value: Any) -> dict[str, dict[str, Any]]:
     if not isinstance(value, Mapping):
         return {}
     projected: dict[str, dict[str, Any]] = {}
-    for pillar in _PILLAR_AREAS:
+    for pillar in PILLAR_AREAS:
         raw = value.get(pillar)
         if not isinstance(raw, Mapping):
             continue
@@ -229,7 +201,7 @@ def _evidence_coverage_view(value: Any) -> dict[str, dict[str, Any]]:
                 continue
             raw_value = raw[field]
             if field in {"status", "evidence_mode"}:
-                item[field] = _bounded_coverage_text(raw_value) or "unknown"
+                item[field] = reference_text(raw_value) or "unknown"
             elif field in {"evidence_classes", "freshness_statuses"}:
                 item[field] = _bounded_coverage_strings(raw_value)
             elif field in {"missing", "incomplete", "stale", "conflicting", "fixture_only", "manual_imported"}:
@@ -272,7 +244,7 @@ def _candidate_view(candidate: Mapping[str, Any]) -> dict[str, Any]:
     evidence = [_evidence_view(item) for item in candidate.get("evidence", ()) if isinstance(item, Mapping)]
     by_pillar = {
         pillar: [item for item in evidence if item["area"] in areas]
-        for pillar, areas in _PILLAR_AREAS.items()
+        for pillar, areas in PILLAR_AREAS.items()
     }
     economics = candidate.get("economics", {})
     if not isinstance(economics, Mapping):
@@ -316,24 +288,23 @@ def _candidate_view(candidate: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _safe_export_payload(report: Mapping[str, Any]) -> dict[str, Any]:
-    """Pass only bounded evidence metadata through the canonical TrustOS boundary."""
+    """Map the report into TrustOS' existing metadata-only export shape."""
     evidence_required = []
     for candidate in report["candidates"]:
-        candidate_id = candidate.get("candidate_id")
+        candidate_id = candidate["candidate_id"]
+        identity = {"candidate_id": candidate_id}
         if (
             isinstance(candidate_id, str)
-            and _SAFE_CANDIDATE_ID.fullmatch(candidate_id)
-            and not any(marker in candidate_id.casefold() for marker in _TRUSTOS_ID_COLLISION_MARKERS)
+            and _SLUG_CANDIDATE_ID.fullmatch(candidate_id)
+            and any(word in candidate_id.casefold() for word in _ENVELOPE_ID_COLLISIONS)
         ):
-            candidate_identity = {"candidate_id": candidate_id}
-        else:
-            candidate_identity = {
+            identity = {
                 "candidate_ref": _fingerprint({"candidate_id": candidate_id}),
                 "candidate_id_redacted": True,
             }
         evidence_required.append(
             {
-                **candidate_identity,
+                **identity,
                 "evidence_by_pillar": candidate["evidence_by_pillar"],
                 "evidence_coverage": candidate["evidence_coverage"],
                 "evidence_classes": candidate["evidence_classes"],
@@ -352,50 +323,38 @@ def _safe_export_payload(report: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _trustos_boundary_view(value: Any, *, candidate_record: bool = False) -> Any:
-    """Neutralize only direct candidate display text for TrustOS validation."""
-    if isinstance(value, Mapping):
-        projected: dict[Any, Any] = {}
-        for key, child in value.items():
-            if candidate_record and key in _DISPLAY_TEXT_FIELDS:
-                projected[key] = "[display text]"
-            elif key == "ranked_candidate_ids" and isinstance(child, (list, tuple)):
-                projected[key] = ["[candidate id]" for _ in child]
-            else:
-                projected[key] = _trustos_boundary_view(
-                    child, candidate_record=key == "candidates"
-                )
-        return projected
-    if isinstance(value, (list, tuple)):
-        return [_trustos_boundary_view(child, candidate_record=candidate_record) for child in value]
-    return value
-
-
 def _validate_full_projection_boundary(
     report: Mapping[str, Any], *, workspace: ClientWorkspace, registry: WorkspaceRegistry
 ) -> None:
-    findings = check_workspace_leakage(
-        _trustos_boundary_view(report),
+    """Run the word-level TrustOS screen over everything that is not product text.
+
+    Candidate ids, names and categories are replaced with placeholders: they are
+    covered by ``_reject_leaked_values``, and the TrustOS single-word rules would
+    reject ordinary products. ``credentials_present`` is dropped because its key
+    name alone trips the screen; the caller has already required it to be False.
+    """
+    view = dict(report)
+    view["candidates"] = [
+        {key: "[product text]" if key in _DISPLAY_TEXT_FIELDS else value for key, value in candidate.items()}
+        for candidate in report["candidates"]
+    ]
+    view["ranked_candidate_ids"] = ["[candidate id]" for _ in report["ranked_candidate_ids"]]
+    view["safety"] = {key: value for key, value in report["safety"].items() if key != "credentials_present"}
+    if check_workspace_leakage(
+        view,
         client_safe=True,
         current_workspace_id=workspace.workspace_id,
         registry=registry,
-    )
-    if findings:
+    ):
         raise ClientSafeProductOpportunityReportError("sensitive_value_rejected")
-
-
-def _client_safety_view(safety: Mapping[str, Any]) -> dict[str, Any]:
-    """Use a non-secret-bearing label for the offline safety assertion."""
-    result = dict(safety)
-    if result.pop("credentials_present", None) is not False:
-        raise ClientSafeProductOpportunityReportError("export_rejected")
-    result["access_material_present"] = False
-    return result
 
 
 @dataclass(frozen=True)
 class ClientSafeProductOpportunityReport:
-    """Deterministic client-safe report plus its canonical TrustOS envelope."""
+    """Deterministic client-safe report plus its canonical TrustOS envelope.
+
+    ``report`` and ``export`` return copies of the validated snapshot.
+    """
 
     _report_json: str
     _export: ClientWorkspaceEvidenceExport
@@ -503,9 +462,11 @@ def build_client_safe_product_opportunity_report(
             "discovery": "services.opportunity_discovery.service.run_discovery",
             "client_export": "evaluation.trustos.client_workspace_isolation.export_client_evidence",
         },
-        "safety": _client_safety_view(read_model["safety"]),
+        "safety": dict(read_model["safety"]),
     }
     report_body["fingerprint"] = _fingerprint(report_body)
+    if report_body["safety"].get("credentials_present") is not False:
+        raise ClientSafeProductOpportunityReportError("export_rejected")
     _reject_secret_shaped_values(report_body)
     _reject_leaked_values(
         report_body,
@@ -527,8 +488,7 @@ def build_client_safe_product_opportunity_report(
             payload=_safe_export_payload(report_body),
         )
     except ClientWorkspaceExportError as exc:
-        code = "sensitive_value_rejected" if exc.code == "content_rejected" else exc.code
-        raise ClientSafeProductOpportunityReportError(code) from None
+        raise ClientSafeProductOpportunityReportError(exc.code) from None
     except Exception:
         raise ClientSafeProductOpportunityReportError("export_rejected") from None
     return ClientSafeProductOpportunityReport(

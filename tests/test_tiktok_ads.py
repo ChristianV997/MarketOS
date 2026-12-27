@@ -2,6 +2,8 @@
 import os
 import pytest
 
+pytestmark = pytest.mark.usefixtures("live_approved")
+
 
 # Force dry-run for all tests
 os.environ.setdefault("TIKTOK_DRY_RUN", "true")

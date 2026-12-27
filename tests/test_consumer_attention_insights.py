@@ -217,3 +217,25 @@ def test_all_observed_records_stay_observed():
 
     assert report.evidence_mode == "observed"
     assert {item.evidence_class for item in report.demand_themes} == {"observed"}
+
+
+@pytest.mark.parametrize(
+    ("overrides", "claim"),
+    [
+        ({"platform": "amazon", "source_type": "amazon_reviews_snapshot", "keyword": "", "objection": "proven demand and guaranteed sales"}, "guaranteed sales"),
+        ({"keyword": "verified supplier lamp"}, "verified supplier"),
+        ({"trend_label": "guaranteed sales"}, "guaranteed sales"),
+        ({"platform": "meta", "source_type": "meta_ad_library_snapshot", "hook": "Customers will buy this lamp"}, "customers will buy"),
+        ({"platform": "amazon", "source_type": "amazon_reviews_snapshot", "keyword": "", "pain_point": "proven demand"}, "proven demand"),
+        ({"platform": "youtube", "source_type": "youtube_comments_manual_import", "keyword": "", "hook": "buying intent is high"}, "buying intent"),
+        ({"creator_style": "guaranteed sales pitch"}, "guaranteed sales"),
+    ],
+)
+def test_unsupported_wording_is_flagged_and_never_quoted(overrides, claim):
+    report = build_consumer_attention_insights([_row(**overrides)])
+    encoded = json.dumps(report.to_dict()).casefold()
+
+    assert claim not in encoded
+    assert claim.replace(" ", "-") not in encoded
+    insights = [*report.demand_themes, *report.objections, *report.audience_hints]
+    assert any("unsupported_claim_not_promoted" in item.unsupported_claims for item in insights)

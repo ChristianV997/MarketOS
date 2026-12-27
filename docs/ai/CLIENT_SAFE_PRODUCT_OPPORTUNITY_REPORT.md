@@ -38,24 +38,20 @@ Missing amounts remain
 missing; explicit zero values remain explicit values. Currency conversion is
 never inferred or performed.
 
-The returned JSON and markdown are the complete client-safe projection. The
-TrustOS envelope carries only bounded evidence metadata under
-`client_export.payload.evidence_required`; free-form display text such as a
-candidate name is intentionally kept out of that envelope because the
-canonical boundary rejects security words even when they are ordinary product
-language. The complete projection is still checked locally for secret-shaped,
-path-shaped, internal-field, and cross-workspace values before export.
-The offline safety assertion `credentials_present: false` is projected as
-`access_material_present: false` to avoid a forbidden TrustOS key. TrustOS
-free-text rules are deliberately fail-closed for the metadata envelope;
-ordinary display names containing words such as “cookie” or “token” remain
-valid in the returned report but are not copied into that envelope. Candidate
-IDs that collide with the canonical word-level filter remain unchanged in the
-report and use a deterministic opaque `candidate_ref` in the envelope instead
-of being rejected solely for that collision. Slash-
-separated labels and SK-prefixed names can still be blocked by the local
-path/key rules. An additional narrow check rejects underscore-form
-provider keys. The projection excludes raw reports,
+The returned JSON and markdown are copies of one validated snapshot. The export
+envelope is produced only by
+`evaluation.trustos.client_workspace_isolation.export_client_evidence` and uses
+its existing metadata allowlist, so candidate names and categories are not
+copied into it. Every client-visible key and value is also checked for another
+registered workspace id, secret-shaped text (including AWS access key ids),
+absolute filesystem paths, source-code syntax, and the TrustOS export markers
+for internal notes, agent instructions and session/cookie assignments; any
+match rejects the report. Every field other than candidate id, name and category
+also passes the full TrustOS leakage screen. The single generic TrustOS words are
+not applied to product text, so names such as "Cookie cutter set" or "Token
+holder" pass. A product slug such as `token-holder` stays in the report and is
+carried in the envelope as an opaque `candidate_ref`. This is a substring
+screen, not proof that text is free of internal content. The projection excludes raw reports,
 prompts, formulas, heuristics, source code, raw provider payloads,
 credentials, filesystem paths, and cross-workspace data. It is deterministic,
 bounded, offline, read-only, and not evidence of supplier verification, legal
