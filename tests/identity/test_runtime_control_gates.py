@@ -161,11 +161,12 @@ def effects(api, monkeypatch) -> Effects:
         return SimpleNamespace(capital=1000.0, total_cycles=7, event_log=SimpleNamespace(rows=[1, 2]), detected_regime="RESEARCH")
 
     class _RecordingThread:
-        def __init__(self, *, target, daemon):
+        def __init__(self, *, target, daemon, args):
             self._daemon = daemon
+            self._args = args
 
         def start(self):
-            rec.record("runner.thread_start", daemon=self._daemon)
+            rec.record("runner.thread_start", args=self._args, daemon=self._daemon)
 
     def report(name: str):
         def run(*args, **kwargs):
