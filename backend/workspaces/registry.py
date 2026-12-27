@@ -15,6 +15,10 @@ from .client_workspace import ClientWorkspace
 _DEFAULT_FILENAME = "workspaces.json"
 
 
+def _without_timestamps(row: dict) -> dict:
+    return {key: value for key, value in row.items() if key not in ("created_at", "updated_at")}
+
+
 class WorkspaceRegistry:
     def __init__(self, path: str | None = None) -> None:
         self._path = path or state_path(_DEFAULT_FILENAME)
@@ -27,9 +31,20 @@ class WorkspaceRegistry:
         return save_json_atomic(self._path, all_data)
 
     def register(self, workspace: ClientWorkspace) -> ClientWorkspace:
+        """Store ``workspace`` and return the canonical entry; use the return value.
+
+        Every request builds its own default workspace, whose name (so its id) is shared.
+        One that differs only in timestamps is already registered: rewriting it would
+        invalidate the entry that overlapping requests are bound to (``ArtifactStore``
+        requires an exact match).
+        """
         with self._lock:
             data = self._load()
-            data[workspace.workspace_id] = workspace.to_dict()
+            row = workspace.to_dict()
+            stored = data.get(workspace.workspace_id)
+            if stored is not None and _without_timestamps(stored) == _without_timestamps(row):
+                return ClientWorkspace.from_dict(stored)
+            data[workspace.workspace_id] = row
             self._persist(data)
         return workspace
 
@@ -49,7 +64,11 @@ class WorkspaceRegistry:
 
     def update(self, workspace: ClientWorkspace) -> ClientWorkspace:
         workspace.touch()
-        return self.register(workspace)
+        with self._lock:
+            data = self._load()
+            data[workspace.workspace_id] = workspace.to_dict()
+            self._persist(data)
+        return workspace
 
 
 _registry: WorkspaceRegistry | None = None

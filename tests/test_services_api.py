@@ -246,3 +246,26 @@ def test_sales_automation_route_refuses_a_real_handoff(client, monkeypatch):
     assert response.status_code == 403
     assert response.json() == {"error": "live_action_not_approved"}
     assert calls == []
+
+
+def test_overlapping_requests_do_not_invalidate_each_other(client, monkeypatch):
+    """Requests without a workspace share one default; a second one used to break the first."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    import services.unit_economics.analyzer as analyzer
+
+    both_registered = threading.Barrier(2, timeout=10)
+    build_store = analyzer.ArtifactStore
+
+    def store_after_both(workspace, *args, **kwargs):
+        both_registered.wait()
+        return build_store(workspace, *args, **kwargs)
+
+    monkeypatch.setattr(analyzer, "ArtifactStore", store_after_both)
+
+    def call(_):
+        return client.post("/api/services/unit-economics", params={"product": "Widget", "cost": 10.0, "price": 40.0})
+
+    with ThreadPoolExecutor(2) as pool:
+        assert [r.status_code for r in pool.map(call, range(2))] == [200, 200]
