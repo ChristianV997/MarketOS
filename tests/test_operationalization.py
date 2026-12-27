@@ -11,6 +11,8 @@ Covers:
 """
 import time
 
+import pytest
+
 
 # ── Reddit adapter ────────────────────────────────────────────────────────────
 
@@ -171,11 +173,26 @@ def test_intelligence_loop_empty_input():
 
 # ── New orchestrator workers ──────────────────────────────────────────────────
 
-def test_run_content_generation_returns_status_dict():
+@pytest.fixture
+def offline_signals(monkeypatch):
+    """These paths must never fan out to the real signal sources."""
+    from core.signals import signal_engine
+    monkeypatch.setattr(signal_engine, "get",
+                        lambda **_: [{"product": "offline-widget", "score": 0.9}])
+
+
+def test_run_content_generation_returns_status_dict(offline_signals):
     from orchestrator.main import _run_content_generation
     result = _run_content_generation()
     assert "status" in result
     assert result["status"] in ("ok", "skipped", "error")
+
+
+@pytest.fixture(autouse=True)
+def no_event_bus(monkeypatch):
+    """The real emitters publish to Redis."""
+    monkeypatch.setattr("backend.events.emitter.emit_campaign_launched", lambda **_: None)
+    monkeypatch.setattr("backend.events.emitter.emit_metrics_ingested", lambda *_: None)
 
 
 def test_run_metrics_ingestion_returns_status_dict():
@@ -194,7 +211,7 @@ def test_run_metrics_ingestion_does_not_raise():
         raise AssertionError(f"_run_metrics_ingestion raised: {exc}")
 
 
-def test_run_content_generation_does_not_raise():
+def test_run_content_generation_does_not_raise(offline_signals):
     from orchestrator.main import _run_content_generation
     try:
         _run_content_generation()
@@ -235,7 +252,7 @@ def test_signal_engine_has_youtube_source():
 
 # ── /opportunities endpoint ───────────────────────────────────────────────────
 
-def test_opportunities_endpoint_structure():
+def test_opportunities_endpoint_structure(offline_signals):
     from fastapi.testclient import TestClient
     from backend.api import app
     client = TestClient(app)
@@ -247,7 +264,7 @@ def test_opportunities_endpoint_structure():
     assert isinstance(data["opportunities"], list)
 
 
-def test_opportunities_each_has_required_fields():
+def test_opportunities_each_has_required_fields(offline_signals):
     from fastapi.testclient import TestClient
     from backend.api import app
     client = TestClient(app)
@@ -260,7 +277,7 @@ def test_opportunities_each_has_required_fields():
         assert not missing, f"opportunity missing fields: {missing}"
 
 
-def test_opportunities_sorted_by_action_priority():
+def test_opportunities_sorted_by_action_priority(offline_signals):
     from fastapi.testclient import TestClient
     from backend.api import app
     client = TestClient(app)

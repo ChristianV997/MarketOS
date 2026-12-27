@@ -10,3 +10,10 @@ export function joinApiPath(baseUrl: string, path: string): string {
   const normalizedPath = path.startsWith("/") ? path : `/${path}`;
   return `${baseUrl}${normalizedPath}`;
 }
+
+/** WebSocket URL on the same API base as the HTTP calls; same origin as the page when no base is set. */
+export function resolveSocketUrl(path: string, pageUrl: string, baseUrl = resolveApiBaseUrl()): string {
+  const url = new URL(joinApiPath(baseUrl, path), pageUrl);
+  url.protocol = url.protocol === "https:" || url.protocol === "wss:" ? "wss:" : "ws:";
+  return url.href;
+}

@@ -7,14 +7,15 @@ still defined in backend/api.py and referenced via ``_core``.
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 
 from backend import api as _core
+from backend.identity.operator_gates import commerce_execution_gate, runtime_control_gate
 
 router = APIRouter()
 
 
-@router.post("/ajo/apply")
+@router.post("/ajo/apply", dependencies=[Depends(commerce_execution_gate)])
 def ajo_apply(campaign_id: str, action: str, budget_multiplier: float = 1.5):
     """Apply a MarketOS action (pause/scale/hold) to an Adobe AJO campaign."""
     from backend.integrations.adobe_ajo import apply_decision
@@ -54,7 +55,7 @@ def campaigns():
     return result
 
 
-@router.post("/campaigns/{campaign_id}/override")
+@router.post("/campaigns/{campaign_id}/override", dependencies=[Depends(runtime_control_gate)])
 def campaign_override(campaign_id: str, action: str):
     """Manual override for a campaign: scale | pause | kill."""
     allowed = {"scale", "pause", "kill", "hold"}

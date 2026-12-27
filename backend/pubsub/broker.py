@@ -11,6 +11,7 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from backend.identity.repository import OWNER_TYPE
 from backend.identity.workspaces import WORKSPACE_ID_PATTERN, WorkspaceAccess
 from backend.events.schemas import (
     LEGACY_SNAPSHOT,
@@ -45,6 +46,8 @@ class EventEnvelope:
     replay_hash: str | None = None
     # Authority is separate from the arbitrary payload. Legacy events are unscoped.
     workspace_id: str | None = None
+    # Server-set opt-in for internal operator telemetry that carries no tenant data.
+    system: bool = False
 
     def payload_json(self) -> str:
         return json.dumps(self.payload, default=str)
@@ -85,15 +88,22 @@ class LiveSubscriptionOverflow(Exception):
 class LiveSubscription:
     """Independent bounded buffer; never drains another subscriber's events."""
 
-    def __init__(self, workspace_id: str, capacity: int = 1000):
+    def __init__(self, workspace_id: str, capacity: int = 1000, *, receives_system: bool = False):
         self.workspace_id = workspace_id
+        self.receives_system = receives_system
         self._capacity = capacity
         self._items: deque[EventEnvelope] = deque()
         self._lock = threading.Lock()
         self._overflowed = False
 
+    def accepts(self, env: EventEnvelope) -> bool:
+        """Own workspace, or a system event for an internal operator. Unscoped is dropped."""
+        if env.workspace_id is None:
+            return env.system and self.receives_system
+        return env.workspace_id == self.workspace_id
+
     def _push(self, env: EventEnvelope) -> None:
-        if env.workspace_id != self.workspace_id:
+        if not self.accepts(env):
             return
         with self._lock:
             if self._overflowed:
@@ -175,7 +185,10 @@ class PubSubBroker:
         self._live_subscriptions: set[LiveSubscription] = set()
 
     def subscribe_live(self, access: WorkspaceAccess) -> LiveSubscription:
-        subscription = LiveSubscription(workspace_id_from_access(access))
+        subscription = LiveSubscription(
+            workspace_id_from_access(access),
+            receives_system=access.workspace_type == OWNER_TYPE,
+        )
         with self._lock:
             self._live_subscriptions.add(subscription)
         return subscription
@@ -220,12 +233,19 @@ class PubSubBroker:
         correlation_id: str | None = None,
         *,
         workspace_access: WorkspaceAccess | None = None,
+        system_event: bool = False,
     ) -> str:
         """Publish globally, or live-only to a server-resolved workspace.
 
         Scoped callers must authorize the data against the supplied membership.
         Scoped events never enter legacy unscoped streams, callbacks or replay.
+
+        ``system_event`` also delivers an unscoped event to internal operator
+        live subscribers. Set it only when the producer builds a payload that
+        carries no workspace, client, customer, webhook or credential data.
         """
+        if system_event and workspace_access is not None:
+            raise ValueError("a system event cannot be workspace scoped")
 
         # Only trusted server code may pass the access resolved by the identity layer.
         # A workspace_id in payload is never used for routing or authorization.
@@ -266,6 +286,7 @@ class PubSubBroker:
             sequence_id=sequence_id,
             replay_hash=replay_hash,
             workspace_id=workspace_id,
+            system=system_event is True,
         )
 
         # Scoped events are live-only until the legacy sinks support scoped reads.
@@ -365,8 +386,12 @@ class PubSubBroker:
             source=source,
         )
 
-    def emit_task_inventory(self, inv: dict, source: str = "system") -> str:
-        return self.publish(TASK_INVENTORY, {**inv, "ts": time.time()}, source=source)
+    def emit_task_inventory(
+        self, inv: dict, source: str = "system", *, system_event: bool = False
+    ) -> str:
+        return self.publish(
+            TASK_INVENTORY, {**inv, "ts": time.time()}, source=source, system_event=system_event
+        )
 
     def emit_signals_updated(
         self, signals: list[dict], source: str = "api"

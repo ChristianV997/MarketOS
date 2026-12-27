@@ -2,7 +2,8 @@
 
 Covers the mutating routes that were reachable without caller identity: the manual cycle and background
 runner (``api/routes/cycle_control.py``), the global kill-switch (``api/routes/agents_risk.py``), and the
-commerce and Postiz execution routes mounted on ``backend.api.app``.
+commerce and Postiz execution routes mounted on ``backend.api.app``, plus the campaign override,
+``/control/*``, TikTok and AJO action routes.
 
 Identity uses the production dependency chain: a fake verifier maps synthetic tokens to principals, and
 the workspace repository is the SQLite-backed one from ``tests/identity/conftest.py``. Every side effect and
@@ -14,10 +15,11 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 from backend.identity.errors import IdentityError
-from backend.identity.http import get_token_verifier, get_workspace_repository
+from backend.identity.http import get_token_verifier, get_workspace_repository, require_principal
 from backend.identity.principal import VerifiedPrincipal
 from backend.identity.roles import (
     CLIENT_VIEWER,
@@ -45,6 +47,15 @@ GATED_ROUTES = [
     pytest.param("/commerce/provider-cycle", {"urls": ["https://research.example.test/feed"]}, True, id="commerce-provider-cycle"),
     pytest.param("/commerce/publish", {"product_id": "p-1", "creative_id": "c-1", "hook": "h"}, True, id="commerce-publish"),
     pytest.param("/integrations/postiz/analytics/reconcile", {"post_id": "post-1", "campaign_id": "camp-1"}, True, id="postiz-reconcile"),
+    pytest.param("/campaigns/camp_us_001/override?action=kill", None, True, id="campaign-override"),
+    pytest.param("/control/pause/p-1", None, True, id="control-pause"),
+    pytest.param("/control/resume/p-held", None, True, id="control-resume"),
+    pytest.param("/control/budget/p-1?budget=25", None, True, id="control-budget"),
+    pytest.param("/control/approve/p-1", None, True, id="control-approve"),
+    pytest.param("/tiktok/launch?product=p-1", None, True, id="tiktok-launch"),
+    pytest.param("/tiktok/check?campaign_id=camp-1&spend=130&budget=100&roas=0.5", None, True, id="tiktok-check"),
+    pytest.param("/ajo/apply?campaign_id=camp-1&action=pause", None, True, id="ajo-apply"),
+    pytest.param("/runtime/skills/safe_command/execute", {"command": "pwd"}, True, id="skill-execute"),
 ]
 
 # (wiring, headers, expected status, expected code). Wiring says which identity providers the app has:
@@ -123,13 +134,17 @@ def api(monkeypatch):
 
 @pytest.fixture
 def effects(api, monkeypatch) -> Effects:
+    import api.control as control
     import api.routes.cycle_control as cycle_control
     import backend.commerce as commerce
     import backend.commerce.feedback as feedback
     import backend.commerce.loop as commerce_loop
     import backend.execution.loop as execution_loop
     from backend.commerce.feedback import webhook_feedback_recorder
+    from backend.integrations import adobe_ajo, tiktok_ads
     from backend.integrations.postiz import publisher
+    from backend.runtime import skills as runtime_skills
+    from core.content.playbook import playbook_memory
 
     rec = Effects()
 
@@ -137,6 +152,9 @@ def effects(api, monkeypatch) -> Effects:
     for name in ("_state", "_last_cycle_at", "_bg_running"):
         monkeypatch.setattr(api, name, getattr(api, name))
     monkeypatch.setattr(api, "_global_risk_engine", rec.engine)
+    monkeypatch.setattr(api, "_campaign_overrides", {})
+    for key, value in (("paused_products", {"p-held"}), ("manual_budgets", {}), ("approved_products", set())):
+        monkeypatch.setitem(control.STATE, key, value)
 
     def fake_run_cycle(state):
         rec.record("cycle.run", state)
@@ -169,6 +187,20 @@ def effects(api, monkeypatch) -> Effects:
         rec.record("feedback.record_observation", observation.post_id)
         return {"recorded": True}
 
+    def outbound(name: str, result: dict):
+        def run(*args, **kwargs):
+            rec.record(name, *args, **kwargs)
+            return result
+
+        return run
+
+    monkeypatch.setattr(runtime_skills, "get_skill_registry",
+                        lambda: SimpleNamespace(execute=outbound("skill.execute", {"status": "ok"})))
+    monkeypatch.setattr(tiktok_ads, "_DRY_RUN", True)
+    monkeypatch.setattr(playbook_memory, "get", lambda _product: SimpleNamespace(product="p-1"))
+    monkeypatch.setattr(tiktok_ads, "launch_from_playbook", outbound("tiktok.launch", {"status": "ok", "dry_run": True}))
+    monkeypatch.setattr(tiktok_ads, "check_and_act", outbound("tiktok.check", "killed"))
+    monkeypatch.setattr(adobe_ajo, "apply_decision", outbound("ajo.apply", {"status": "paused_mock"}))
     monkeypatch.setattr(execution_loop, "run_cycle", fake_run_cycle)
     monkeypatch.setattr(cycle_control, "threading", SimpleNamespace(Thread=_RecordingThread))
     monkeypatch.setattr(commerce, "run_commerce_cycle", report("commerce.cycle"))
@@ -188,7 +220,16 @@ def _wire(api, monkeypatch, store, wiring: str) -> None:
 
 
 def _state(api, effects: Effects) -> tuple:
-    return (api._state, api._last_cycle_at, api._bg_running, effects.engine.kill_switch_active)
+    from api.control import STATE
+
+    return (
+        api._state,
+        api._last_cycle_at,
+        api._bg_running,
+        effects.engine.kill_switch_active,
+        dict(api._campaign_overrides),
+        {key: value.copy() for key, value in STATE.items()},
+    )
 
 
 @pytest.mark.parametrize("path, body, bg_running", GATED_ROUTES)
@@ -245,6 +286,27 @@ def test_killswitch_activate_keeps_response_contract_for_operator(api, store, ef
     assert effects.engine.kill_switch_active is True
 
 
+@pytest.mark.parametrize(
+    "kwargs, reason",
+    [
+        pytest.param({"json": {"reason": "ops-body"}}, "ops-body", id="dashboard-json-body"),
+        pytest.param({"json": {"reason": "ops-body"}, "params": {"reason": "ops-query"}}, "ops-query", id="query-wins"),
+        pytest.param({}, "manual", id="no-reason"),
+        # A halt must not be refused because the body carrying the reason is unusable.
+        pytest.param({"content": b"{not json", "headers": {"Content-Type": "application/json"}}, "manual", id="malformed-body"),
+        pytest.param({"json": ["ops-body"]}, "manual", id="non-object-body"),
+        pytest.param({"json": {"reason": 7}}, "manual", id="non-string-reason"),
+    ],
+)
+def test_killswitch_activate_reads_reason_from_body_or_query(api, store, effects, monkeypatch, kwargs, reason):
+    _wire(api, monkeypatch, store, "wired")
+    headers = {**OPERATOR_HEADERS, **kwargs.pop("headers", {})}
+    response = TestClient(api.app).post("/risk/killswitch/activate", headers=headers, **kwargs)
+    assert response.status_code == 200
+    assert response.json() == {"kill_switch_active": True, "reason": reason}
+    assert effects.calls == [("killswitch.activate", (reason,), {})]
+
+
 def test_killswitch_deactivate_keeps_response_contract_for_operator(api, store, effects, monkeypatch):
     _wire(api, monkeypatch, store, "wired")
     effects.engine.kill_switch_active = True
@@ -298,6 +360,78 @@ def test_postiz_reconcile_keeps_response_contract_for_operator(api, store, effec
     assert response.status_code == 200
     assert response.json() == {"reconciled": True, "observation": {"post_id": "post-1"}, "feedback": {"recorded": True}}
     assert effects.names() == ["postiz.fetch_campaign_observation", "feedback.record_observation"]
+
+
+def test_campaign_override_keeps_response_contract_for_operator(api, store, effects, monkeypatch):
+    _wire(api, monkeypatch, store, "wired")
+    response = TestClient(api.app).post("/campaigns/camp_us_001/override?action=kill", headers=OPERATOR_HEADERS)
+    assert response.status_code == 200
+    assert response.json() == {"campaign_id": "camp_us_001", "status": "kill", "overridden": True}
+    assert api._campaign_overrides == {"camp_us_001": "kill"}
+
+
+def test_control_routes_keep_response_contract_for_operator(api, store, effects, monkeypatch):
+    from api.control import STATE
+
+    _wire(api, monkeypatch, store, "wired")
+    client = TestClient(api.app)
+    for path, status in (
+        ("/control/pause/p-1", "paused"),
+        ("/control/resume/p-held", "resumed"),
+        ("/control/budget/p-1?budget=25", "updated"),
+        ("/control/approve/p-1", "approved"),
+    ):
+        response = client.post(path, headers=OPERATOR_HEADERS)
+        assert (response.status_code, response.json()) == (200, {"status": status})
+    assert STATE == {"paused_products": {"p-1"}, "manual_budgets": {"p-1": 25.0}, "approved_products": {"p-1"}}
+
+
+def test_tiktok_and_ajo_actions_run_once_for_operator(api, store, effects, monkeypatch):
+    _wire(api, monkeypatch, store, "wired")
+    client = TestClient(api.app)
+    for path in (
+        "/tiktok/launch?product=p-1",
+        "/tiktok/check?campaign_id=camp-1&spend=130&budget=100&roas=0.5",
+        "/ajo/apply?campaign_id=camp-1&action=pause",
+    ):
+        assert client.post(path, headers=OPERATOR_HEADERS).status_code == 200
+    assert effects.names() == ["tiktok.launch", "tiktok.check", "ajo.apply"]
+
+
+def test_skill_runs_once_for_operator(api, store, effects, monkeypatch):
+    _wire(api, monkeypatch, store, "wired")
+    response = TestClient(api.app).post(
+        "/runtime/skills/safe_command/execute", json={"command": "pwd"}, headers=OPERATOR_HEADERS)
+    assert response.json() == {"status": "ok"}
+    assert effects.names() == ["skill.execute"]
+
+
+def test_operator_identity_is_not_live_approval_for_tiktok(api, store, effects, monkeypatch):
+    from backend.integrations import tiktok_ads
+
+    _wire(api, monkeypatch, store, "wired")
+    monkeypatch.setattr(tiktok_ads, "_DRY_RUN", False)
+    response = TestClient(api.app).post("/tiktok/launch?product=p-1", headers=OPERATOR_HEADERS)
+    assert response.status_code == 403
+    assert response.json()["error"] == "live_action_not_approved"
+    assert effects.calls == []
+
+
+def test_every_mutating_route_in_these_modules_requires_identity():
+    """Fails when a later route is added to one of these routers without a gate."""
+    from api import control
+    from api.routes import agents_risk, dashboard_panels, tiktok
+
+    def authenticated(dependant) -> bool:
+        return any(item.call is require_principal or authenticated(item) for item in dependant.dependencies)
+
+    ungated = [
+        route.path
+        for module in (control, agents_risk, dashboard_panels, tiktok)
+        for route in module.router.routes
+        if isinstance(route, APIRoute) and route.methods - {"GET", "HEAD", "OPTIONS"} and not authenticated(route.dependant)
+    ]
+    assert ungated == []
 
 
 def test_runtime_and_commerce_permissions_are_granted_to_internal_operator_only():

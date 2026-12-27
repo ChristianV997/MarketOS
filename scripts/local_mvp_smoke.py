@@ -9,7 +9,6 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -25,9 +24,9 @@ from backend.mvp_commerce.public_run import run_commerce_mvp_from_public_rss
 from backend.mvp_commerce.runner import run_commerce_mvp_slice
 
 try:
-    from .deployment_smoke_check import build_report
+    from .deployment_smoke_check import _safe_url_value, build_report
 except ImportError:  # Direct ``python scripts/local_mvp_smoke.py`` execution.
-    from deployment_smoke_check import build_report
+    from deployment_smoke_check import _safe_url_value, build_report
 
 FIXTURE = ROOT / "tests/fixtures/commerce_mvp/public_signals.json"
 SHOPIFY_FIXTURE = ROOT / "tests/fixtures/shopify_readonly/shopify_sample.json"
@@ -59,31 +58,12 @@ _SECRET_ENV_KEYS = frozenset({
 })
 
 
-def _safe_url(url_str: str) -> str:
-    try:
-        parts = urlsplit(url_str.strip())
-        if parts.scheme and parts.netloc:
-            netloc = parts.netloc
-            if "@" in netloc:
-                netloc = netloc.split("@", 1)[1]
-            return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
-    except Exception:
-        return "[redacted-url]"
-    return url_str
-
-
 def _sanitize_string(text: str, secret_values: tuple[str, ...]) -> str:
     res = text
     for sec in secret_values:
         if sec and len(sec) >= 4 and sec in res:
             res = res.replace(sec, "[redacted]")
-    if res.startswith(("http://", "https://")):
-        return _safe_url(res)
-    url_match = re.search(r"https?://[^\s\"'>]+", res)
-    if url_match:
-        original_url = url_match.group(0)
-        safe_url = _safe_url(original_url)
-        res = res.replace(original_url, safe_url)
+    res = re.sub(r"https?://\S+", lambda match: _safe_url_value(match.group(0)), res)
     return _TOKEN_PATTERN.sub("[redacted]", res)
 
 
