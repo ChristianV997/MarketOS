@@ -7,10 +7,13 @@ chain around each live call are all unchanged — only the "make the actual
 API call" leaf inside each function was swapped.
 """
 import logging
+import math
 import os
+from contextlib import nullcontext
 import datetime
 
 from backend.patterns.safe_call import safe_call
+from backend.risk.gate import require_live_approval
 
 try:
     from facebook_business.api import FacebookAdsApi
@@ -111,6 +114,7 @@ def create_campaign(name: str, objective: str = "OUTCOME_SALES",
         _log.info("meta_dry_run op=create_campaign")
         cid = _next_dry_id("dry_meta")
     else:
+        require_live_approval()
         _ensure_api()
         obj = _call_with_guards("campaigns", lambda: Campaign(parent_id=f"act_{AD_ACCOUNT_ID}").api_create(
             params={
@@ -141,37 +145,60 @@ def pause_campaign(campaign_id: str) -> bool:
     return ok
 
 
+def _platform_daily_budget(ad_set_id: str) -> float | None:
+    """The ad set's daily budget as Meta holds it, or None when it cannot be read."""
+    try:
+        obj = _call_with_guards(ad_set_id, lambda: AdSet(ad_set_id).api_get(fields=["daily_budget"]))
+        return int(obj["daily_budget"]) / 100
+    except Exception as exc:
+        _log.warning("meta_budget_read_failed id=%s error_type=%s", ad_set_id, type(exc).__name__)
+        return None
+
+
 @safe_call(default=False)
 def update_ad_set_budget(ad_set_id: str, new_budget: float, current_budget: float = 0.0) -> bool:
     """Update an ad set's daily budget for scaling winners — Meta's mirror
     of tiktok_ads.scale_budget(), same shape and same risk-gate treatment:
     only the incremental increase over *current_budget* is gated/recorded
     as new spend commitment; a scale-down/kill is never blocked."""
+    if not (math.isfinite(new_budget) and math.isfinite(current_budget)):
+        _log.warning("meta_budget_scale_refused id=%s reason=non_finite_budget", ad_set_id)
+        return False
     delta = max(0.0, new_budget - current_budget)
-    committed_delta = delta
-    if not _is_dry_run() and delta > 0:
-        from backend.risk.gate import check_spend
-        gate = check_spend(delta)
-        if not gate["allowed"]:
-            _log.warning("meta_budget_scale_blocked_by_risk_gate id=%s reason=%s",
-                        ad_set_id, gate["reason"])
-            return False
-        committed_delta = gate["adjusted_amount"]
-        new_budget = current_budget + committed_delta
+    from backend.risk.gate import live_action_approved, spend_lock
+    with spend_lock if delta > 0 else nullcontext():
+        committed_delta = delta
+        if not _is_dry_run() and delta > 0:
+            from backend.risk.gate import check_spend
+            gate = check_spend(delta)
+            if not gate["allowed"]:
+                _log.warning("meta_budget_scale_blocked_by_risk_gate id=%s reason=%s",
+                            ad_set_id, gate["reason"])
+                return False
+            committed_delta = gate["adjusted_amount"]
+            new_budget = current_budget + committed_delta
 
-    if not _live():
-        _log.info("meta_dry_run op=update_ad_set_budget id=%s", ad_set_id)
-        ok = True
-    else:
-        _ensure_api()
-        _call_with_guards(ad_set_id, lambda: AdSet(ad_set_id).api_update(
-            params={"daily_budget": int(round(new_budget * 100))},
-        ))
-        ok = True
-    _log.info("meta_adset_budget_scaled id=%s budget=%s ok=%s", ad_set_id, new_budget, ok)
-    if ok and not _is_dry_run() and committed_delta > 0:
-        from backend.risk.gate import record_spend
-        record_spend(committed_delta)
+        if not _live():
+            _log.info("meta_dry_run op=update_ad_set_budget id=%s", ad_set_id)
+            ok = True
+        else:
+            _ensure_api()
+            if not live_action_approved():
+                # current_budget is our own record and can be stale, so a cut
+                # is only a cut if Meta's budget says so.
+                actual = _platform_daily_budget(ad_set_id)
+                if actual is None or not 0 < new_budget <= actual:
+                    _log.warning("meta_budget_scale_refused id=%s reason=not_a_verified_cut", ad_set_id)
+                    return False
+            _call_with_guards(ad_set_id, lambda: AdSet(ad_set_id).api_update(
+                params={"daily_budget": int(round(new_budget * 100))},
+            ))
+            ok = True
+        _log.info("meta_adset_budget_scaled id=%s budget=%s ok=%s", ad_set_id, new_budget, ok)
+        if ok and not _is_dry_run() and committed_delta > 0:
+            from backend.risk.gate import record_spend
+            record_spend(committed_delta)
+
     return ok
 
 
@@ -191,6 +218,7 @@ def create_ad_set(campaign_id: str, name: str, daily_budget: float = 50.0,
         _log.info("meta_dry_run op=create_ad_set")
         asid = _next_dry_id("dry_meta")
     else:
+        require_live_approval()
         _ensure_api()
         obj = _call_with_guards("adsets", lambda: AdSet(parent_id=f"act_{AD_ACCOUNT_ID}").api_create(
             params={
@@ -216,6 +244,7 @@ def create_ad(ad_set_id: str, name: str, headline: str = "",
         _log.info("meta_dry_run op=create_ad")
         ad_id = _next_dry_id("dry_meta")
     else:
+        require_live_approval()
         _ensure_api()
         obj = _call_with_guards("ads", lambda: Ad(parent_id=f"act_{AD_ACCOUNT_ID}").api_create(
             params={
@@ -256,6 +285,7 @@ def create_ads_batch(ad_set_id: str, ads: list[dict]) -> list[str]:
                           headline=a.get("headline", ""), body=a.get("body", ""),
                           link_url=a.get("link_url", "")) for a in ads]
 
+    require_live_approval()
     _ensure_api()
     api = FacebookAdsApi.get_default_api()
     batch = api.new_batch()

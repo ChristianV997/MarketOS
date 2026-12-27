@@ -423,3 +423,12 @@ def test_crawl4ai_jsonld_extraction_bounded_large_input_and_script_limits():
     )
     records_many = Crawl4AIResearchAdapter._product_records_from_jsonld(many_scripts_html, "https://supplier.example/many")
     assert len(records_many) == 100
+
+
+def test_crawl4ai_invalid_jsonld_scripts_do_not_consume_the_script_budget():
+    html = (
+        '<script type="application/ld+json">{broken</script>' * 150
+        + '<script type="application/ld+json">{"@type": "Product", "name": "Late Mug", "offers": {"price": "9.99"}}</script>'
+    )
+    records = Crawl4AIResearchAdapter._product_records_from_jsonld(html, "https://supplier.example/late")
+    assert [record["name"] for record in records] == ["Late Mug"]

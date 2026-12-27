@@ -15,6 +15,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from api import dropship_dashboard as dashboard
+from api.routes.event_access import event_read_gate
+from backend.identity.operator_gates import commerce_execution_gate, runtime_control_gate
 
 
 SECRET_MARKER = "sk_live_SYNTHETIC_SECRET_MUST_NOT_LEAK"
@@ -29,6 +31,9 @@ class _SyntheticLeakError(RuntimeError):
 def _client() -> TestClient:
     app = FastAPI()
     app.include_router(dashboard.router, prefix="/api/dropship")
+    # Error disclosure is under test here; identity refusals are in tests/identity/test_dropship_gates.py.
+    for gate in (event_read_gate, runtime_control_gate, commerce_execution_gate):
+        app.dependency_overrides[gate] = lambda: None
     return TestClient(app)
 
 

@@ -4,8 +4,10 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from fastapi import APIRouter, Body
+from fastapi import APIRouter, Body, Depends
 from fastapi.responses import PlainTextResponse
+
+from backend.identity.operator_gates import runtime_control_gate
 
 _log = logging.getLogger(__name__)
 
@@ -268,7 +270,8 @@ def runtime_skill_traces():
         return {"error": "skill traces unavailable"}
 
 
-@router.post("/runtime/skills/{skill_name}/execute")
+# Skills reach external sources and paid model APIs, so running one needs an operator.
+@router.post("/runtime/skills/{skill_name}/execute", dependencies=[Depends(runtime_control_gate)])
 def runtime_skill_execute(skill_name: str, payload: dict[str, Any] | None = Body(None)):
     """Execute a registered runtime skill."""
     try:

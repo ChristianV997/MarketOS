@@ -11,6 +11,15 @@ Covers the three critical data-flow fixes:
 """
 import time
 
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def no_event_bus(monkeypatch):
+    """The real emitters publish to Redis."""
+    monkeypatch.setattr("backend.events.emitter.emit_campaign_launched", lambda **_: None)
+    monkeypatch.setattr("backend.events.emitter.emit_metrics_ingested", lambda *_: None)
+
 
 # ── Fix 1: hook/angle/product flow through execute() ─────────────────────────
 
@@ -191,6 +200,14 @@ def test_active_campaigns_maps_campaign_to_product():
 
 # ── Fix 4: content generation uses real signals ───────────────────────────────
 
+@pytest.fixture(autouse=True)
+def offline_signals(monkeypatch):
+    """Content generation must never fan out to the real signal sources."""
+    from core.signals import signal_engine
+    monkeypatch.setattr(signal_engine, "get",
+                        lambda **_: [{"product": "offline-widget", "score": 0.9}])
+
+
 def test_run_content_generation_returns_ok():
     from orchestrator.main import _run_content_generation
     result = _run_content_generation()
@@ -198,7 +215,7 @@ def test_run_content_generation_returns_ok():
 
 
 def test_run_content_generation_never_skips_cold_start():
-    """Content generation must not return 'skipped' even with an empty PatternStore."""
+    """With real products, an empty PatternStore must not cause a skip."""
     from core.content.patterns import PatternStore
     import core.content.patterns as pat_mod
     from orchestrator.main import _run_content_generation
@@ -233,6 +250,22 @@ def test_run_content_generation_seeds_playbook_memory():
             assert len(pb_mod.playbook_memory.all()) > 0
     finally:
         pb_mod.playbook_memory = playbook_memory
+
+
+@pytest.mark.parametrize("batch", [[], [{"score": 0.5}], [{"product": ""}]])
+def test_run_content_generation_skips_without_products(monkeypatch, batch):
+    from core.signals import signal_engine
+    import core.content.playbook as pb_mod
+    from orchestrator.main import _run_content_generation
+
+    monkeypatch.setattr(pb_mod, "playbook_memory", pb_mod.PlaybookMemory())
+    monkeypatch.setattr(signal_engine, "get", lambda **_: batch)
+    result = _run_content_generation()
+    assert result["status"] == "skipped"
+    assert result["reason"] == "no_products"
+    assert result["generated"] == 0
+    assert pb_mod.playbook_memory.get("trending product") is None
+    assert pb_mod.playbook_memory.all() == []
 
 
 # ── Fix 5: metrics ingestion uses _campaign_artifacts ────────────────────────

@@ -246,3 +246,38 @@ def test_checkout_rejects_unsafe_route_identifiers(client):
     resp = client.get('/s/q"><svg/safe-item/checkout')
     assert resp.status_code == 404
     assert "location" not in {key.lower() for key in resp.headers}
+
+
+@pytest.mark.parametrize("configured", ["https://shop.example.test/store", "https://shop.example.test/store/"])
+def test_dry_run_checkout_honours_a_public_base_path_prefix(client, monkeypatch, configured):
+    import backend.commerce.checkout as checkout
+
+    monkeypatch.setenv("PUBLIC_BASE_URL", configured)
+    monkeypatch.setattr(checkout, "_dry_run", lambda: True)
+    expected = "https://shop.example.test/store/s/beauty/jade-roller?purchased=1"
+    resp = client.get("/s/beauty/jade-roller/checkout")
+    assert resp.status_code == 303
+    assert resp.headers["location"] == expected
+
+    for url in (
+        "https://shop.example.test/s/beauty/jade-roller?purchased=1",
+        "https://shop.example.test/other/s/beauty/jade-roller?purchased=1",
+        "https://shop.example.test/store/../s/beauty/jade-roller?purchased=1",
+        "https://evil.example/store/s/beauty/jade-roller?purchased=1",
+    ):
+        monkeypatch.setattr(
+            checkout, "create_checkout_session",
+            lambda *a, url=url, **k: {"status": "ok", "session_id": "cs_test_x", "url": url, "dry_run": True},
+        )
+        assert client.get("/s/beauty/jade-roller/checkout").status_code == 409
+
+
+def test_page_prefix_follows_the_public_base_path(monkeypatch):
+    from api.routes import storefront
+
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://example.com/shop/")
+    assert storefront._page_prefix() == "/shop"
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://example.com")
+    assert storefront._page_prefix() == ""
+    monkeypatch.setenv("PUBLIC_BASE_URL", "javascript:alert(1)")
+    assert storefront._page_prefix() == ""

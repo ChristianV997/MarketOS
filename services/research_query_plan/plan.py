@@ -24,6 +24,7 @@ from .schemas import (
     SUPPORTED_LANGUAGES,
     coerce_brief,
 )
+from evaluation.secret_markers import contains_secret_shaped
 
 _SECRET = re.compile(
     r"(?:sk-live-|sk-test-|ghp_|github_pat_|AKIA[0-9A-Z]{16}|bearer\s+[a-z0-9._-]{10,}|"
@@ -39,7 +40,7 @@ def _clean_text(value: str, *, limit: int = MAX_BRIEF_CHARS) -> str:
     text = _WS.sub(" ", str(value or "").strip())
     if _CONTROL.search(text):
         raise ValueError("control_characters_rejected")
-    if _SECRET.search(text):
+    if _SECRET.search(text) or contains_secret_shaped(text):
         raise ValueError("prohibited_or_secret_shaped")
     return text[:limit]
 

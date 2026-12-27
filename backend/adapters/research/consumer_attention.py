@@ -23,6 +23,7 @@ from evaluation.commerce.consumer_attention import (
     number,
     text,
 )
+from evaluation.secret_markers import contains_secret_shaped
 
 SECRET_KEY = re.compile(r"(token|secret|password|api[_-]?key|authorization|cookie|private[_-]?key)", re.I)
 SECRET_VALUE = re.compile(r"(bearer\s+|sk_live_|sk_test_|ghp_|xox[baprs]-|-----BEGIN)", re.I)
@@ -54,7 +55,9 @@ def contains_secret(value: Any) -> bool:
         return any(SECRET_KEY.search(str(key)) or contains_secret(item) for key, item in value.items())
     if isinstance(value, (list, tuple)):
         return any(contains_secret(item) for item in value)
-    return bool(SECRET_VALUE.search(str(value))) if value is not None else False
+    if value is None:
+        return False
+    return bool(SECRET_VALUE.search(str(value))) or contains_secret_shaped(str(value))
 
 
 def contains_raw_payload(value: Any) -> bool:

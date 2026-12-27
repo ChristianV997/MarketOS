@@ -119,14 +119,7 @@ class TaskRegistry:
             return [t.to_dict() for t in sorted(self._tasks.values(), key=lambda t: t.kind)]
 
     def summary(self) -> dict[str, Any]:
-        tasks = self.all()
-        return {
-            "total": len(tasks),
-            "active": sum(1 for t in tasks if t["active"]),
-            "idle": sum(1 for t in tasks if not t["active"] and t["last_run_ts"]),
-            "unconfigured": sum(1 for t in tasks if not t["configured"]),
-            "by_kind": _count_by(tasks, "kind"),
-        }
+        return _summarize(self.all())
 
     def to_stream(self) -> dict[str, Any]:
         return {
@@ -136,9 +129,47 @@ class TaskRegistry:
             "tasks": self.all(),
         }
 
+    def to_system_stream(self) -> dict[str, Any]:
+        """Projection safe for the internal system event stream.
+
+        Only statically registered tasks and fixed fields: no metadata (which
+        holds workspace ids and paths), env var names, or caller-named stubs.
+        """
+        tasks = [
+            {key: task[key] for key in _SYSTEM_FIELDS}
+            for task in self.all()
+            if task["kind"] != "unknown"
+        ]
+        for task in tasks:
+            if task["last_status"] not in _SYSTEM_STATUSES:
+                task["last_status"] = "unknown"
+        return {
+            "type": "task_inventory",
+            "ts": time.time(),
+            "summary": _summarize(tasks),
+            "tasks": tasks,
+        }
+
     def live_threads(self) -> list[str]:
         """Names of live Python daemon threads (from threading.enumerate)."""
         return [t.name for t in threading.enumerate() if t.daemon]
+
+
+def _summarize(tasks: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "total": len(tasks),
+        "active": sum(1 for t in tasks if t["active"]),
+        "idle": sum(1 for t in tasks if not t["active"] and t["last_run_ts"]),
+        "unconfigured": sum(1 for t in tasks if not t["configured"]),
+        "by_kind": _count_by(tasks, "kind"),
+    }
+
+
+_SYSTEM_FIELDS = (
+    "name", "kind", "description", "module", "interval_s", "last_run_ts",
+    "last_status", "run_count", "active", "configured", "next_run_ts", "age_s",
+)
+_SYSTEM_STATUSES = frozenset({"ok", "error", "idle", "paused", "skipped", "unknown"})
 
 
 def _count_by(records: list[dict], key: str) -> dict[str, int]:
@@ -378,6 +409,12 @@ _hb_thread: threading.Thread | None = None
 _hb_running = False
 
 
+def publish_task_inventory() -> None:
+    """Publish the tenant-free inventory as an internal system event."""
+    from backend.events.emitter import emit_task_inventory
+    emit_task_inventory(task_registry.to_system_stream(), system_event=True)
+
+
 def start_heartbeat_broadcaster(interval_s: float = 30.0) -> None:
     """Launch a background thread that publishes task inventory to the event stream."""
     global _hb_thread, _hb_running
@@ -388,8 +425,7 @@ def start_heartbeat_broadcaster(interval_s: float = 30.0) -> None:
     def _loop() -> None:
         while _hb_running:
             try:
-                from backend.events.emitter import emit_task_inventory
-                emit_task_inventory(task_registry.to_stream())
+                publish_task_inventory()
             except Exception:
                 try:
                     from core.stream import publish
