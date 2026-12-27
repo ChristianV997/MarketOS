@@ -17,7 +17,8 @@ writes, or FastAPI/public-network mount.
 It reads the repository's `state/state.db` by default through DuckDB's read-only
 connection. For service installations, the operator may supply an absolute
 database path with CLI `--state-path` or `STATE_PATH` (CLI takes precedence).
-Relative paths resolve against the repository, and `..` components are rejected.
+Relative paths resolve against the repository (or `MARKETOS_STATE_ROOT` /
+`MARKETOS_ROOT` when set), and `..` components are rejected.
 Absolute paths may be outside the repository. Symlink and junction
 components are rejected; use the canonical absolute path for such installations.
 HTTP requests cannot select a file path. Missing state, empty event logs, malformed drift data, or
@@ -32,9 +33,11 @@ python scripts/drift_report.py --state-path state/state.db --out state/drift_rep
 python scripts/run_operator_dashboard.py
 ```
 
-The CI workflow may retain its root-level `drift_report.json` as an artifact;
-the local dashboard reads `drift_report.json` alongside the selected state file. The
-dashboard resolves its default repository root from the checked-out module, so
+For the repository's own state the dashboard reads the repository-root
+`drift_report.json` first, then `state/drift_report.json` (which is tracked in
+git, so remove or regenerate it before trusting it). For a state file elsewhere
+it reads the report alongside that file, then the repository-root one.
+The dashboard resolves its default repository root from the checked-out module, so
 the launcher can be run from another shell directory without changing which
 state file is trusted.
 
@@ -51,9 +54,11 @@ tenant isolation, launch authorization, or commercial validation. Use it only
 on the local operator machine.
 
 The former Streamlit dependency is no longer in any shipped Python manifest.
-The legacy Streamlit source remains untouched for the separate dashboard
-hardening owner, but it is not installed by the core, test, Docker, or CI
-profiles. CI strictly audits the core/test and optional-agent environments.
+The legacy Streamlit source remains in the tree, but its dependency is not
+installed by the core, test, Docker, or CI profiles and it is no longer tested;
+installing `streamlit` by hand also brings back the advisory this split removes.
+CI strictly audits the core/test and optional-agent environments.
 The separate optional OSS profile is outside this split and still requires its
 own strict audit before release. No advisory is ignored or waived. Manual and
-timed refresh retain the selected event window.
+timed refresh retain the selected event window. The session cookie is renewed on
+each authorized view and lapses after one idle hour.

@@ -13,6 +13,7 @@ import hmac
 import json
 import math
 import os
+import re
 import secrets
 import stat
 from http.cookies import SimpleCookie
@@ -21,6 +22,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
+
+from backend.discovery.local_dataset import _HAS_OPEN_DIR_FD, _open_relative_file
 
 
 DEFAULT_REFRESH_SECONDS = 30
@@ -31,6 +34,18 @@ TRUSTED_STATE_NAME = "state.db"
 DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
+def _trusted_root(repo_root: Path | None = None) -> Path:
+    """Explicit argument, then the operator's root override, then this checkout."""
+
+    if repo_root is not None:
+        return repo_root.resolve()
+    override = os.environ.get("MARKETOS_STATE_ROOT") or os.environ.get("MARKETOS_ROOT")
+    # Resolve the default from this module rather than the caller's cwd.  The
+    # launcher is commonly invoked from an operator shell whose cwd is not the
+    # checkout, but the dashboard must retain one deterministic trusted root.
+    return Path(override).resolve() if override else DEFAULT_REPO_ROOT
+
+
 def resolve_trusted_state_path(raw: str | os.PathLike[str] | None, *, repo_root: Path | None = None) -> Path:
     """Resolve the operator-selected state location at server startup.
 
@@ -38,15 +53,16 @@ def resolve_trusted_state_path(raw: str | os.PathLike[str] | None, *, repo_root:
     outside the repository. Relative paths are resolved against the repository.
     """
 
-    # Resolve the default from this module rather than the caller's cwd.  The
-    # launcher is commonly invoked from an operator shell whose cwd is not the
-    # checkout, but the dashboard must retain one deterministic trusted root.
-    root = (repo_root or DEFAULT_REPO_ROOT).resolve()
+    root = _trusted_root(repo_root)
     trusted = root / "state" / TRUSTED_STATE_NAME
     value = raw if raw is not None else os.environ.get("STATE_PATH") or str(trusted)
     if not isinstance(value, (str, os.PathLike)) or not str(value) or "\x00" in str(value):
         raise ValueError("invalid state path")
-    candidate = Path(value)
+    # Either separator works, so a path written on Windows cannot smuggle "..".
+    normalized = str(value).strip().replace("\\", "/")
+    if not normalized or (os.name != "nt" and re.match(r"^[a-zA-Z]:", normalized)):
+        raise ValueError("invalid state path")
+    candidate = Path(normalized)
     if ".." in candidate.parts or not candidate.name or candidate.name == ".":
         raise ValueError("invalid state path")
     if not candidate.is_absolute():
@@ -82,16 +98,26 @@ def _safe_float(value: Any) -> float | None:
     return number if math.isfinite(number) else None
 
 
-def _read_drift_report(state_path: Path) -> dict[str, Any]:
-    path = state_path.parent / "drift_report.json"
+def _open_without_links(path: Path) -> int:
+    """Open a report without following a link swapped in after it was checked."""
+
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    if not _HAS_OPEN_DIR_FD or not hasattr(os, "O_NOFOLLOW"):
+        return os.open(path, flags)
+    # Walk from the grandparent so a swapped parent directory is refused too.
+    directory_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | os.O_NOFOLLOW
+    anchor = path.parent.parent
+    return _open_relative_file(str(anchor), path.relative_to(anchor).parts, directory_flags, flags)
+
+
+def _read_report_file(path: Path) -> dict[str, Any]:
     descriptor = None
     try:
-        _assert_no_symlink_components(path, root=state_path.parent.parent)
+        _assert_no_symlink_components(path, root=path.parent.parent)
         before = os.stat(path, follow_symlinks=False)
         if not stat.S_ISREG(before.st_mode) or path.is_symlink():
             return {}
-        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
-        descriptor = os.open(path, flags)
+        descriptor = _open_without_links(path)
         after = os.fstat(descriptor)
         if not stat.S_ISREG(after.st_mode) or not os.path.samestat(before, after) or after.st_size > MAX_DRIFT_BYTES:
             return {}
@@ -117,16 +143,47 @@ def _read_drift_report(state_path: Path) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def load_dashboard_data(state_path: Path, *, limit: int = DEFAULT_EVENT_LIMIT) -> dict[str, Any]:
+def _read_drift_report(state_path: Path, *, root: Path | None = None) -> dict[str, Any]:
+    """Return the report for the selected state file.
+
+    The checkout's own database keeps the previous order (repository root, then
+    state/). Another database prefers the report beside it; the checkout's
+    state/ report is not used for it.
+    """
+
+    directories = [state_path.parent]
+    if root is not None:
+        directories = [root, root / "state"] if state_path.parent == root / "state" else [state_path.parent, root]
+    for directory in directories:
+        report = _read_report_file(directory / "drift_report.json")
+        if report:
+            return report
+    return {}
+
+
+def _display_path(state_path: Path, root: Path) -> str:
+    try:
+        return str(state_path.relative_to(root))
+    except ValueError:
+        return state_path.name
+
+
+def load_dashboard_data(
+    state_path: Path, *, limit: int = DEFAULT_EVENT_LIMIT, repo_root: Path | None = None
+) -> dict[str, Any]:
     """Read bounded dashboard data without exposing database errors."""
 
     bounded_limit = max(50, min(int(limit), MAX_EVENT_LIMIT))
+    root = _trusted_root(repo_root)
+    source = _display_path(state_path, root)
     empty: dict[str, Any] = {
         "available": False,
+        "state_exists": False,
+        "source": source,
         "rows": [],
         "meta": {},
         "edges": [],
-        "drift": _read_drift_report(state_path),
+        "drift": _read_drift_report(state_path, root=root),
     }
     try:
         _assert_no_symlink_components(state_path, root=state_path.parent.parent)
@@ -134,13 +191,23 @@ def load_dashboard_data(state_path: Path, *, limit: int = DEFAULT_EVENT_LIMIT) -
         return empty
     if not state_path.is_file() or state_path.is_symlink():
         return empty
+    empty["state_exists"] = True
 
     connection = None
+    descriptor = None
     try:
         import duckdb
 
+        # DuckDB can only open by path. Pin the checked file and discard the
+        # result unless the path still names it once DuckDB has opened it.
+        descriptor = os.open(
+            state_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        )
         connection = duckdb.connect(str(state_path), read_only=True)
         _assert_no_symlink_components(state_path, root=state_path.parent.parent)
+        if not os.path.samestat(os.fstat(descriptor), os.lstat(state_path)):
+            return empty
+        events_readable = True
         try:
             rows = connection.execute(
                 """
@@ -152,6 +219,7 @@ def load_dashboard_data(state_path: Path, *, limit: int = DEFAULT_EVENT_LIMIT) -
             ).fetchall()
         except Exception:
             rows = []
+            events_readable = False
         try:
             meta_row = connection.execute(
                 """
@@ -170,6 +238,9 @@ def load_dashboard_data(state_path: Path, *, limit: int = DEFAULT_EVENT_LIMIT) -
             edges = []
         return {
             "available": True,
+            "state_exists": True,
+            "events_readable": events_readable,
+            "source": source,
             "rows": [
                 {
                     "id": row[0], "roas": row[1], "prediction": row[2],
@@ -184,7 +255,7 @@ def load_dashboard_data(state_path: Path, *, limit: int = DEFAULT_EVENT_LIMIT) -
                 meta_row,
             )) if meta_row else {},
             "edges": [{"parent": row[0], "child": row[1], "weight": row[2]} for row in edges],
-            "drift": _read_drift_report(state_path),
+            "drift": _read_drift_report(state_path, root=root),
         }
     except Exception:
         return empty
@@ -193,6 +264,11 @@ def load_dashboard_data(state_path: Path, *, limit: int = DEFAULT_EVENT_LIMIT) -
             try:
                 connection.close()
             except Exception:
+                pass
+        if descriptor is not None:
+            try:
+                os.close(descriptor)
+            except OSError:
                 pass
 
 
@@ -218,10 +294,18 @@ def _moving_average(values: list[Any], window: int = 20) -> list[float | None]:
     return result
 
 
-def _chart(title: str, values: list[Any], *, width: int = 640, height: int = 160) -> str:
+def _chart(
+    title: str,
+    values: list[Any],
+    *,
+    ids: list[Any] | None = None,
+    empty: str = "No data available.",
+    width: int = 640,
+    height: int = 160,
+) -> str:
     points = [(index, number) for index, value in enumerate(values) if (number := _safe_float(value)) is not None]
     if not points:
-        return f'<section class="panel"><h3>{_text(title)}</h3><p class="empty">No data available.</p></section>'
+        return f'<section class="panel"><h3>{_text(title)}</h3><p class="empty">{_text(empty)}</p></section>'
     low, high = min(value for _, value in points), max(value for _, value in points)
     span = high - low or 1.0
     runs: list[list[str]] = []
@@ -234,17 +318,23 @@ def _chart(title: str, values: list[Any], *, width: int = 640, height: int = 160
         if index != previous + 1:
             runs.append([])
         runs[-1].append(f"{x:.1f},{y:.1f}")
-        dots.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="3" fill="#67e8f9" />')
+        label = f"event {ids[index]}: " if ids else ""
+        dots.append(
+            f'<circle cx="{x:.1f}" cy="{y:.1f}" r="3" fill="#67e8f9"><title>{_text(label)}{_number(value)}</title></circle>'
+        )
         previous = index
     lines = [
         f'<polyline points="{" ".join(run)}" fill="none" stroke="#67e8f9" stroke-width="2" />'
         for run in runs if len(run) > 1
     ]
+    scale = f"min {low:.4f}, max {high:.4f}"
+    if ids:
+        scale += f", events {ids[points[0][0]]} to {ids[points[-1][0]]}"
     return (
         f'<section class="panel"><h3>{_text(title)}</h3>'
         f'<svg viewBox="0 0 {width} {height}" role="img" aria-label="{_text(title)} chart">'
         f'{"".join(lines)}{"".join(dots)}'
-        "</svg></section>"
+        f'</svg><p class="empty">{_text(scale)}</p></section>'
     )
 
 
@@ -265,6 +355,7 @@ def render_dashboard(
     meta = data.get("meta") if isinstance(data.get("meta"), dict) else {}
     edges = data.get("edges") if isinstance(data.get("edges"), list) else []
     drift = data.get("drift") if isinstance(data.get("drift"), dict) else {}
+    ids = [row.get("id") for row in rows if isinstance(row, dict)]
     roas = [row.get("roas") for row in rows if isinstance(row, dict)]
     errors = [row.get("error") for row in rows if isinstance(row, dict)]
     widths = [row.get("pred_width") for row in rows if isinstance(row, dict)]
@@ -302,23 +393,48 @@ def render_dashboard(
         if isinstance(info, dict):
             flag = info.get("drifted")
             drift_rows.append([name, info.get("p_value"), "Yes" if flag is True else "No" if flag is False else None])
-    state_message = "Live state is unavailable or empty; no measurements are shown." if not data.get("available") or not rows else ""
+    state_message = ""
+    if not data.get("available") or not rows:
+        state_message = "Live state is unavailable or empty; no measurements are shown. "
+        if not data.get("available"):
+            state_message += (
+                "The state database could not be read."
+                if data.get("state_exists")
+                else "No state DB found at the configured location. Run scripts/run_cycles.py first."
+            )
+        elif data.get("events_readable") is False:
+            state_message += "Could not read event_log from the state database."
+        else:
+            state_message += "Event log is empty; the system has not run yet."
+    source_message = f"Showing last {len(rows)} events from {data['source']}" if data.get("source") else ""
+    drift_hint = "" if drift else "No drift report found. Generate one with scripts/drift_report.py --out drift_report.json."
+    total_cycles = meta.get("total_cycles")
+    if isinstance(total_cycles, int):
+        total_cycles = f"{total_cycles:,}"
+    capital = _safe_float(meta.get("capital"))
+    detected_regime = meta.get("detected_regime")
+    if isinstance(detected_regime, str):
+        detected_regime = detected_regime.capitalize()
+    options = "".join(
+        f'<option value="{size}"{" selected" if window == size else ""}>{size}</option>'
+        for size in range(50, MAX_EVENT_LIMIT + 1, 50)
+    )
     refresh_url = f"/?window={int(window)}"
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta http-equiv="refresh" content="{max(5, int(refresh_seconds))};url=/?window={window}">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>MarketOS operator dashboard</title>
 <style>body{{background:#0b1020;color:#e5e7eb;font:14px system-ui;margin:0;padding:24px}}h1{{margin-top:0}}.grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px}}.panel{{background:#111827;border:1px solid #374151;border-radius:8px;padding:14px;overflow:auto}}.metric{{font-size:24px;color:#67e8f9}}.empty{{color:#9ca3af}}svg{{width:100%;height:160px;background:#0f172a}}table{{border-collapse:collapse;width:100%}}th,td{{border-bottom:1px solid #374151;padding:6px;text-align:left;white-space:nowrap}}a{{color:#67e8f9}}</style></head>
 <body><h1>MarketOS — Local Operator Dashboard</h1><p>Read-only loopback view. Auto-refreshes every {max(5, int(refresh_seconds))} seconds. <a href="{refresh_url}">Refresh now</a></p>
-<p class="empty">{_text(state_message)}</p><label for="window">Event window: </label><select id="window" onchange="location.href='/?window='+this.value"><option value="50"{' selected' if window == 50 else ''}>50</option><option value="100"{' selected' if window == 100 else ''}>100</option><option value="200"{' selected' if window == 200 else ''}>200</option><option value="500"{' selected' if window == 500 else ''}>500</option></select><div class="grid">
+<p class="empty">{_text(state_message)}</p><p class="empty">{_text(source_message)}</p><label for="window">Event window: </label><select id="window" onchange="location.href='/?window='+this.value">{options}</select><div class="grid">
 <section class="panel"><h3>Avg ROAS</h3><div class="metric">{_number(sum((_safe_float(value) or 0.0) for value in roas) / len([value for value in roas if _safe_float(value) is not None]) if any(_safe_float(value) is not None for value in roas) else None)}</div></section>
-<section class="panel"><h3>Total cycles</h3><div class="metric">{_text(meta.get("total_cycles"))}</div></section>
-<section class="panel"><h3>Capital</h3><div class="metric">{_number(meta.get("capital"), 2)}</div></section>
-<section class="panel"><h3>Detected regime</h3><div class="metric">{_text(meta.get("detected_regime"))}</div></section>
+<section class="panel"><h3>Total cycles</h3><div class="metric">{_text(total_cycles)}</div></section>
+<section class="panel"><h3>Capital</h3><div class="metric">{_text(None if capital is None else f"${capital:,.2f}")}</div></section>
+<section class="panel"><h3>Detected regime</h3><div class="metric">{_text(detected_regime)}</div></section>
 <section class="panel"><h3>Avg |prediction error|</h3><div class="metric">{_number(avg_abs_error)}</div></section>
-</div><div class="grid">{_chart("ROAS over time", roas)}{_chart("Prediction error (signed)", errors)}{_chart("Absolute prediction error", absolute_errors)}{_chart("Prediction interval width", widths)}{_chart("Cost per decision", costs)}</div>
-<div class="grid">{_chart("ROAS moving average (20)", roas_ma20)}{_chart("Environment trend", trends)}{_table("Environment regime counts", ["Regime", "Count"], regime_count_rows)}</div>
+</div><div class="grid">{_chart("ROAS over time", roas, ids=ids)}{_chart("Prediction error (signed)", errors, ids=ids)}{_chart("Absolute prediction error", absolute_errors, ids=ids)}{_chart("Prediction interval width", widths, ids=ids, empty="Conformal intervals not yet available (need ≥30 events for MAPIE).")}{_chart("Cost per decision", costs, ids=ids)}</div>
+<div class="grid">{_chart("ROAS moving average (20)", roas_ma20, ids=ids)}{_chart("Environment trend", trends, ids=ids)}{_table("Environment regime counts", ["Regime", "Count"], regime_count_rows)}</div>
 <div class="grid">{_table("Environment regime and trend", ["Regime", "Trend"], regime_rows)}{_table("Causal graph — top edges", ["Feature", "Target", "Weight"], edge_rows)}</div>
-<section class="panel"><h3>Drift summary</h3><p>Status: {_text(drift_status)}; events: {_text(drift.get("total_events"))}; drifted share: {_text(f"{drift_share * 100:.1f}%" if drift_share is not None else None)}</p></section>
+<section class="panel"><h3>Drift summary</h3><p>Status: {_text(drift_status)}; events: {_text(drift.get("total_events"))}; drifted share: {_text(f"{drift_share * 100:.1f}%" if drift_share is not None else None)}</p><p class="empty">{_text(drift_hint)}</p></section>
 {_table("Drift detection", ["Feature", "P-value", "Drifted"], drift_rows)}
 {_table("Latest 20 events", ["ID", "ROAS", "Prediction", "Error", "Cost", "Revenue", "Prediction interval width", "Interval confidence", "Environment regime", "Environment trend"], event_rows)}
 <section class="panel"><h3>System metadata</h3><pre>{_text(json.dumps(meta, sort_keys=True, default=str, indent=2))}</pre></section>
@@ -353,13 +469,17 @@ class OperatorDashboardHandler(BaseHTTPRequestHandler):
             window = DEFAULT_EVENT_LIMIT
         window = max(50, min(window, MAX_EVENT_LIMIT))
         body = render_dashboard(
-            load_dashboard_data(self.server.state_path, limit=window), nonce=self.server.session_nonce, window=window
+            load_dashboard_data(self.server.state_path, limit=window, repo_root=self.server.repo_root),
+            nonce=self.server.session_nonce,
+            window=window,
         )
-        headers = {}
-        if authorized_by_query:
-            headers["Set-Cookie"] = (
+        # Renewed on every authorized view: the hour limits an idle browser, so
+        # an open, auto-refreshing dashboard does not lock itself out.
+        headers = {
+            "Set-Cookie": (
                 f"marketos_dashboard_nonce={self.server.session_nonce}; Path=/; HttpOnly; SameSite=Strict; Max-Age=3600"
             )
+        }
         self._send(HTTPStatus.OK, body, content_type="text/html; charset=utf-8", headers=headers)
 
     def _send(
@@ -393,8 +513,9 @@ class OperatorDashboardServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
 
-    def __init__(self, address: tuple[str, int], state_path: Path, session_nonce: str):
+    def __init__(self, address: tuple[str, int], state_path: Path, session_nonce: str, repo_root: Path):
         super().__init__(address, OperatorDashboardHandler)
+        self.repo_root = repo_root
         self.state_path = state_path
         self.session_nonce = session_nonce
 
@@ -403,7 +524,9 @@ def create_server(*, state_path: str | os.PathLike[str] | None = None, port: int
     resolved = resolve_trusted_state_path(state_path, repo_root=repo_root)
     if not 0 <= int(port) <= 65535:
         raise ValueError("port must be between 0 and 65535")
-    return OperatorDashboardServer(("127.0.0.1", int(port)), resolved, session_nonce or secrets.token_urlsafe(32))
+    return OperatorDashboardServer(
+        ("127.0.0.1", int(port)), resolved, session_nonce or secrets.token_urlsafe(32), _trusted_root(repo_root)
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
