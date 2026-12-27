@@ -112,7 +112,7 @@ async def _lifespan(_: FastAPI):
     _bg_running = True
     _runtime_services_ready = False
     research_stop = threading.Event()
-    threading.Thread(target=_background_runner, daemon=True).start()
+    threading.Thread(target=_background_runner, args=(_runner_generation,), daemon=True).start()
     threading.Thread(target=_research_runner, args=(research_stop,), daemon=True).start()
     _start_runtime_services()
     _runtime_services_ready = True
@@ -267,11 +267,10 @@ def _follow_checkpoint() -> Any:
         return _state
 
 
-def _background_runner():
+def _background_runner(generation: int):
     global _state, _last_cycle_at
     from backend.execution.loop import run_cycle
     sleep_s = 60.0 / _CYCLES_PER_MINUTE
-    generation = _runner_generation
     while _bg_running and generation == _runner_generation:
         t0 = time.time()
         try:

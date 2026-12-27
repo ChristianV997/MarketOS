@@ -77,10 +77,35 @@ def test_a_quick_pause_and_resume_leaves_one_cycle_runner(monkeypatch):
         SimpleNamespace(Thread=lambda **kwargs: SimpleNamespace(start=lambda: started.append(kwargs["target"]))),
     )
 
-    api._background_runner()
+    api._background_runner(api._runner_generation)
 
     assert started == [api._background_runner]
     assert len(cycles) == 1  # the superseded runner exits instead of carrying on beside the new one
+
+
+def test_a_runner_superseded_before_it_first_runs_does_nothing(monkeypatch):
+    cycles: list = []
+    started: list = []
+
+    monkeypatch.setattr(api, "_ORCHESTRATOR_HANDLES_CYCLES", False)
+    monkeypatch.setattr(api, "_PROMETHEUS_OK", False)
+    monkeypatch.setattr(api, "time", SimpleNamespace(time=time.time, sleep=lambda _s: setattr(api, "_bg_running", False)))
+    monkeypatch.setattr(api, "_state", api._state)
+    monkeypatch.setattr(api, "_last_cycle_at", None)
+    monkeypatch.setattr("backend.execution.loop.run_cycle", lambda state: cycles.append(1) or state)
+    monkeypatch.setattr("backend.runtime.state.build_snapshot", lambda _state: None)
+    monkeypatch.setattr("backend.events.emitter.emit_snapshot", lambda *a, **k: None)
+    monkeypatch.setattr(
+        cycle_control, "threading",
+        SimpleNamespace(Thread=lambda **kwargs: SimpleNamespace(start=lambda: started.append(kwargs))),
+    )
+
+    for _ in range(2):  # both pause/resume clicks land before either new thread has run
+        cycle_control.pause_runner(None)
+        cycle_control.resume_runner(None)
+    started[0]["target"](*started[0].get("args", ()))
+
+    assert cycles == []
 
 
 def test_the_research_loop_survives_a_pause(monkeypatch):
@@ -151,7 +176,7 @@ def _run_orchestrated_runner(monkeypatch, tmp_path, between_passes):
     monkeypatch.setattr("backend.runtime.state.build_snapshot", lambda _state: None)
     monkeypatch.setattr("backend.events.emitter.emit_snapshot", lambda *a, **k: None)
 
-    api._background_runner()
+    api._background_runner(api._runner_generation)
     return seen
 
 
