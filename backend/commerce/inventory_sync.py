@@ -8,10 +8,8 @@ the bound supplier, recompute retail price on meaningful cost drift, and
 pause listings whose supplier can no longer fulfill them.
 
 Always journals shadow_inventory_sync (legacy price/status vs proposed).
-When INVENTORY_SYNC_LIVE=true, stockout pauses are applied: they only reduce
-exposure. Reprices are never applied here: this path has no verified client
-workspace or approval, so a later authorized execution path must consume
-verified proposals.
+INVENTORY_SYNC_LIVE is a request, not authority. This path has no canonical
+verified workspace grant, so pauses and reprices remain proposals only.
 """
 from __future__ import annotations
 
@@ -107,11 +105,10 @@ def _is_out_of_stock(quote: Any) -> tuple[bool, str]:
     """Check whether *quote* indicates a stockout.
 
     Returns (is_out_of_stock, reason).
-    Preserves unknown-versus-zero: inventory_units=None is unknown (in stock),
-    inventory_units <= 0 is an explicit zero / stockout.
+    A missing quote or quantity is not evidence of stockout.
     """
     if quote is None:
-        return True, "no_supplier_quote"
+        return False, "no_supplier_quote"
 
     # Explicit stock_ok flag
     stock_ok = _quote_value(quote, "stock_ok")
@@ -425,7 +422,7 @@ def _select_consistent_observation(quotes: Sequence[Any]) -> Any | None:
     Stale observations are retained only when no fresh observation exists so
     callers can preserve the existing skip-stale classification. If fresh
     observations disagree, an explicit out-of-stock observation is the only
-    safe representative; otherwise no quote is returned, which pauses.
+    representative; otherwise no quote is returned.
     """
     if not quotes:
         return None
@@ -526,6 +523,9 @@ def _requote(
         return _NO_OBSERVATION
     if offers is not None and not offers:
         return _NO_OBSERVATION
+    if not all(isinstance(value, str) and value.strip()
+               for value in (entry.supplier, entry.supplier_product_id)):
+        return None
 
     quotes: list[Any] = []
     if offers is not None:
@@ -577,7 +577,7 @@ def _requote(
                 return _select_consistent_observation(ours)
             # Only other SKUs: the supplier still quotes, but not this listing.
             return sorted(matches, key=_stable_observation_key)[0]
-        return None  # bound supplier no longer quoting -> treat as stockout
+        return None  # No quote is not evidence of stockout.
 
     return _select_consistent_observation(quotes)
 
@@ -644,15 +644,11 @@ def reconcile_brand(
     Preserves unknown-versus-zero stock quantities, tracks supplier provenance,
     and handles duplicate/stale observations idempotently.
 
-    All actions are journaled as shadow_inventory_sync. With
-    INVENTORY_SYNC_LIVE=true a stockout pause is applied to the storefront: it
-    only stops sales, so it does not wait for stronger evidence, including a
-    bound supplier returning no quote at all. Evidence naming only another SKU
-    is not evidence about the listing and neither pauses nor reprices it.
-    Reprices are proposals only, and need evidence good enough to be proposed.
+    All actions are journaled as shadow_inventory_sync. The live flag records
+    intent only: no workspace-scoped grant is verified here, so neither pauses
+    nor reprices may dispatch. Missing or other-SKU evidence is not a stockout.
     """
-    from backend.commerce.catalog import STATUS_LIVE, STATUS_PAUSED, product_catalog
-    from backend.commerce.storefront import get_storefront
+    from backend.commerce.catalog import STATUS_LIVE, product_catalog
 
     live_requested = _live()
     entries = product_catalog.for_brand(brand.brand_id, status=STATUS_LIVE)
@@ -688,6 +684,14 @@ def reconcile_brand(
             })
             continue
 
+        if quote is None:
+            actions.append({
+                "action": "skip_unavailable",
+                "product_id": entry.product_id,
+                "reason": "no_supplier_quote",
+            })
+            continue
+
         # Another SKU's stock or cost says nothing about this listing.
         if quote is not None and _names_another_sku(entry, quote):
             actions.append({
@@ -695,6 +699,15 @@ def reconcile_brand(
                 "product_id": entry.product_id,
                 "reason": "supplier_sku_mismatch",
                 "provenance": _extract_provenance(entry, quote),
+            })
+            continue
+
+        # A title match or a partial binding is not exact supplier/SKU evidence.
+        if not _has_exact_quote_identity(quote, (entry.supplier, entry.supplier_product_id)):
+            actions.append({
+                "action": "skip_unavailable",
+                "product_id": entry.product_id,
+                "reason": "no_supplier_quote",
             })
             continue
 
@@ -739,8 +752,6 @@ def reconcile_brand(
             actions.append(reprice)
 
     if live_requested:
-        pauses = any(action["action"] == "pause_stockout" for action in actions)
-        storefront = get_storefront(brand) if pauses else None
         for action in actions:
             action["applied"] = False
             if action["action"] == "reprice":
@@ -750,19 +761,9 @@ def reconcile_brand(
                     if action["product_id"] in verified_products
                     else "unverified_supplier_observation"
                 )
-            if action["action"] != "pause_stockout":
-                continue
-            # Each pause applies independently so one storefront failure
-            # doesn't abort the rest of the batch.
-            try:
-                storefront.update_product(brand, action["product_id"],
-                                          status=STATUS_PAUSED, stock_ok=False)
-                action["applied"] = True
-            except Exception as exc:
-                action["apply_error"] = str(exc)
-                _log.warning("inventory_sync_apply_failed brand=%s product=%s action=%s error=%s",
-                            brand.brand_id, action["product_id"], action["action"], exc,
-                            exc_info=True)
+            if action["action"] == "pause_stockout":
+                # The offline Approval Ledger cannot grant execution authority.
+                action["apply_blocked_reason"] = "live_approval_unavailable"
 
     live = any(action.get("applied") for action in actions)
     _journal(brand.brand_id, actions, live)
