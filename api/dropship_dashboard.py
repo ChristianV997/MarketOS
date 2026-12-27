@@ -5,7 +5,7 @@ and cost analysis.
 
 Alert, report, spend, profit, error and campaign data are operator-only, and so
 are the routes that change state (``_READ``, ``_CONTROL``, ``_EXECUTE`` below).
-Only service/configuration status stays open.
+Only service status stays open; the list of missing credentials is operator-only.
 
 Usage:
   from fastapi import FastAPI
@@ -555,7 +555,7 @@ async def get_configured_services() -> dict:
     }
 
 
-@router.get("/config/credentials-needed")
+@router.get("/config/credentials-needed", dependencies=_READ)
 async def get_credentials_needed() -> dict:
     """List which credentials are missing."""
     from backend.config import _SERVICE_CREDENTIALS, get_credential

@@ -161,10 +161,11 @@ def _counts(records: list[ConsumerAttentionEvidence]) -> dict[str, Any]:
 
 
 def _mode_class(modes: set[str]) -> str:
-    """Label record modes; "observed" only when every record is observed."""
+    """Label record modes; a weaker record is never promoted by a stronger one beside it."""
     if modes <= {"fixture", "fixture_demo"}:
         return "fixture"
-    if modes & {"manual_import", "manual_csv_import"}:
+    manual = {"manual_import", "manual_csv_import"}
+    if modes & manual and modes <= manual | {"observed"}:
         return "manual_import"
     if modes == {"observed"}:
         return "observed"

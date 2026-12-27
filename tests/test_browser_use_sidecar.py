@@ -1,4 +1,5 @@
 from fastapi.testclient import TestClient
+import pytest
 
 from backend.sidecars import browser_use_api
 
@@ -33,6 +34,33 @@ def test_browser_use_sidecar_requires_approved_context_for_live_work(monkeypatch
             "workflow": "supplier_research",
             "payload": {"url": "https://supplier.example/product"},
             "context": {"dry_run": False, "idempotency_key": "research-1"},
+        },
+    )
+    assert response.status_code == 403
+    assert "approval" in response.json()["detail"]
+
+
+@pytest.mark.parametrize("dry_run", [False, "false", 0])
+def test_browser_use_sidecar_blocks_caller_asserted_approval_before_runner(monkeypatch, dry_run):
+    monkeypatch.setenv("BROWSER_USE_WORKER_TOKEN", "fixture-worker-token")
+    monkeypatch.setenv("BROWSER_USE_ALLOWED_DOMAINS", "supplier.example")
+
+    def forbidden_worker():
+        raise AssertionError("HTTP live request reached browser worker construction")
+
+    monkeypatch.setattr(browser_use_api, "_new_worker", forbidden_worker)
+    response = TestClient(browser_use_api.app).post(
+        "/execute",
+        headers={"Authorization": "Bearer fixture-worker-token"},
+        json={
+            "workflow": "supplier_research",
+            "payload": {"url": "https://supplier.example/product"},
+            "context": {
+                "workspace_id": "unverified-workspace",
+                "dry_run": dry_run,
+                "approval_state": "approved",
+                "idempotency_key": "caller-key",
+            },
         },
     )
     assert response.status_code == 403

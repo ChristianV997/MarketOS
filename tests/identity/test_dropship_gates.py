@@ -45,6 +45,7 @@ GATED = [
     ("GET", "/report", "backend.reporting.weekly_report.latest_report"),
     ("GET", "/report?regenerate=true", "backend.reporting.weekly_report.generate_report"),
     ("GET", "/calibration", "backend.metrics.calibration_tuning.confidence_report"),
+    ("GET", "/config/credentials-needed", "backend.config.get_credential"),
 ]
 
 REFUSALS = [
@@ -115,7 +116,7 @@ def test_internal_operator_is_served(store, monkeypatch, tmp_path, method, path,
 
 def test_every_ungated_route_is_listed_here():
     """A new route must be gated, or be added here as holding no operator data."""
-    open_paths = {"/status", "/signal-cache", "/discovery/sources", "/config/services", "/config/credentials-needed"}
+    open_paths = {"/status", "/signal-cache", "/discovery/sources", "/config/services"}
     ungated = {route.path for route in dashboard.router.routes if not route.dependant.dependencies}
     assert ungated == open_paths
 

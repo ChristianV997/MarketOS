@@ -86,3 +86,9 @@ Readiness contract: readiness gates compose without competing authorities:
 `evaluation/commerce/readiness.py` governs Phase 1 commercial viability;
 `backend/deployment/readiness.py` governs infrastructure and environment deployment;
 `evaluation/trustos/public_launch_readiness.py` governs pre-launch governance and compliance.
+
+## Runtime ownership of the cycle
+
+With `ORCHESTRATOR_HANDLES_CYCLES=true` the orchestrator is the only writer of the
+state file and the only runner of sleep consolidation (every phase). The API reloads
+its checkpoint read-only and never saves over it. Without the flag the API does both.
