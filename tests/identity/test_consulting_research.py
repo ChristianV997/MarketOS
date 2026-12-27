@@ -70,8 +70,8 @@ def test_owner_rebuilds_canonical_report(setup):
     assert any(row["status"] == "stale" for row in report["evidence_matrix"])
 
 
-def test_frontend_request_and_response_round_trip(setup):
-    """Exercise the actual TS transport without sending any network request."""
+def test_frontend_request_and_response_round_trip(setup, monkeypatch):
+    """Exercise the actual TS transport and application without starting background workers."""
     node = shutil.which("node")
     if not node:
         pytest.skip("Node required for TypeScript contract check")
@@ -100,8 +100,16 @@ def test_frontend_request_and_response_round_trip(setup):
         });
     """))
     assert request["url"] == URL
+    from backend.api import app as production_app
+
     client, _ = setup
-    response = client.request(request["method"], URL, headers=request["headers"], content=request["body"])
+    # Keep the real router and middleware. Only the deployment dependencies are
+    # test doubles; TestClient without a context manager skips the app lifespan.
+    for dependency, override in client.app.dependency_overrides.items():
+        monkeypatch.setitem(production_app.dependency_overrides, dependency, override)
+    application = TestClient(production_app)
+    assert application.post(URL, json=BODY).status_code == 401
+    response = application.request(request["method"], URL, headers=request["headers"], content=request["body"])
     assert response.status_code == 200
     label = run("""
         import {readFileSync} from 'node:fs';

@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
+import { setAuthTokenProvider } from "../src/lib/authToken.ts";
 
 import { buildSurfaceFixture } from "../src/features/consulting-research-surface/fixtures/surfaceFixture.ts";
 import {
@@ -20,6 +21,7 @@ import {
 import {
   buildLiveResearchReportUrl,
   fetchLiveResearchReport,
+  operatorResearchSession,
 } from "../src/features/consulting-research-surface/lib/liveResearchReportApi.ts";
 import { adaptResearchSurface } from "../src/features/consulting-research-surface/lib/adaptResearchSurface.ts";
 import { composeResearchSurface } from "../src/features/consulting-research-surface/lib/composeResearchSurface.ts";
@@ -32,6 +34,39 @@ function mockResponse(status, body) {
     text: async () => text,
   };
 }
+
+test("shared operator session reads each request afresh and never dispatches after cancellation", async () => {
+  const sent = [];
+  const submit = signal => fetchLiveResearchReport({
+    request: buildLiveResearchRequest({ query: "blender" }),
+    session: operatorResearchSession,
+    signal,
+    fetchImpl: async (url, init) => {
+      assert.equal(url, LIVE_RESEARCH_REPORT_ENDPOINT);
+      assert.equal(init.mode, "same-origin");
+      assert.equal(init.redirect, "error");
+      sent.push(init.headers.Authorization);
+      return mockResponse(200, {});
+    },
+  });
+  try {
+    setAuthTokenProvider(null);
+    assert.equal((await submit()).kind, "auth_required");
+    setAuthTokenProvider(() => "operator-a");
+    assert.equal((await submit()).kind, "ok");
+    const controller = new AbortController();
+    const pending = submit(controller.signal);
+    controller.abort();
+    assert.equal((await pending).reason, "request_aborted");
+    setAuthTokenProvider(() => "operator-b");
+    assert.equal((await submit()).kind, "ok");
+    setAuthTokenProvider(null);
+    assert.equal((await submit()).kind, "auth_required");
+    assert.deepEqual(sent, ["Bearer operator-a", "Bearer operator-b"]);
+  } finally {
+    setAuthTokenProvider(null);
+  }
+});
 
 test("live contract endpoint and request version are stable handoff constants", () => {
   assert.equal(LIVE_RESEARCH_REPORT_ENDPOINT, "/api/consulting-research/report");
