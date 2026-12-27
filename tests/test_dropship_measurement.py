@@ -300,3 +300,30 @@ class TestLiveOnlyPlatforms:
         assert default_platforms() == ("meta",)
         monkeypatch.delenv("DROPSHIP_PLATFORMS")
         assert default_platforms() == ("tiktok", "meta")
+
+
+# ── no exception text in API responses ───────────────────────────────────────
+
+class TestPublicResponses:
+    def test_approval_response_drops_messages(self):
+        from api.dropship_dashboard import _public_approval
+        out = _public_approval({"status": "error", "launch": {
+            "product": "Lamp", "launch_status": "error", "error": "Traceback /srv/secret",
+            "campaigns": [{"campaign_id": "c1", "platform": "meta", "status": "failed",
+                           "error": "token abc expired at /srv/x"}]}})
+        assert "Traceback" not in str(out) and "/srv" not in str(out)
+        assert out["launch"]["campaigns"] == [{"campaign_id": "c1", "platform": "meta",
+                                               "status": "failed"}]
+
+    def test_profit_read_failure_reports_a_code_only(self, monkeypatch):
+        from backend.risk import profit_budget as pb
+        def boom(*a, **kw):
+            raise RuntimeError("db at /srv/secret/marketos.db is locked")
+        monkeypatch.setattr(pb, "_real_ad_spend", boom)
+        monkeypatch.setattr("backend.data.repositories.order_repository.order_repository.orders_by_status",
+                            boom, raising=False)
+        profit = pb.realized_profit()
+        assert "/srv" not in str(profit)
+        from api.dropship_dashboard import _public_budget
+        public = _public_budget(pb.budget_status())
+        assert "/srv" not in str(public) and "error" not in public["profit"]

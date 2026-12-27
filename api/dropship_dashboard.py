@@ -591,7 +591,7 @@ def list_launch_proposals(status: str = Query("pending")):
                       for p in policy.list_proposals(status or None)],
         "launch_block_reason": policy.launch_block_reason(),
         "live_problems": policy.live_readiness(),
-        "budget": budget_status(),
+        "budget": _public_budget(budget_status()),
     }
 
 
@@ -602,7 +602,38 @@ def approve_launch_proposal(proposal_id: str):
     live-action approval all still apply, so with live actions off the
     campaigns are created in dry-run only."""
     from backend.dropship import launch_policy as policy
-    return policy.approve_proposal(proposal_id)
+    return _public_approval(policy.approve_proposal(proposal_id))
+
+
+_PUBLIC_CAMPAIGN_KEYS = ("campaign_id", "platform", "status", "budget")
+
+
+def _public_approval(result: Mapping[str, Any]) -> dict[str, Any]:
+    """What the approve route returns: status codes and campaign ids only.
+
+    The launch result can hold provider and exception messages; those stay
+    in the logs and never reach the response."""
+    out: dict[str, Any] = {"status": result.get("status", "error")}
+    if result.get("reason"):
+        out["reason"] = str(result["reason"])
+    launch = result.get("launch")
+    if isinstance(launch, Mapping):
+        out["launch"] = {
+            "product": launch.get("product", ""),
+            "launch_status": launch.get("launch_status", ""),
+            "campaigns": [{k: c.get(k) for k in _PUBLIC_CAMPAIGN_KEYS if k in c}
+                          for c in launch.get("campaigns", []) or []
+                          if isinstance(c, Mapping)],
+        }
+    return out
+
+
+def _public_budget(status: Mapping[str, Any]) -> dict[str, Any]:
+    """The profit-based cap without any error detail from the profit read."""
+    profit = dict(status.get("profit") or {})
+    profit.pop("error_type", None)
+    profit["available"] = not profit.pop("error", "")
+    return {**status, "profit": profit}
 
 
 @router.post("/proposals/{proposal_id}/reject", dependencies=_EXECUTE)

@@ -86,7 +86,8 @@ def run_dropship_cycle(
         opportunities = discover_products(limit=max(1, max_products) * 3)
     except Exception as exc:
         _log.exception("dropship_discovery_failed")
-        return {"status": "error", "stage": "discover", "error": str(exc)}
+        return {"status": "error", "stage": "discover", "error": "discovery_failed",
+                "error_type": type(exc).__name__}
 
     if not opportunities:
         return {"status": "skipped", "reason": "no_opportunities"}
@@ -241,7 +242,8 @@ def launch_candidate(
         build = build_product(verdict)
     except Exception as exc:
         _log.exception("dropship_build_failed product=%s", product)
-        return {"product": product, "launch_status": "error", "error": str(exc)}
+        return {"product": product, "launch_status": "error", "error": "build_failed",
+                "error_type": type(exc).__name__}
     if build.get("status") != "ok":
         return {"product": product, "launch_status": "skipped",
                 "reason": build.get("reason", build.get("error", "build_failed"))}

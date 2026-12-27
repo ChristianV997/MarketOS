@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import logging
 import os
-import time
 from typing import Any
 
 _log = logging.getLogger(__name__)
@@ -96,9 +95,12 @@ def realized_profit() -> dict[str, Any]:
                 "fees": round(fees, 2), "ad_spend": round(ad_spend, 2),
                 "orders": count, "net_profit": round(profit, 2), "error": ""}
     except Exception as exc:
-        _log.warning("profit_budget_profit_unavailable error=%s", exc)
+        # Only the exception's type leaves this function: its message can
+        # carry paths or connection details and this reaches API responses.
+        _log.warning("profit_budget_profit_unavailable error_type=%s", type(exc).__name__)
         return {"revenue": 0.0, "goods_cost": 0.0, "fees": 0.0, "ad_spend": 0.0,
-                "orders": 0, "net_profit": 0.0, "error": str(exc)}
+                "orders": 0, "net_profit": 0.0, "error": "profit_unavailable",
+                "error_type": type(exc).__name__}
 
 
 def daily_cap(net_profit: float | None = None) -> float:
