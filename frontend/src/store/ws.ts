@@ -21,22 +21,24 @@ export const useWsStore = create<WsState>((set) => ({
 
   handleMessage: (msg) =>
     set((s) => {
+      // /ws sends flat envelopes: the event's fields sit beside `type`.
+      const data = msg.data ?? msg;
       switch (msg.type) {
         case "snapshot":
-          return { snapshot: msg.data };
+          return { snapshot: data };
         case "tick": {
           const ts = Date.now();
-          const capital = msg.data?.capital ?? 0;
-          const roas    = msg.data?.avg_roas ?? 0;
+          const capital = data.capital ?? 0;
+          const roas    = data.avg_roas ?? 0;
           return {
             capitalHistory: [...s.capitalHistory.slice(-199), [ts, capital]] as [number, number][],
             roasHistory:    [...s.roasHistory.slice(-199),    [ts, roas]]    as [number, number][],
           };
         }
         case "worker":
-          return { lastWorker: msg.data?.worker_id ?? msg.data?.name ?? msg.data?.phase ?? "worker" };
+          return { lastWorker: data.worker ?? data.worker_id ?? data.name ?? data.phase ?? "worker" };
         case "task_inventory":
-          return { taskInventory: msg.data };
+          return { taskInventory: data };
         default:
           return {};
       }
