@@ -31,6 +31,18 @@ function ResultPanel({ result }: { result: unknown }) {
   );
 }
 
+/** Says that an audit gave no verdict; the raw result below it is easy to misread. */
+export function AuditWarnings({ response }: { response: unknown }) {
+  const warnings = (response as { result?: { warnings?: unknown } } | null | undefined)?.result?.warnings;
+  if (!Array.isArray(warnings) || warnings.length === 0) return null;
+  return (
+    <div role="status" className="mt-3 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
+      <p className="font-semibold">No verdict: live data is missing</p>
+      {warnings.map((warning) => <p key={String(warning)} className="mt-1">{String(warning)}</p>)}
+    </div>
+  );
+}
+
 function UnitEconomicsForm() {
   const [product, setProduct] = useState("Widget");
   const [cost, setCost] = useState(10);
@@ -111,6 +123,7 @@ function ProductAuditForm() {
         {mutation.isPending ? "Running…" : "Run audit"}
       </button>
       {mutation.isError && <p className="text-xs text-red-400 mt-2">{(mutation.error as Error).message}</p>}
+      <AuditWarnings response={mutation.data} />
       <ResultPanel result={mutation.data} />
     </Card>
   );

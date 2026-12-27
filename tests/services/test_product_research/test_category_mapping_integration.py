@@ -43,7 +43,7 @@ class TestCategoryMappingEvidenceComposition:
     def test_category_mapping_evidence_never_overrides_the_callers_own_category_or_recommendation(self):
         result, _ = run_product_audit("Widget", category="Bird Supplies")
         assert result.category == "Bird Supplies"  # untouched by the mapper
-        assert result.recommendation in ("green", "yellow", "red", "unknown")
+        assert result.recommendation == "no_live_data"  # suppliers and ad library default to dry-run
 
     def test_a_category_mapping_failure_degrades_to_none_and_never_aborts_the_audit(self, monkeypatch):
         def _boom(*args, **kwargs):

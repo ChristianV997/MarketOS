@@ -121,6 +121,7 @@ def validate_product(
             "competition": None,
             "supplier": None,
             "suggested_price": None,
+            "simulated_inputs": [],
         }
         _index_validated_product(product_name, verdict, category)
         return verdict
@@ -183,6 +184,13 @@ def validate_product(
         "suggested_price": suggested,
         "retail_price": round(price, 2),
         "similar_past_products": similar_past_products,
+        # Inputs generated from the product name. A caller that reports this verdict as
+        # research must withhold it when the list is not empty.
+        "simulated_inputs": [
+            name for name, simulated in (
+                ("supplier_quote", quote.simulated), ("competitor_ads", competition["simulated"]),
+            ) if simulated
+        ],
     }
     _log.info("product_validated product=%s confidence=%s recommendation=%s",
               product_name, confidence, recommendation)

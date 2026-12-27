@@ -26,6 +26,9 @@ can run today — this isn't aspirational.
    ```
    Or from the terminal: `python -m marketos.cli services product-audit --product "Posture Corrector" --category wellness --workspace own-store`
 
+   Until suppliers and the ad library are live, the recommendation is `no_live_data`: the
+   product was not evaluated.
+
 3. **Run the unit economics diagnostic** (supplier/margin validation):
    ```python
    from services.unit_economics import run_unit_economics

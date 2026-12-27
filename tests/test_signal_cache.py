@@ -124,6 +124,7 @@ def test_discovery_uses_cache_module(monkeypatch):
     )
     monkeypatch.setattr(disc, "competition_summary", lambda _: {
         "market_saturation": 0.5, "competitor_count": 2, "difficulty": "medium",
+        "simulated": True,
     })
     opps = disc.discover_products(limit=5)
     assert [o["product"] for o in opps] == ["Via Cache"]

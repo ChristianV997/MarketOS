@@ -51,6 +51,7 @@ class SupplierQuote:
     shipping: float           # shipping to customer
     fulfillment_days: int
     reliability: float        # 0–1 supplier track record
+    simulated: bool = False   # generated from the product name, not a supplier's answer
 
     @property
     def landed_cost(self) -> float:
@@ -124,6 +125,7 @@ class SupplierClient:
             shipping=round(slo + f_ship * (shi - slo), 2),
             fulfillment_days=self.base_fulfillment_days,
             reliability=round(min(0.99, self.base_reliability + f_rel * 0.1), 2),
+            simulated=True,
         )
 
     # -- live path (overridden per supplier) ----------------------------------
