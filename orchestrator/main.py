@@ -242,11 +242,11 @@ _inventory_sync_limiter = RateLimiter(interval_s=_INVENTORY_SYNC_MIN_INTERVAL_S)
 
 @worker_safe(rate_limiter=_inventory_sync_limiter)
 def _run_inventory_sync() -> dict[str, Any]:
-    """Phase B: re-quote every brand's live catalog and reprice/pause as
-    supplier costs drift or stock runs out.
+    """Phase B: re-quote every brand's live catalog; pause what ran out of
+    stock and propose reprices as supplier costs drift.
 
-    Always journals shadow_inventory_sync; only mutates storefronts when
-    INVENTORY_SYNC_LIVE=true.
+    Always journals shadow_inventory_sync. With INVENTORY_SYNC_LIVE=true only
+    the stockout pauses reach the storefront.
     """
     from backend.commerce.inventory_sync import reconcile_all_brands
     return reconcile_all_brands()

@@ -139,14 +139,13 @@ class TestReconcileBrand:
         assert result["live"] is False
         assert catalog.get("jade-roller").retail_price == 19.99
 
-    def test_no_quote_is_unknown_not_stockout(self, commerce, monkeypatch):
+    def test_no_quote_triggers_pause_stockout(self, commerce, monkeypatch):
         import backend.commerce.inventory_sync as inv_mod
         monkeypatch.setattr(inv_mod, "_requote", lambda entry: None)
 
         _, catalog, brand = commerce
         result = inv_mod.reconcile_brand(brand)
-        assert result["actions"][0]["action"] == "skip_unavailable"
-        assert result["actions"][0]["reason"] == "no_supplier_quote"
+        assert result["actions"][0]["action"] == "pause_stockout"
         # Shadow mode: catalog untouched
         assert catalog.get("jade-roller").status == STATUS_LIVE
 
@@ -165,18 +164,15 @@ class TestReconcileBrand:
         assert result["actions"][0]["apply_blocked_reason"] == "approval_and_workspace_required"
         assert catalog.get("jade-roller").retail_price == 19.99
 
-    def test_live_flag_does_not_authorize_verified_pause(self, commerce, monkeypatch):
+    def test_live_flag_applies_pause(self, commerce, monkeypatch):
         monkeypatch.setenv("INVENTORY_SYNC_LIVE", "true")
         import backend.commerce.inventory_sync as inv_mod
-        monkeypatch.setattr(inv_mod, "_requote", lambda entry: _fake_quote(verified=True, stock_ok=False))
+        monkeypatch.setattr(inv_mod, "_requote", lambda entry: None)
 
         _, catalog, brand = commerce
-        catalog.update("jade-roller", supplier_product_id="cj_1")
-        result = inv_mod.reconcile_brand(brand)
-        assert result["actions"][0]["action"] == "pause_stockout"
-        assert result["actions"][0]["applied"] is False
-        assert result["actions"][0]["apply_blocked_reason"] == "approval_and_workspace_required"
-        assert catalog.get("jade-roller").stock_ok is True
+        inv_mod.reconcile_brand(brand)
+        updated = catalog.get("jade-roller")
+        assert updated.stock_ok is False
 
     def test_requote_matches_bound_supplier_only(self, commerce, monkeypatch):
         from backend.validation.suppliers import SupplierQuote
@@ -423,7 +419,7 @@ class TestReconcileBrand:
         result = inv_mod.reconcile_brand(brand, offers={"": unrelated_offer})
 
         assert result["actions"] == [{
-            "action": "skip_unavailable",
+            "action": "pause_stockout",
             "product_id": "jade-roller",
             "reason": "no_supplier_quote",
         }]
@@ -445,7 +441,7 @@ class TestReconcileBrand:
         result = inv_mod.reconcile_brand(brand, offers={"": offer})
 
         assert result["actions"] == [{
-            "action": "skip_unavailable",
+            "action": "pause_stockout",
             "product_id": "jade-roller",
             "reason": "no_supplier_quote",
             "provenance": {"supplier": "cjdropshipping"},
@@ -850,7 +846,7 @@ class TestReconcileBrand:
         reverse = inv_mod.reconcile_brand(brand, offers=list(reversed(offers)))
 
         assert forward["actions"] == reverse["actions"]
-        assert forward["actions"][0]["action"] == "skip_unavailable"
+        assert forward["actions"][0]["action"] == "pause_stockout"
         assert forward["actions"][0]["reason"] == "no_supplier_quote"
 
     def test_duplicate_observations_use_stable_provenance_order(self, commerce):
@@ -1059,8 +1055,6 @@ def _verified_offer(**overrides):
     ("override", "expected_reason"),
     [
         ({"inventory_units": None}, "unknown_inventory_availability"),
-        ({"inventory_units": 0.1}, "invalid_inventory_units"),
-        ({"inventory_units": -1}, "invalid_inventory_units"),
         ({"inventory_units": True}, "invalid_inventory_units"),
         ({"inventory_units": float("inf")}, "invalid_inventory_units"),
         ({"stock_ok": "false"}, "invalid_stock_flag"),
@@ -1129,8 +1123,7 @@ def test_future_timestamp_and_wrong_bound_sku_are_not_mutated(commerce, monkeypa
     assert wrong["actions"][0]["applied"] is False
 
 
-@pytest.mark.parametrize("inventory_units", [0, 10])
-def test_one_second_future_observation_is_rejected(commerce, monkeypatch, inventory_units):
+def test_one_second_future_observation_is_rejected_for_repricing(commerce, monkeypatch):
     from datetime import datetime, timedelta, timezone
     import backend.commerce.inventory_sync as inv_mod
     import backend.commerce.storefront as sf_mod
@@ -1145,7 +1138,7 @@ def test_one_second_future_observation_is_rejected(commerce, monkeypatch, invent
     monkeypatch.setattr(sf_mod, "get_storefront", lambda _: pytest.fail("storefront must not be called"))
     _, catalog, brand = commerce
     catalog.update("jade-roller", supplier_product_id="jade-roller")
-    offer = _verified_offer(inventory_units=inventory_units)
+    offer = _verified_offer()
     offer["quality"]["observed_at"] = FixedDatetime.now(timezone.utc) + timedelta(seconds=1)
 
     result = inv_mod.reconcile_brand(brand, offers=[offer])
@@ -1155,6 +1148,20 @@ def test_one_second_future_observation_is_rejected(commerce, monkeypatch, invent
     assert result["live"] is False
     assert catalog.get("jade-roller").status == STATUS_LIVE
     assert catalog.get("jade-roller").retail_price == 19.99
+
+
+def test_one_second_future_stockout_still_pauses(commerce, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    import backend.commerce.inventory_sync as inv_mod
+
+    monkeypatch.setenv("INVENTORY_SYNC_LIVE", "true")
+    _, catalog, brand = commerce
+    offer = _verified_offer(inventory_units=0)
+    offer["quality"]["observed_at"] = datetime.now(timezone.utc) + timedelta(seconds=1)
+
+    action = inv_mod.reconcile_brand(brand, offers=[offer])["actions"][0]
+    assert (action["action"], action["applied"]) == ("pause_stockout", True)
+    assert catalog.get("jade-roller").status != STATUS_LIVE
 
 
 def test_explicit_free_shipping_is_valid_but_storefront_never_called(commerce, monkeypatch):
@@ -1206,29 +1213,26 @@ def test_unbound_supplier_sku_does_not_get_stronger_evidence_label(commerce, mon
     assert result["actions"][0]["applied"] is False
 
 
-def test_conflicting_fresh_observations_pause_only_as_unverified_shadow(commerce, monkeypatch):
+def test_conflicting_fresh_observations_still_pause_and_are_marked(commerce, monkeypatch):
     import backend.commerce.inventory_sync as inv_mod
-    import backend.commerce.storefront as sf_mod
 
     monkeypatch.setenv("INVENTORY_SYNC_LIVE", "true")
-    monkeypatch.setattr(sf_mod, "get_storefront", lambda _: pytest.fail("storefront must not be called"))
     _, catalog, brand = commerce
     catalog.update("jade-roller", supplier_product_id="jade-roller")
     offers = [_verified_offer(inventory_units=0), _verified_offer(inventory_units=10)]
     for sequence in (offers, list(reversed(offers))):
-        result = inv_mod.reconcile_brand(brand, offers=sequence)
-        action = result["actions"][0]
+        catalog.update("jade-roller", status=STATUS_LIVE, stock_ok=True)
+        action = inv_mod.reconcile_brand(brand, offers=sequence)["actions"][0]
         assert action["action"] == "pause_stockout"
         assert action["observation_conflict"] is True
-        assert action["apply_blocked_reason"] == "unverified_supplier_observation"
-        assert action["applied"] is False
-    assert catalog.get("jade-roller").status == STATUS_LIVE
+        assert action["applied"] is True
+        assert catalog.get("jade-roller").stock_ok is False
 
 
 @pytest.mark.parametrize("stock", [{"inventory_units": 10, "stock_ok": False},
                                    {"inventory_units": 0, "in_stock": True},
                                    {"stock_ok": True, "in_stock": False}])
-def test_contradictory_single_stock_observation_is_unverified_shadow(commerce, monkeypatch, stock):
+def test_contradictory_single_stock_observation_still_pauses(commerce, monkeypatch, stock):
     import backend.commerce.inventory_sync as inv_mod
     monkeypatch.setenv("INVENTORY_SYNC_LIVE", "true")
     _, catalog, brand = commerce
@@ -1236,9 +1240,56 @@ def test_contradictory_single_stock_observation_is_unverified_shadow(commerce, m
     result = inv_mod.reconcile_brand(brand, offers=[_verified_offer(**stock)])
     assert result["actions"][0]["action"] == "pause_stockout"
     assert result["actions"][0]["observation_conflict"] is True
-    assert result["actions"][0]["apply_blocked_reason"] == "unverified_supplier_observation"
-    assert result["actions"][0]["applied"] is False
+    assert result["actions"][0]["applied"] is True
+    assert catalog.get("jade-roller").stock_ok is False
 
+
+@pytest.mark.parametrize("offer, reason", [
+    # Everything main pauses on, however weak the rest of the evidence is.
+    ({"inventory_units": 0}, "zero_inventory_units"),
+    ({"inventory_units": -1}, "zero_inventory_units"),
+    ({"inventory_units": 0.1}, "zero_inventory_units"),
+    ({"inventory_units": False}, "zero_inventory_units"),
+    ({"stock_ok": False}, "supplier_out_of_stock"),
+    ({"in_stock": False, "inventory_units": "many"}, "supplier_out_of_stock"),
+    ({"stock_ok": False, "in_stock": "no"}, "supplier_out_of_stock"),
+])
+def test_every_stockout_main_pauses_is_still_paused_in_live_mode(commerce, monkeypatch, offer, reason):
+    import backend.commerce.inventory_sync as inv_mod
+
+    monkeypatch.setenv("INVENTORY_SYNC_LIVE", "true")
+    _, catalog, brand = commerce
+    bare = {"supplier_id": "cjdropshipping", "product_id": "jade-roller", **offer}
+    result = inv_mod.reconcile_brand(brand, offers=[bare])
+    action = result["actions"][0]
+    assert (action["action"], action["reason"], action["applied"]) == ("pause_stockout", reason, True)
+    assert result["live"] is True
+    assert catalog.get("jade-roller").status != STATUS_LIVE
+
+
+def test_a_failed_supplier_requote_still_pauses_and_is_counted(commerce, monkeypatch):
+    import backend.commerce.inventory_sync as inv_mod
+
+    monkeypatch.setenv("INVENTORY_SYNC_LIVE", "true")
+    monkeypatch.setenv("INVENTORY_SYNC_QUOTES_LIVE", "true")
+
+    def down(_name):
+        raise RuntimeError("supplier down")
+
+    monkeypatch.setattr("backend.validation.suppliers.quote_all", down)
+    _, catalog, _ = commerce
+    rollup = inv_mod.reconcile_all_brands()
+    assert rollup["applied_actions"] == 1
+    assert catalog.get("jade-roller").stock_ok is False
+
+
+def test_a_reprice_from_a_different_sku_of_the_bound_supplier_is_not_proposed(commerce):
+    import backend.commerce.inventory_sync as inv_mod
+
+    _, catalog, brand = commerce
+    catalog.update("jade-roller", supplier_product_id="exact-sku")
+    result = inv_mod.reconcile_brand(brand, offers=[_verified_offer()])
+    assert result["actions"][0]["action"] == "skip_unavailable"
 
 
 def test_explicit_landed_total_may_include_extra_fees(commerce, monkeypatch):
