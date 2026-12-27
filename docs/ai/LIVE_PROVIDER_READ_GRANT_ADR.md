@@ -55,7 +55,6 @@
 
 ## Open Items
 
-- Owner to confirm the purpose codes (`market_research`, `evidence_review`), the 7-day TTL ceiling, and the 30-day retention ceiling.
-- `docs/ai/CANONICAL_PATHS.md` does not list the new module yet. Adding it would conflict with open PRs #474 and #475, which also edit that file. Add the row at merge time.
+- Decided 2026-12-27 (the owner delegated the choice): purpose codes `market_research` and `evidence_review`, a 7-day TTL ceiling and a 30-day retention ceiling. These are ceilings, not defaults. A grant must use a shorter retention where a provider's terms require one (some allow only 24 hours), and no code here deletes data yet, so wiring a real read also needs enforced deletion.
 - `backend/governance/approval_policy.py` approver detection uses substring matching on `decided_by_agent_id`. This predates this lane and needs an owner. It is not changed here.
 - Rate-window accounting belongs to the authority. The seam only compares the counts it is given.
