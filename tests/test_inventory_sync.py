@@ -1393,3 +1393,26 @@ def test_another_sku_never_masks_a_stockout_of_this_listing(
         assert (action["action"], action["applied"]) == ("pause_stockout", True)
         assert action.get("provenance", {}).get("supplier_product_id") != "aaa-other"
         assert catalog.get("jade-roller").stock_ok is False
+
+
+def test_a_pause_reaches_shopify_as_draft(commerce, monkeypatch):
+    """A paused listing must stop selling on Shopify too, not only in our catalog."""
+    import backend.creation.store_builder as store_builder
+    from backend.commerce import storefront
+    from backend.commerce.catalog import STATUS_PAUSED, product_catalog
+
+    sent = []
+    monkeypatch.setattr(store_builder, "update_product_page",
+                        lambda pid, *, price=None, status=None: sent.append((pid, status))
+                        or {"status": "ok", "dry_run": False})
+    brand = Brand(brand_id="b-shop", name="Shop", category="home", storefront="shopify")
+    product_catalog.register(CatalogEntry(
+        product_id="widget", brand_id="b-shop", title="Widget", retail_price=10.0,
+        supplier="cj", supplier_product_id="sku-1", status=STATUS_LIVE, external_id="123",
+    ))
+
+    result = storefront.ShopifyStorefront().update_product(brand, "widget", status=STATUS_PAUSED)
+
+    assert result["status"] == "ok"
+    assert sent == [("123", "draft")]
+    assert product_catalog.get("widget").status == STATUS_PAUSED
