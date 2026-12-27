@@ -8,6 +8,7 @@ import pytest
 
 import backend.discovery.local_dataset as local_dataset
 from api.routes.discovery import market_discovery
+from backend.identity.workspaces import WorkspaceAccess
 from backend.discovery.local_dataset import load_local_evidence_dataset, parse_evidence_records
 
 CANARY = "zz-canary-local-dataset-root"
@@ -96,7 +97,7 @@ def test_absolute_outside_root_is_not_read(tmp_path, monkeypatch):
     assert str(outside.resolve()) not in opened
     assert all(not os.path.isabs(item) or os.path.realpath(item) == os.path.realpath(REPO) for item in opened)
 
-    body = market_discovery({"dataset_paths": [str(outside)], "run_validation_services": False})
+    body = market_discovery({"dataset_paths": [str(outside)], "run_validation_services": False}, access=WorkspaceAccess("https://issuer.test", "synthetic-operator", "ws_synthetic", "internal", "synthetic", "internal_operator"))
     rendered = json.dumps(body)
     assert body["status"] == "blocked"
     assert CANARY not in rendered

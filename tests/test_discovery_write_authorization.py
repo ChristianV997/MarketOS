@@ -78,7 +78,7 @@ def effects(monkeypatch):
         def register_transition(self, transition):
             calls.append(("transition", transition))
 
-    def gates(opportunity_id):
+    def gates(opportunity_id, access):
         calls.append(("gates", opportunity_id))
         return {"gates": {}}
 

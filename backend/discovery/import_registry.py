@@ -12,10 +12,17 @@ from .evidence_import import EvidenceImportJob, EvidenceSourceQuality
 
 logger = logging.getLogger(__name__)
 
-# (state section, record class, identity attribute that must equal the section key)
+
+def _quality_key(quality: EvidenceSourceQuality) -> str:
+    # Two workspaces may use one source name, so each keeps its own record. Older records name no workspace.
+    workspace_id = quality.metadata.get("workspace_id") if isinstance(quality.metadata, dict) else None
+    return f"{workspace_id}:{quality.source_name}" if workspace_id else quality.source_name
+
+
+# (state section, record class, the section key a record must be stored under)
 _SECTIONS = (
-    ("import_jobs", EvidenceImportJob, "import_id"),
-    ("source_quality", EvidenceSourceQuality, "source_name"),
+    ("import_jobs", EvidenceImportJob, lambda job: job.import_id),
+    ("source_quality", EvidenceSourceQuality, _quality_key),
 )
 _PERSISTED_FIELDS = {
     # ``input_path`` was present in an older on-disk shape.  Accept it while
@@ -60,7 +67,7 @@ def _parse_sections(raw: Any) -> dict[str, dict[str, Any]]:
                 item = model.from_dict(record)
             except Exception:  # any from_dict failure means the record cannot round-trip faithfully
                 raise _InvalidState from None
-            if getattr(item, identity) != key:
+            if identity(item) != key:
                 raise _InvalidState
             items[key] = item
         parsed[name] = items
@@ -100,11 +107,14 @@ class EvidenceImportRegistry:
         with self._lock:
             items = [job for job in self.import_jobs.values() if (workspace_id is None or job.workspace_id == workspace_id) and (source_name is None or job.source_name == source_name) and (status is None or job.status == status)]
         return sorted(items, key=lambda item: (item.created_at, item.import_id), reverse=True)[:max(0, min(int(limit), 500))]
-    def register_source_quality(self, quality: EvidenceSourceQuality) -> EvidenceSourceQuality:
-        return self._store("source_quality", quality.source_name, quality)
-    def get_source_quality(self, source_name: str) -> EvidenceSourceQuality | None: return self.source_quality.get(source_name)
-    def list_source_quality(self, limit: int = 100) -> list[EvidenceSourceQuality]:
-        with self._lock: return list(self.source_quality.values())[:max(0, min(int(limit), 500))]
+    def register_source_quality(self, quality: EvidenceSourceQuality, workspace_id: str = "") -> EvidenceSourceQuality:
+        if workspace_id: quality.metadata["workspace_id"] = workspace_id
+        return self._store("source_quality", _quality_key(quality), quality)
+    def get_source_quality(self, source_name: str, workspace_id: str | None = None) -> EvidenceSourceQuality | None:
+        return next((item for item in self.list_source_quality(workspace_id=workspace_id, limit=None) if item.source_name == source_name), None)
+    def list_source_quality(self, limit: int | None = 100, workspace_id: str | None = None) -> list[EvidenceSourceQuality]:
+        with self._lock: items = [item for item in self.source_quality.values() if workspace_id is None or item.metadata.get("workspace_id") == workspace_id]
+        return items if limit is None else items[:max(0, min(int(limit), 500))]
     def clear_for_tests(self) -> None:
         with self._lock:
             maps = self._section_maps(); previous = [dict(items) for items in maps]

@@ -32,6 +32,7 @@ from backend.discovery.opportunity_gates import evaluate_opportunity_gates
 from backend.discovery.opportunity_pipeline import STAGES, TRANSITIONS, OpportunityStageTransition
 from backend.discovery.validation_sprint_registry import get_validation_sprint_registry
 from backend.discovery.validation_sprint_runner import run_validation_sprint
+from api.routes._workspace_binding import bound_workspace, owned_or_none, verified_workspace
 from api.routes.event_access import event_read_gate
 from backend.identity.operator_gates import intelligence_run_gate
 
@@ -264,43 +265,45 @@ def opportunity_discovery(
     return raw
 
 
-@router.post("/source-calibration", dependencies=[Depends(intelligence_run_gate)])
-def source_calibration(payload: dict[str, Any] = Body(default_factory=dict)) -> dict[str, Any]:
+@router.post("/source-calibration")
+def source_calibration(payload: dict[str, Any] = Body(default_factory=dict), access: WorkspaceAccess = Depends(intelligence_run_gate)) -> dict[str, Any]:
+    workspace_id = bound_workspace(payload, access)
     try:
-        run = run_source_calibration(str(payload.get("workspace_id", "default")), payload.get("comparison_ids"), payload.get("import_ids"))
+        run = run_source_calibration(workspace_id, payload.get("comparison_ids"), payload.get("import_ids"))
         return {"status": run.status, "calibration": run.to_dict()}
     except Exception as exc:
         return {"status": "error", "error": "source_calibration_failed", "error_type": type(exc).__name__}
 
 
-@router.get("/source-calibrations", dependencies=[Depends(event_read_gate)])
-def source_calibrations(workspace_id: str | None = Query(None), limit: int = Query(50, ge=0, le=500)) -> dict[str, Any]:
-    items = get_calibration_registry().list_calibration_runs(workspace_id, limit); return {"calibrations": [x.to_dict() for x in items], "count": len(items)}
+@router.get("/source-calibrations")
+def source_calibrations(workspace_id: str | None = Query(None), limit: int = Query(50, ge=0, le=500), access: WorkspaceAccess = Depends(event_read_gate)) -> dict[str, Any]:
+    items = get_calibration_registry().list_calibration_runs(verified_workspace(workspace_id, access), limit); return {"calibrations": [x.to_dict() for x in items], "count": len(items)}
 
 
-@router.get("/source-calibrations/{calibration_id}", dependencies=[Depends(event_read_gate)])
-def source_calibration_detail(calibration_id: str) -> dict[str, Any]:
-    item = get_calibration_registry().get_calibration_run(calibration_id); return {"status": "not_found", "calibration_id": calibration_id} if item is None else {"calibration": item.to_dict()}
+@router.get("/source-calibrations/{calibration_id}")
+def source_calibration_detail(calibration_id: str, access: WorkspaceAccess = Depends(event_read_gate)) -> dict[str, Any]:
+    item = owned_or_none(get_calibration_registry().get_calibration_run(calibration_id), access.workspace_id); return {"status": "not_found", "calibration_id": calibration_id} if item is None else {"calibration": item.to_dict()}
 
 
-@router.get("/source-calibration/profiles", dependencies=[Depends(event_read_gate)])
-def source_calibration_profiles(workspace_id: str | None = Query(None), parser_type: str | None = Query(None), limit: int = Query(100, ge=0, le=500)) -> dict[str, Any]:
-    items = get_calibration_registry().list_profiles(workspace_id, parser_type, limit); return {"profiles": [x.to_dict() for x in items], "count": len(items)}
+@router.get("/source-calibration/profiles")
+def source_calibration_profiles(workspace_id: str | None = Query(None), parser_type: str | None = Query(None), limit: int = Query(100, ge=0, le=500), access: WorkspaceAccess = Depends(event_read_gate)) -> dict[str, Any]:
+    items = get_calibration_registry().list_profiles(verified_workspace(workspace_id, access), parser_type, limit); return {"profiles": [x.to_dict() for x in items], "count": len(items)}
 
 
-@router.get("/source-calibration/signals", dependencies=[Depends(event_read_gate)])
-def source_calibration_signals(workspace_id: str | None = Query(None), source_name: str | None = Query(None), parser_type: str | None = Query(None), signal_type: str | None = Query(None), limit: int = Query(100, ge=0, le=1000)) -> dict[str, Any]:
-    items = get_calibration_registry().list_signals(workspace_id, source_name, parser_type, signal_type, limit); return {"signals": [x.to_dict() for x in items], "count": len(items)}
+@router.get("/source-calibration/signals")
+def source_calibration_signals(workspace_id: str | None = Query(None), source_name: str | None = Query(None), parser_type: str | None = Query(None), signal_type: str | None = Query(None), limit: int = Query(100, ge=0, le=1000), access: WorkspaceAccess = Depends(event_read_gate)) -> dict[str, Any]:
+    items = get_calibration_registry().list_signals(verified_workspace(workspace_id, access), source_name, parser_type, signal_type, limit); return {"signals": [x.to_dict() for x in items], "count": len(items)}
 
 
-@router.post("/acquisition-plans/from-import-plan", dependencies=[Depends(intelligence_run_gate)])
-def acquisition_plans_from_import_plan(payload: dict[str, Any] = Body(default_factory=dict)) -> dict[str, Any]:
+@router.post("/acquisition-plans/from-import-plan")
+def acquisition_plans_from_import_plan(payload: dict[str, Any] = Body(default_factory=dict), access: WorkspaceAccess = Depends(intelligence_run_gate)) -> dict[str, Any]:
+    workspace_id = bound_workspace(payload, access)
     try:
-        import_plan = get_refinement_registry().get_import_plan(str(payload.get("import_plan_id", "")))
+        import_plan = owned_or_none(get_refinement_registry().get_import_plan(str(payload.get("import_plan_id", ""))), workspace_id)
         if import_plan is None: return {"status": "not_found", "import_plan_id": payload.get("import_plan_id")}
         items = []
         for recommendation in import_plan.recommendations:
-            item = build_acquisition_plan_from_recommendation(recommendation, str(payload.get("workspace_id", import_plan.workspace_id)))
+            item = build_acquisition_plan_from_recommendation(recommendation, workspace_id)
             get_acquisition_registry().register_plan(item); stub = get_connector_stub(item.parser_type); get_acquisition_registry().register_stub(stub)
             items.append(item)
         return {"status": "completed", "acquisition_plans": [x.to_dict() for x in items]}
@@ -308,20 +311,20 @@ def acquisition_plans_from_import_plan(payload: dict[str, Any] = Body(default_fa
         return {"status": "error", "error": "acquisition_plan_creation_failed", "error_type": type(exc).__name__}
 
 
-@router.get("/acquisition-plans", dependencies=[Depends(event_read_gate)])
-def acquisition_plans(workspace_id: str | None = Query(None), parser_type: str | None = Query(None), status: str | None = Query(None), limit: int = Query(50, ge=0, le=500)) -> dict[str, Any]:
-    items = get_acquisition_registry().list_plans(workspace_id, parser_type, status, limit); return {"acquisition_plans": [x.to_dict() for x in items], "count": len(items)}
+@router.get("/acquisition-plans")
+def acquisition_plans(workspace_id: str | None = Query(None), parser_type: str | None = Query(None), status: str | None = Query(None), limit: int = Query(50, ge=0, le=500), access: WorkspaceAccess = Depends(event_read_gate)) -> dict[str, Any]:
+    items = get_acquisition_registry().list_plans(verified_workspace(workspace_id, access), parser_type, status, limit); return {"acquisition_plans": [x.to_dict() for x in items], "count": len(items)}
 
 
-@router.get("/acquisition-plans/{plan_id}", dependencies=[Depends(event_read_gate)])
-def acquisition_plan(plan_id: str) -> dict[str, Any]:
-    item = get_acquisition_registry().get_plan(plan_id); return {"status": "not_found", "plan_id": plan_id} if item is None else {"acquisition_plan": item.to_dict()}
+@router.get("/acquisition-plans/{plan_id}")
+def acquisition_plan(plan_id: str, access: WorkspaceAccess = Depends(event_read_gate)) -> dict[str, Any]:
+    item = owned_or_none(get_acquisition_registry().get_plan(plan_id), access.workspace_id); return {"status": "not_found", "plan_id": plan_id} if item is None else {"acquisition_plan": item.to_dict()}
 
 
-@router.post("/acquisition-plans/{plan_id}/status", dependencies=[Depends(intelligence_run_gate)])
-def acquisition_plan_status(plan_id: str, payload: dict[str, Any] = Body(default_factory=dict)) -> dict[str, Any]:
+@router.post("/acquisition-plans/{plan_id}/status")
+def acquisition_plan_status(plan_id: str, payload: dict[str, Any] = Body(default_factory=dict), access: WorkspaceAccess = Depends(intelligence_run_gate)) -> dict[str, Any]:
     allowed = {"drafted", "ready_for_manual_export", "template_created", "imported", "superseded", "blocked"}
-    item = get_acquisition_registry().get_plan(plan_id)
+    item = owned_or_none(get_acquisition_registry().get_plan(plan_id), access.workspace_id)
     status = str(payload.get("status", ""))
     if item is None: return {"status": "not_found", "plan_id": plan_id}
     if status not in allowed: return {"status": "blocked", "blocked_reasons": ["invalid_acquisition_plan_status"], "allowed_statuses": sorted(allowed)}
@@ -355,16 +358,18 @@ def connector_stub(connector_name: str) -> dict[str, Any]:
     return {"status": "not_found", "connector_name": connector_name} if item is None else {"connector_stub": item.to_dict(), "obsidian": sync_connector_stub_note(item)}
 
 
-@router.post("/refinement-cycle", dependencies=[Depends(intelligence_run_gate)])
-def refinement_cycle(payload: dict[str, Any] = Body(default_factory=dict)) -> dict[str, Any]:
+@router.post("/refinement-cycle")
+def refinement_cycle(payload: dict[str, Any] = Body(default_factory=dict), access: WorkspaceAccess = Depends(intelligence_run_gate)) -> dict[str, Any]:
+    workspace_id = bound_workspace(payload, access)
     try:
-        return run_refinement_cycle(str(payload.get("workspace_id", "default")), payload.get("discovery_id"), payload.get("hypothesis_run_id"), bool(payload.get("create_templates", True)), min(max(int(payload.get("max_recommendations", 8)), 0), 20))
+        return run_refinement_cycle(workspace_id, payload.get("discovery_id"), payload.get("hypothesis_run_id"), bool(payload.get("create_templates", True)), min(max(int(payload.get("max_recommendations", 8)), 0), 20))
     except Exception as exc:
         return {"status": "error", "error": "refinement_cycle_failed", "error_type": type(exc).__name__}
 
 
-@router.post("/import-refine-compare", dependencies=[Depends(intelligence_run_gate)])
-def import_refine_compare(payload: dict[str, Any] = Body(default_factory=dict)) -> dict[str, Any]:
+@router.post("/import-refine-compare")
+def import_refine_compare(payload: dict[str, Any] = Body(default_factory=dict), access: WorkspaceAccess = Depends(intelligence_run_gate)) -> dict[str, Any]:
+    workspace_id = bound_workspace(payload, access)
     try:
         imports = payload.get("imports") or []
         if not isinstance(imports, list) or len(imports) > 10: return {"status": "blocked", "blocked_reasons": ["import_count_limit_exceeded"]}
@@ -375,7 +380,7 @@ def import_refine_compare(payload: dict[str, Any] = Body(default_factory=dict)) 
         parsers = {staged[index]: str(item.get("parser_type", "generic_market_csv")) for index, item in enumerate(items)}
         sources = {staged[index]: str(item.get("source_name", parsers[staged[index]])) for index, item in enumerate(items)}
         try:
-            return run_import_refine_compare(str(payload.get("workspace_id", "default")), staged, parsers, sources, payload.get("baseline_discovery_id"), min(max(int(payload.get("max_categories", 10)), 0), 50), min(max(int(payload.get("max_hypotheses", 20)), 0), 100))
+            return run_import_refine_compare(workspace_id, staged, parsers, sources, payload.get("baseline_discovery_id"), min(max(int(payload.get("max_categories", 10)), 0), 50), min(max(int(payload.get("max_hypotheses", 20)), 0), 100))
         finally:
             for path in staged:
                 _drop_staged(path)
@@ -383,24 +388,24 @@ def import_refine_compare(payload: dict[str, Any] = Body(default_factory=dict)) 
         return {"status": "error", "error": "import_refine_compare_failed", "error_type": type(exc).__name__}
 
 
-@router.get("/gap-analyses", dependencies=[Depends(event_read_gate)])
-def gap_analyses(workspace_id: str | None = Query(None), limit: int = Query(50, ge=0, le=500)) -> dict[str, Any]:
-    items = get_refinement_registry().list_gap_analyses(workspace_id, limit); return {"gap_analyses": [x.to_dict() for x in items], "count": len(items)}
+@router.get("/gap-analyses")
+def gap_analyses(workspace_id: str | None = Query(None), limit: int = Query(50, ge=0, le=500), access: WorkspaceAccess = Depends(event_read_gate)) -> dict[str, Any]:
+    items = get_refinement_registry().list_gap_analyses(verified_workspace(workspace_id, access), limit); return {"gap_analyses": [x.to_dict() for x in items], "count": len(items)}
 
 
-@router.get("/gap-analyses/{analysis_id}", dependencies=[Depends(event_read_gate)])
-def gap_analysis(analysis_id: str) -> dict[str, Any]:
-    item = get_refinement_registry().get_gap_analysis(analysis_id); return {"status": "not_found", "analysis_id": analysis_id} if item is None else {"gap_analysis": item.to_dict()}
+@router.get("/gap-analyses/{analysis_id}")
+def gap_analysis(analysis_id: str, access: WorkspaceAccess = Depends(event_read_gate)) -> dict[str, Any]:
+    item = owned_or_none(get_refinement_registry().get_gap_analysis(analysis_id), access.workspace_id); return {"status": "not_found", "analysis_id": analysis_id} if item is None else {"gap_analysis": item.to_dict()}
 
 
-@router.get("/import-plans", dependencies=[Depends(event_read_gate)])
-def import_plans(workspace_id: str | None = Query(None), limit: int = Query(50, ge=0, le=500)) -> dict[str, Any]:
-    items = get_refinement_registry().list_import_plans(workspace_id, limit); return {"import_plans": [x.to_dict() for x in items], "count": len(items)}
+@router.get("/import-plans")
+def import_plans(workspace_id: str | None = Query(None), limit: int = Query(50, ge=0, le=500), access: WorkspaceAccess = Depends(event_read_gate)) -> dict[str, Any]:
+    items = get_refinement_registry().list_import_plans(verified_workspace(workspace_id, access), limit); return {"import_plans": [x.to_dict() for x in items], "count": len(items)}
 
 
-@router.get("/import-plans/{plan_id}", dependencies=[Depends(event_read_gate)])
-def import_plan(plan_id: str) -> dict[str, Any]:
-    item = get_refinement_registry().get_import_plan(plan_id); return {"status": "not_found", "plan_id": plan_id} if item is None else {"import_plan": item.to_dict()}
+@router.get("/import-plans/{plan_id}")
+def import_plan(plan_id: str, access: WorkspaceAccess = Depends(event_read_gate)) -> dict[str, Any]:
+    item = owned_or_none(get_refinement_registry().get_import_plan(plan_id), access.workspace_id); return {"status": "not_found", "plan_id": plan_id} if item is None else {"import_plan": item.to_dict()}
 
 
 @router.get("/import-templates", dependencies=[Depends(event_read_gate)])
@@ -413,18 +418,19 @@ def import_template(template_id: str) -> dict[str, Any]:
     item = get_refinement_registry().get_template(template_id); return {"status": "not_found", "template_id": template_id} if item is None else {"template": item.to_dict()}
 
 
-@router.get("/comparisons", dependencies=[Depends(event_read_gate)])
-def comparisons(workspace_id: str | None = Query(None), limit: int = Query(50, ge=0, le=500)) -> dict[str, Any]:
-    items = get_refinement_registry().list_comparisons(workspace_id, limit); return {"comparisons": [x.to_dict() for x in items], "count": len(items)}
+@router.get("/comparisons")
+def comparisons(workspace_id: str | None = Query(None), limit: int = Query(50, ge=0, le=500), access: WorkspaceAccess = Depends(event_read_gate)) -> dict[str, Any]:
+    items = get_refinement_registry().list_comparisons(verified_workspace(workspace_id, access), limit); return {"comparisons": [x.to_dict() for x in items], "count": len(items)}
 
 
-@router.get("/comparisons/{comparison_id}", dependencies=[Depends(event_read_gate)])
-def comparison(comparison_id: str) -> dict[str, Any]:
-    item = get_refinement_registry().get_comparison(comparison_id); return {"status": "not_found", "comparison_id": comparison_id} if item is None else {"comparison": item.to_dict()}
+@router.get("/comparisons/{comparison_id}")
+def comparison(comparison_id: str, access: WorkspaceAccess = Depends(event_read_gate)) -> dict[str, Any]:
+    item = owned_or_none(get_refinement_registry().get_comparison(comparison_id), access.workspace_id); return {"status": "not_found", "comparison_id": comparison_id} if item is None else {"comparison": item.to_dict()}
 
 
-@router.post("/import-evidence", dependencies=[Depends(intelligence_run_gate)])
-def import_evidence(payload: dict[str, Any] = Body(default_factory=dict)) -> dict[str, Any]:
+@router.post("/import-evidence")
+def import_evidence(payload: dict[str, Any] = Body(default_factory=dict), access: WorkspaceAccess = Depends(intelligence_run_gate)) -> dict[str, Any]:
+    workspace_id = bound_workspace(payload, access)
     try:
         parser = str(payload.get("parser_type", ""))
         if parser not in SUPPORTED_PARSERS:
@@ -434,9 +440,9 @@ def import_evidence(payload: dict[str, Any] = Body(default_factory=dict)) -> dic
         if blocked:
             return blocked
         try:
-            result = normalize_imported_evidence(staged[0], parser, str(payload.get("source_name", parser)), str(payload.get("workspace_id", "default")), payload.get("provenance"), min(max(int(payload.get("max_rows", 10000)), 1), 10000))
+            result = normalize_imported_evidence(staged[0], parser, str(payload.get("source_name", parser)), workspace_id, payload.get("provenance"), min(max(int(payload.get("max_rows", 10000)), 1), 10000))
             get_import_registry().register_import_job(result.import_job)
-            get_import_registry().register_source_quality(result.source_quality)
+            get_import_registry().register_source_quality(result.source_quality, workspace_id)
             if result.records: get_discovery_registry().register_evidence(result.records)
             return {**result.to_dict(), "obsidian": sync_evidence_import_note(result.import_job, result.source_quality, result)}
         finally:
@@ -445,8 +451,9 @@ def import_evidence(payload: dict[str, Any] = Body(default_factory=dict)) -> dic
         return {"status": "error", "error": "evidence_import_failed", "error_type": type(exc).__name__}
 
 
-@router.post("/import-and-run", dependencies=[Depends(intelligence_run_gate)])
-def import_and_run(payload: dict[str, Any] = Body(default_factory=dict)) -> dict[str, Any]:
+@router.post("/import-and-run")
+def import_and_run(payload: dict[str, Any] = Body(default_factory=dict), access: WorkspaceAccess = Depends(intelligence_run_gate)) -> dict[str, Any]:
+    workspace_id = bound_workspace(payload, access)
     try:
         imports = payload.get("imports") or []
         if not isinstance(imports, list) or len(imports) > 10:
@@ -458,7 +465,7 @@ def import_and_run(payload: dict[str, Any] = Body(default_factory=dict)) -> dict
         parsers = {staged[index]: str(item.get("parser_type", "generic_market_csv")) for index, item in enumerate(items)}
         sources = {staged[index]: str(item.get("source_name", parsers[staged[index]])) for index, item in enumerate(items)}
         try:
-            return run_market_discovery(workspace_id=str(payload.get("workspace_id", "default")), title=str(payload.get("title", "Imported Market Discovery")), objective=str(payload.get("objective", "Rank categories from imported evidence")), import_paths=staged, parser_type_by_path=parsers, source_name_by_path=sources, max_categories=min(max(int(payload.get("max_categories", 10)), 0), 50), max_hypotheses=min(max(int(payload.get("max_hypotheses", 20)), 0), 100), run_validation_services=bool(payload.get("run_validation_services", True)))
+            return run_market_discovery(workspace_id=workspace_id, title=str(payload.get("title", "Imported Market Discovery")), objective=str(payload.get("objective", "Rank categories from imported evidence")), import_paths=staged, parser_type_by_path=parsers, source_name_by_path=sources, max_categories=min(max(int(payload.get("max_categories", 10)), 0), 50), max_hypotheses=min(max(int(payload.get("max_hypotheses", 20)), 0), 100), run_validation_services=bool(payload.get("run_validation_services", True)))
         finally:
             for path in staged:
                 _drop_staged(path)
@@ -466,26 +473,27 @@ def import_and_run(payload: dict[str, Any] = Body(default_factory=dict)) -> dict
         return {"status": "error", "error": "import_and_run_failed", "error_type": type(exc).__name__}
 
 
-@router.get("/imports", dependencies=[Depends(event_read_gate)])
-def imports(workspace_id: str | None = Query(None), source_name: str | None = Query(None), status: str | None = Query(None), limit: int = Query(50, ge=0, le=500)) -> dict[str, Any]:
-    items = get_import_registry().list_import_jobs(workspace_id, source_name, status, limit)
+@router.get("/imports")
+def imports(workspace_id: str | None = Query(None), source_name: str | None = Query(None), status: str | None = Query(None), limit: int = Query(50, ge=0, le=500), access: WorkspaceAccess = Depends(event_read_gate)) -> dict[str, Any]:
+    items = get_import_registry().list_import_jobs(verified_workspace(workspace_id, access), source_name, status, limit)
     return {"imports": [item.to_dict() for item in items], "count": len(items)}
 
 
-@router.get("/source-quality", dependencies=[Depends(event_read_gate)])
-def source_quality(limit: int = Query(100, ge=0, le=500)) -> dict[str, Any]:
-    items = get_import_registry().list_source_quality(limit)
+@router.get("/source-quality")
+def source_quality(limit: int = Query(100, ge=0, le=500), access: WorkspaceAccess = Depends(event_read_gate)) -> dict[str, Any]:
+    items = get_import_registry().list_source_quality(limit, access.workspace_id)
     return {"source_quality": [item.to_dict() for item in items], "count": len(items)}
 
 
-@router.get("/source-quality/{source_name}", dependencies=[Depends(event_read_gate)])
-def source_quality_detail(source_name: str) -> dict[str, Any]:
-    item = get_import_registry().get_source_quality(source_name)
+@router.get("/source-quality/{source_name}")
+def source_quality_detail(source_name: str, access: WorkspaceAccess = Depends(event_read_gate)) -> dict[str, Any]:
+    item = get_import_registry().get_source_quality(source_name, access.workspace_id)
     return {"status": "not_found", "source_name": source_name} if item is None else {"source_quality": item.to_dict()}
 
 
-@router.post("/market-discovery", dependencies=[Depends(intelligence_run_gate)])
-def market_discovery(payload: dict[str, Any] = Body(default_factory=dict)) -> dict[str, Any]:
+@router.post("/market-discovery")
+def market_discovery(payload: dict[str, Any] = Body(default_factory=dict), access: WorkspaceAccess = Depends(intelligence_run_gate)) -> dict[str, Any]:
+    workspace_id = bound_workspace(payload, access)
     try:
         paths = payload.get("dataset_paths") or []
         if not isinstance(paths, list) or len(paths) > 10:
@@ -493,7 +501,7 @@ def market_discovery(payload: dict[str, Any] = Body(default_factory=dict)) -> di
         max_categories = min(max(int(payload.get("max_categories", 10)), 0), 50)
         max_hypotheses = min(max(int(payload.get("max_hypotheses", 20)), 0), 100)
         return run_market_discovery(
-            workspace_id=str(payload.get("workspace_id", "default")),
+            workspace_id=workspace_id,
             title=str(payload.get("title", "Autonomous Market Discovery")),
             objective=str(payload.get("objective", "Find promising product categories and product hypotheses")),
             dataset_paths=[str(item) for item in paths],
@@ -506,58 +514,60 @@ def market_discovery(payload: dict[str, Any] = Body(default_factory=dict)) -> di
         return {"status": "error", "error": "market_discovery_failed", "error_type": type(exc).__name__}
 
 
-@router.get("/evidence", dependencies=[Depends(event_read_gate)])
-def evidence(source_name: str | None = Query(None), source_type: str | None = Query(None), entity_type: str | None = Query(None), signal_type: str | None = Query(None), entity_name: str | None = Query(None), workspace_id: str | None = Query(None), limit: int = Query(100, ge=0, le=1000)) -> dict[str, Any]:
+@router.get("/evidence")
+def evidence(source_name: str | None = Query(None), source_type: str | None = Query(None), entity_type: str | None = Query(None), signal_type: str | None = Query(None), entity_name: str | None = Query(None), workspace_id: str | None = Query(None), limit: int = Query(100, ge=0, le=1000), access: WorkspaceAccess = Depends(event_read_gate)) -> dict[str, Any]:
+    workspace = verified_workspace(workspace_id, access)
     try:
-        items = get_discovery_registry().list_evidence(source_name, entity_type, signal_type, limit, source_type, entity_name, workspace_id)
+        items = get_discovery_registry().list_evidence(source_name, entity_type, signal_type, limit, source_type, entity_name, workspace, include_unlabelled=False)
         return {"evidence": [item.to_dict() for item in items], "count": len(items)}
     except Exception as exc:
         return {"status": "error", "error": "evidence_listing_failed", "error_type": type(exc).__name__, "evidence": []}
 
 
-@router.get("/categories", dependencies=[Depends(event_read_gate)])
-def categories(workspace_id: str | None = Query(None), status: str | None = Query(None), limit: int = Query(50, ge=0, le=500)) -> dict[str, Any]:
-    items = get_discovery_registry().list_category_discoveries(workspace_id, status, limit)
+@router.get("/categories")
+def categories(workspace_id: str | None = Query(None), status: str | None = Query(None), limit: int = Query(50, ge=0, le=500), access: WorkspaceAccess = Depends(event_read_gate)) -> dict[str, Any]:
+    items = get_discovery_registry().list_category_discoveries(verified_workspace(workspace_id, access), status, limit)
     return {"discoveries": [item.to_dict() for item in items], "count": len(items)}
 
 
-@router.get("/categories/{discovery_id}", dependencies=[Depends(event_read_gate)])
-def category(discovery_id: str) -> dict[str, Any]:
-    item = get_discovery_registry().get_category_discovery(discovery_id)
+@router.get("/categories/{discovery_id}")
+def category(discovery_id: str, access: WorkspaceAccess = Depends(event_read_gate)) -> dict[str, Any]:
+    item = owned_or_none(get_discovery_registry().get_category_discovery(discovery_id), access.workspace_id)
     return {"status": "not_found", "discovery_id": discovery_id} if item is None else {"discovery": item.to_dict()}
 
 
-@router.get("/hypotheses", dependencies=[Depends(event_read_gate)])
-def hypotheses(workspace_id: str | None = Query(None), discovery_id: str | None = Query(None), limit: int = Query(50, ge=0, le=500)) -> dict[str, Any]:
-    items = get_discovery_registry().list_product_hypothesis_runs(workspace_id, discovery_id, limit)
+@router.get("/hypotheses")
+def hypotheses(workspace_id: str | None = Query(None), discovery_id: str | None = Query(None), limit: int = Query(50, ge=0, le=500), access: WorkspaceAccess = Depends(event_read_gate)) -> dict[str, Any]:
+    items = get_discovery_registry().list_product_hypothesis_runs(verified_workspace(workspace_id, access), discovery_id, limit)
     return {"hypothesis_runs": [item.to_dict() for item in items], "count": len(items)}
 
 
-@router.get("/hypotheses/{hypothesis_run_id}", dependencies=[Depends(event_read_gate)])
-def hypothesis(hypothesis_run_id: str) -> dict[str, Any]:
-    item = get_discovery_registry().get_product_hypothesis_run(hypothesis_run_id)
+@router.get("/hypotheses/{hypothesis_run_id}")
+def hypothesis(hypothesis_run_id: str, access: WorkspaceAccess = Depends(event_read_gate)) -> dict[str, Any]:
+    item = owned_or_none(get_discovery_registry().get_product_hypothesis_run(hypothesis_run_id), access.workspace_id)
     return {"status": "not_found", "hypothesis_run_id": hypothesis_run_id} if item is None else {"hypotheses": item.to_dict()}
 
-@router.post("/opportunity-pipeline/refresh", dependencies=[Depends(intelligence_run_gate)])
-def refresh_pipeline(payload: dict[str, Any] = Body(default_factory=dict)) -> dict[str, Any]:
+@router.post("/opportunity-pipeline/refresh")
+def refresh_pipeline(payload: dict[str, Any] = Body(default_factory=dict), access: WorkspaceAccess = Depends(intelligence_run_gate)) -> dict[str, Any]:
+    workspace_id = bound_workspace(payload, access)
     try:
-        return refresh_opportunity_pipeline(str(payload.get("workspace_id", "default")), payload.get("discovery_id"), payload.get("hypothesis_run_id"))
+        return refresh_opportunity_pipeline(workspace_id, payload.get("discovery_id"), payload.get("hypothesis_run_id"))
     except Exception as exc:
         return {"status": "error", "error": "opportunity_pipeline_refresh_failed", "error_type": type(exc).__name__}
 
-@router.get("/opportunities", dependencies=[Depends(event_read_gate)])
-def opportunities(workspace_id: str | None = Query(None), stage: str | None = Query(None), opportunity_type: str | None = Query(None), recommendation: str | None = Query(None), limit: int = Query(100, ge=0, le=1000)) -> dict[str, Any]:
-    items = get_opportunity_registry().list_opportunities(workspace_id, stage, opportunity_type, recommendation, limit)
+@router.get("/opportunities")
+def opportunities(workspace_id: str | None = Query(None), stage: str | None = Query(None), opportunity_type: str | None = Query(None), recommendation: str | None = Query(None), limit: int = Query(100, ge=0, le=1000), access: WorkspaceAccess = Depends(event_read_gate)) -> dict[str, Any]:
+    items = get_opportunity_registry().list_opportunities(verified_workspace(workspace_id, access), stage, opportunity_type, recommendation, limit)
     return {"opportunities": [x.to_dict() for x in items], "count": len(items)}
 
-@router.get("/opportunities/{opportunity_id}", dependencies=[Depends(event_read_gate)])
-def opportunity(opportunity_id: str) -> dict[str, Any]:
-    item = get_opportunity_registry().get_opportunity(opportunity_id)
+@router.get("/opportunities/{opportunity_id}")
+def opportunity(opportunity_id: str, access: WorkspaceAccess = Depends(event_read_gate)) -> dict[str, Any]:
+    item = owned_or_none(get_opportunity_registry().get_opportunity(opportunity_id), access.workspace_id)
     return {"status": "not_found", "opportunity_id": opportunity_id} if item is None else {"opportunity": item.to_dict()}
 
-@router.post("/opportunities/{opportunity_id}/evaluate-gates", dependencies=[Depends(intelligence_run_gate)])
-def opportunity_gates(opportunity_id: str) -> dict[str, Any]:
-    item = get_opportunity_registry().get_opportunity(opportunity_id)
+@router.post("/opportunities/{opportunity_id}/evaluate-gates")
+def opportunity_gates(opportunity_id: str, access: WorkspaceAccess = Depends(intelligence_run_gate)) -> dict[str, Any]:
+    item = owned_or_none(get_opportunity_registry().get_opportunity(opportunity_id), access.workspace_id)
     if item is None: return {"status": "not_found", "opportunity_id": opportunity_id}
     from backend.discovery.discovery_registry import get_discovery_registry
     from backend.discovery.refinement_registry import get_refinement_registry
@@ -570,26 +580,26 @@ def transition_opportunity(opportunity_id: str, request: Request, payload: dict[
     _reject_workspace_selector(request, payload)
     registry = get_opportunity_registry(); item = _owned_opportunity(opportunity_id, workspace); target = str(payload.get("to_stage", "")); reason = str(payload.get("reason", "")).strip()
     if target not in STAGES or target not in TRANSITIONS.get(item.stage, set()): return {"status": "blocked", "blocked_reasons": ["invalid_or_unauthorized_stage_transition"], "allowed_transitions": sorted(TRANSITIONS.get(item.stage, set()))}
-    gates = opportunity_gates(opportunity_id).get("gates", {})
+    gates = opportunity_gates(opportunity_id, workspace).get("gates", {})
     if target == "launch_candidate" and gates.get("recommended_transition") != "launch_candidate": return {"status": "blocked", "blocked_reasons": ["launch_candidate_gate_not_passed"], "gates": gates}
     old = item.stage; item.stage = target; item.updated_at = __import__("time").time(); registry.update_opportunity(item)
     decision = "rejected" if target == "rejected" else "archived" if target == "archived" else "promoted"
     tr = OpportunityStageTransition("transition_" + __import__("uuid").uuid4().hex[:16], item.opportunity_id, item.workspace_id, old, target, decision, reason or "Manual gated transition.", gates, item.evidence_ids, item.report_ids); registry.register_transition(tr)
     return {"status": "updated", "opportunity": item.to_dict(), "transition": tr.to_dict(), "planning_only": target == "launch_candidate"}
 
-@router.get("/opportunities/{opportunity_id}/transitions", dependencies=[Depends(event_read_gate)])
-def opportunity_transitions(opportunity_id: str, limit: int = Query(100, ge=0, le=1000)) -> dict[str, Any]:
-    items = get_opportunity_registry().list_transitions(opportunity_id=opportunity_id, limit=limit)
+@router.get("/opportunities/{opportunity_id}/transitions")
+def opportunity_transitions(opportunity_id: str, limit: int = Query(100, ge=0, le=1000), access: WorkspaceAccess = Depends(event_read_gate)) -> dict[str, Any]:
+    items = get_opportunity_registry().list_transitions(access.workspace_id, opportunity_id, limit=limit)
     return {"transitions": [x.to_dict() for x in items], "count": len(items)}
 
-@router.get("/opportunity-pipeline/snapshots", dependencies=[Depends(event_read_gate)])
-def pipeline_snapshots(workspace_id: str | None = Query(None), limit: int = Query(50, ge=0, le=500)) -> dict[str, Any]:
-    items = get_opportunity_registry().list_snapshots(workspace_id, limit)
+@router.get("/opportunity-pipeline/snapshots")
+def pipeline_snapshots(workspace_id: str | None = Query(None), limit: int = Query(50, ge=0, le=500), access: WorkspaceAccess = Depends(event_read_gate)) -> dict[str, Any]:
+    items = get_opportunity_registry().list_snapshots(verified_workspace(workspace_id, access), limit)
     return {"snapshots": [x.to_dict() for x in items], "count": len(items)}
 
-@router.get("/opportunity-pipeline/snapshots/{snapshot_id}", dependencies=[Depends(event_read_gate)])
-def pipeline_snapshot(snapshot_id: str) -> dict[str, Any]:
-    item = get_opportunity_registry().get_snapshot(snapshot_id)
+@router.get("/opportunity-pipeline/snapshots/{snapshot_id}")
+def pipeline_snapshot(snapshot_id: str, access: WorkspaceAccess = Depends(event_read_gate)) -> dict[str, Any]:
+    item = owned_or_none(get_opportunity_registry().get_snapshot(snapshot_id), access.workspace_id)
     return {"status": "not_found", "snapshot_id": snapshot_id} if item is None else {"snapshot": item.to_dict()}
 
 @router.post("/validation-sprints")
@@ -609,21 +619,21 @@ def validation_sprints_create(request: Request, payload: dict[str, Any] = Body(d
         return run_validation_sprint(workspace.workspace_id,ids,str(payload.get("title","Opportunity Validation Sprint")),str(payload.get("objective","Validate planning-ready opportunities with dry-run governed services")),limit,bool(payload.get("apply_transitions",True)))
     except Exception as exc: return {"status":"error","error":"validation_sprint_failed","error_type":type(exc).__name__}
 
-@router.get("/validation-sprints", dependencies=[Depends(event_read_gate)])
-def validation_sprints(workspace_id: str|None=Query(None), status: str|None=Query(None), limit: int=Query(50,ge=0,le=500)) -> dict[str,Any]:
-    items=get_validation_sprint_registry().list_sprints(workspace_id,status,limit); return {"sprints":[x.to_dict() for x in items],"count":len(items)}
+@router.get("/validation-sprints")
+def validation_sprints(workspace_id: str|None=Query(None), status: str|None=Query(None), limit: int=Query(50,ge=0,le=500), access: WorkspaceAccess = Depends(event_read_gate)) -> dict[str,Any]:
+    items=get_validation_sprint_registry().list_sprints(verified_workspace(workspace_id, access),status,limit); return {"sprints":[x.to_dict() for x in items],"count":len(items)}
 
-@router.get("/validation-sprints/{sprint_id}", dependencies=[Depends(event_read_gate)])
-def validation_sprint(sprint_id: str) -> dict[str,Any]:
-    x=get_validation_sprint_registry().get_sprint(sprint_id); return {"status":"not_found","sprint_id":sprint_id} if x is None else {"sprint":x.to_dict()}
+@router.get("/validation-sprints/{sprint_id}")
+def validation_sprint(sprint_id: str, access: WorkspaceAccess = Depends(event_read_gate)) -> dict[str,Any]:
+    x=owned_or_none(get_validation_sprint_registry().get_sprint(sprint_id), access.workspace_id); return {"status":"not_found","sprint_id":sprint_id} if x is None else {"sprint":x.to_dict()}
 
-@router.get("/validation-scorecards", dependencies=[Depends(event_read_gate)])
-def validation_scorecards(workspace_id: str|None=Query(None), opportunity_id: str|None=Query(None), recommendation: str|None=Query(None), limit: int=Query(100,ge=0,le=1000)) -> dict[str,Any]:
-    items=get_validation_sprint_registry().list_scorecards(workspace_id,opportunity_id,recommendation,limit); return {"scorecards":[x.to_dict() for x in items],"count":len(items)}
+@router.get("/validation-scorecards")
+def validation_scorecards(workspace_id: str|None=Query(None), opportunity_id: str|None=Query(None), recommendation: str|None=Query(None), limit: int=Query(100,ge=0,le=1000), access: WorkspaceAccess = Depends(event_read_gate)) -> dict[str,Any]:
+    items=get_validation_sprint_registry().list_scorecards(verified_workspace(workspace_id, access),opportunity_id,recommendation,limit); return {"scorecards":[x.to_dict() for x in items],"count":len(items)}
 
-@router.get("/validation-scorecards/{scorecard_id}", dependencies=[Depends(event_read_gate)])
-def validation_scorecard(scorecard_id: str) -> dict[str,Any]:
-    x=get_validation_sprint_registry().get_scorecard(scorecard_id); return {"status":"not_found","scorecard_id":scorecard_id} if x is None else {"scorecard":x.to_dict()}
+@router.get("/validation-scorecards/{scorecard_id}")
+def validation_scorecard(scorecard_id: str, access: WorkspaceAccess = Depends(event_read_gate)) -> dict[str,Any]:
+    registry=get_validation_sprint_registry(); x=registry.get_scorecard(scorecard_id); x=x if x is not None and registry.workspace_of(x)==access.workspace_id else None; return {"status":"not_found","scorecard_id":scorecard_id} if x is None else {"scorecard":x.to_dict()}
 
 @router.post("/opportunities/{opportunity_id}/validation-sprint")
 def opportunity_validation_sprint(opportunity_id: str, request: Request, payload: dict[str,Any]=Body(default_factory=dict), workspace: WorkspaceAccess = Depends(_discovery_write_access)) -> dict[str,Any]:

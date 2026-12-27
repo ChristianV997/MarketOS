@@ -85,7 +85,7 @@ def run_market_discovery(
         source_name = (source_name_by_path or {}).get(raw_path, parser)
         normalized = normalize_imported_evidence(raw_path, parser, source_name, workspace_id, {"type": "local_export", "not_live": True})
         get_import_registry().register_import_job(normalized.import_job)
-        get_import_registry().register_source_quality(normalized.source_quality)
+        get_import_registry().register_source_quality(normalized.source_quality, workspace_id)
         import_obsidian.append(sync_evidence_import_note(normalized.import_job, normalized.source_quality, normalized))
         if normalized.records:
             records.extend(normalized.records)
@@ -110,11 +110,13 @@ def run_market_discovery(
             if not safety.get("allowed"):
                 warnings.append("source_blocked:source_not_allowed")
                 continue
-            records.extend(parse_evidence_records(dataset))
+            loaded = parse_evidence_records(dataset)
+            for record in loaded: record.provenance["workspace_id"] = workspace_id  # never the label a file claims
+            records.extend(loaded)
         except Exception as exc:
             warnings.append(f"dataset_failed:redacted:{_safe_failure_type(exc)}")
     if not paths:
-        persisted = registry.list_evidence(limit=10000)
+        persisted = registry.list_evidence(workspace_id=workspace_id, limit=10000)
         records = [record for record in persisted if not source_names or record.source_name in source_names]
         if not records:
             warnings.append("no_local_or_persisted_evidence")

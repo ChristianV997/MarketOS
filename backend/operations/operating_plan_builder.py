@@ -126,6 +126,7 @@ def build_operating_plan_from_optimization(
     capacity = max(0.25, min(float(daily_hour_capacity), 24.0))
     registry = get_optimization_registry()
     optimization = registry.get_plan(optimization_id) if optimization_id else registry.latest_plan(workspace_id)
+    if optimization is not None and optimization.workspace_id != workspace_id: optimization = None  # another workspace's id is an unknown id
     now = time.time()
     if optimization is None:
         setup_actions = [
