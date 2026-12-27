@@ -8,7 +8,8 @@ authoritative evidence.
   transaction as the data it returns.
 * ``record`` is all-or-nothing across pillars and idempotent: content equal to
   the newest version returns that version instead of adding one.
-* Versions are explicit and append-only. Freshness is evaluated by the report
+* Versions are explicit, append-only and never reused; pillars written together
+  share one version. Freshness is evaluated by the report
   builder at read time; ``expires_at`` is a retention limit and hides a row as
   soon as it passes, whether or not ``purge_expired`` has run.
 """
@@ -16,12 +17,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, fields
 from datetime import datetime, timezone
 from typing import Any
 
-from backend.identity.errors import StorageConflict, StorageUnavailable
+from backend.identity.errors import StorageUnavailable
 from backend.identity.repository import OWNER_TYPE, PostgresWorkspaceRepository
 from backend.identity.roles import INTELLIGENCE_RUN
 from backend.identity.workspaces import WorkspaceAccess
@@ -33,7 +34,6 @@ PILLARS = ("marketplace_report", "supplier_report", "consumer_report")
 MAX_BYTES = 512 * 1024
 IMPORT_MODES = frozenset({"sanitized_report", "manual", "manual_import", "derived"})
 LIVE_MODE = "live_readonly"
-_WRITE_ATTEMPTS = 4
 
 _FILTERS = ("candidate_id", "geography", "language", "category", "buyer_context")
 _SUBJECT_COLUMNS = "candidate_id, query, geography, language, category, buyer_context, offering_kind"
@@ -55,7 +55,7 @@ class ResearchSubject:
         validate_candidate_id(self.candidate_id)
         for item in fields(self):
             value = getattr(self, item.name)
-            if not isinstance(value, str) or value != value.strip() or len(value) > 512 or "\x00" in value:
+            if not isinstance(value, str) or value != value.strip() or len(value) > 512 or not storable(value):
                 raise ValueError(f"invalid subject {item.name}")
         if not self.query or self.offering_kind not in OFFERING_KINDS:
             raise ValueError("invalid subject")
@@ -83,6 +83,11 @@ class StoredEvidence:
     versions: tuple[EvidenceVersion, ...]
 
 
+def storable(text: str) -> bool:
+    """PostgreSQL text holds no NUL and no lone surrogate; other control characters have no use in a selector."""
+    return not any(ord(char) < 32 or 0xD800 <= ord(char) <= 0xDFFF for char in text)
+
+
 def timestamp(moment: datetime) -> str:
     """One fixed-width UTC form, so stored text sorts in time order."""
     if moment.utcoffset() is None:
@@ -108,18 +113,29 @@ class MarketEvidenceStore(PostgresWorkspaceRepository):
         pillars: Mapping[str, Mapping[str, Any]],
         *,
         now: datetime,
-        grant_id: str | None = None,
         expires_at: datetime | None = None,
     ) -> tuple[EvidenceVersion, ...]:
-        """Store one or more pillars atomically. The caller is trusted server-side code."""
+        """Store operator-supplied pillars atomically. The caller is trusted server-side code.
+
+        Live evidence is refused here; it needs ``ResearchGrantStore.record_granted``.
+        """
+        return self._record(workspace_id, subject, pillars, now, lambda cursor: (None, expires_at))
+
+    def _record(
+        self,
+        workspace_id: str,
+        subject: ResearchSubject,
+        pillars: Mapping[str, Mapping[str, Any]],
+        now: datetime,
+        authorize: Callable[[Any], tuple[str | None, datetime | None]],
+        allowed: frozenset[str] = IMPORT_MODES,
+    ) -> tuple[EvidenceVersion, ...]:
+        """``authorize`` runs inside the write transaction and returns (grant ID, expiry)."""
         if not pillars or set(pillars) - set(PILLARS):
             raise ValueError("unknown or missing evidence pillar")
-        if grant_id is not None and expires_at is None:
-            raise ValueError("granted evidence needs a retention limit")
         encoded: dict[str, tuple[str, str, str]] = {}
         for pillar, report in sorted(pillars.items()):
             mode = report.get("evidence_mode") if isinstance(report, Mapping) else None
-            allowed = {LIVE_MODE} if grant_id is not None else IMPORT_MODES
             if mode not in allowed:
                 raise ValueError("unsupported evidence mode")
             body = json.dumps(report, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
@@ -127,18 +143,25 @@ class MarketEvidenceStore(PostgresWorkspaceRepository):
                 raise ValueError("evidence body is not storable")
             encoded[pillar] = (body, hashlib.sha256(body.encode()).hexdigest(), mode)
         stamp = timestamp(now)
-        expiry = timestamp(expires_at) if expires_at is not None else None
 
         def operation(cursor: Any) -> tuple[EvidenceVersion, ...]:
+            grant_id, expires_at = authorize(cursor)
+            expiry = timestamp(expires_at) if expires_at is not None else None
             cursor.execute(self._sql(
                 f"INSERT INTO market_research_subjects (subject_id, workspace_id, {_SUBJECT_COLUMNS}, created_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (workspace_id, subject_id) DO NOTHING"
             ), (subject.subject_id, workspace_id, *(getattr(subject, f.name) for f in fields(subject)), stamp))
+            # Takes the row lock, so writers of one subject go one after another.
             cursor.execute(self._sql(
-                "SELECT offering_kind FROM market_research_subjects WHERE workspace_id = ? AND subject_id = ?"
+                "UPDATE market_research_subjects SET revision = revision WHERE workspace_id = ? AND subject_id = ?"
             ), (workspace_id, subject.subject_id))
-            if cursor.fetchone()[0] != subject.offering_kind:
+            cursor.execute(self._sql(
+                "SELECT offering_kind, revision FROM market_research_subjects WHERE workspace_id = ? AND subject_id = ?"
+            ), (workspace_id, subject.subject_id))
+            kind, revision = cursor.fetchone()
+            if kind != subject.offering_kind:
                 raise ValueError("subject already exists with another offering kind")
+            version = revision + 1
             results = []
             for pillar, (body, digest, mode) in encoded.items():
                 cursor.execute(self._sql(
@@ -147,26 +170,23 @@ class MarketEvidenceStore(PostgresWorkspaceRepository):
                 ), (workspace_id, subject.subject_id, pillar))
                 latest = cursor.fetchone()
                 live = latest is not None and (latest[3] is None or latest[3] > stamp)
-                if live and latest[1] == digest and latest[4] == grant_id:
+                # A repeated live read keeps the first, earlier limit. A manual limit must match, never be dropped.
+                same_limit = grant_id is not None or (latest is not None and latest[3] == expiry)
+                if live and latest[1] == digest and latest[4] == grant_id and same_limit:
                     results.append(EvidenceVersion(pillar, latest[0], digest, mode, latest[2]))
                     continue
-                version = latest[0] + 1 if latest else 1
                 cursor.execute(self._sql(
                     "INSERT INTO market_evidence (workspace_id, subject_id, pillar, version, sha256, evidence_mode, "
                     "grant_id, body, recorded_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
                 ), (workspace_id, subject.subject_id, pillar, version, digest, mode, grant_id, body, stamp, expiry))
                 results.append(EvidenceVersion(pillar, version, digest, mode, stamp, True))
+            if any(item.created for item in results):
+                cursor.execute(self._sql(
+                    "UPDATE market_research_subjects SET revision = ? WHERE workspace_id = ? AND subject_id = ?"
+                ), (version, workspace_id, subject.subject_id))
             return tuple(results)
 
-        for attempt in range(_WRITE_ATTEMPTS):
-            try:
-                return self._run(operation, write=True)
-            except StorageConflict:
-                # A concurrent writer took the same version number; re-read and decide again.
-                # An unknown or client workspace also lands here and still fails after the last try.
-                if attempt == _WRITE_ATTEMPTS - 1:
-                    raise
-        raise AssertionError("unreachable")
+        return self._run(operation, write=True)
 
     def resolve(self, access: WorkspaceAccess, selectors: Mapping[str, str], *, now: datetime) -> StoredEvidence:
         """Newest unexpired version of each pillar for the one subject that matches.

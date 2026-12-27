@@ -145,6 +145,14 @@ def test_exact_lookup_only(setup, patch, status):
     assert client.post(URL, headers=AUTH, json={**BODY, **patch}).status_code == status
 
 
+@pytest.mark.parametrize("text", ["a\x00b", "a\ud800", "a\nb"], ids=["nul", "surrogate", "newline"])
+def test_text_the_database_cannot_hold_is_a_client_error(setup, text):
+    client, _ = setup
+    raw = json.dumps({**BODY, "query": text})  # escaped, as a client could send it
+    response = client.post(URL, headers={**AUTH, "Content-Type": "application/json"}, content=raw)
+    assert response.status_code == 422
+
+
 def test_denied_before_lookup(setup, monkeypatch):
     client, _ = setup
     monkeypatch.setattr(MarketEvidenceStore, "resolve", lambda *args, **kw: pytest.fail("unexpected read"))

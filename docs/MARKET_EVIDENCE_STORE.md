@@ -15,22 +15,25 @@ python scripts/market_evidence_admin.py purge-expired --apply                   
 
 ## Behavior
 
-* **Versions:** a changed report adds a version; an identical one adds nothing. All reports of one import commit together or not at all.
+* **Versions:** a changed report adds a version; an identical one adds nothing. Reports written together share a version, and a number is never reused, so gaps are normal. All reports of one import commit together or not at all.
 * **Reading:** membership is checked in the same transaction as the evidence. The newest unexpired version of each report wins. Unknown, foreign and ambiguous subjects all return the same 404; send `candidate_id` when two candidates share a query.
 * **Age:** evidence older than 180 days is reported as stale, and undated evidence as unknown.
 * **Expiry:** an expired version is never served. `purge-expired` deletes it; nothing schedules that command yet.
 
 ## Collecting from a provider (blocked today)
 
-`services/market_research/collection.py` runs sources one after another. Before **every** request, retries included, `ResearchGrantStore.reserve` re-reads the grant, runs the canonical `evaluate_read_grant`, and commits the usage row. A source that is refused or fails is reported by name; other sources continue, and pages already read are kept and marked incomplete. Earlier evidence is never overwritten by a failed run.
+`services/market_research/collection.py` runs sources one after another. Before **every** request, retries included, `ResearchGrantStore.reserve` re-reads the grant, runs the canonical `evaluate_read_grant`, and commits the usage row. A source that is refused or fails is reported by name and other sources continue. Pages read before a provider error are kept and marked incomplete; pages read before a revocation are discarded. If the caller loses access or the database goes away, the run ends with that error. A failed run never replaces earlier evidence.
 
-Nothing here can reach a provider yet. The application never issues a grant or injects a transport, every shipped credential is `needed`, and the eBay adapter's own approval gate refuses. Turning a source on needs all of these, each approved separately:
+The write checks access, the grant and at least one counted request again, in the same transaction, and the grant's retention sets the expiry. The provider, credential reference and region in the grant request must match the adapter configuration.
+
+Nothing here can reach a provider yet. The application never issues a grant or injects a transport, every shipped credential is `needed`, the credential registry has no eBay provider, and the eBay adapter's own approval gate refuses. Turning a source on needs all of these, each approved separately:
 
 1. a terms and privacy review for that provider, including its storage limit
-2. a credential reference made active in the registry, with an expiry
+2. a provider, read-only capability and active credential reference in the registry, with an expiry
 3. a grant issued by an internal operator (at most 7 days, retention at most 30 days)
 4. a reviewed transport that reads the secret outside this repository
 5. a scheduled `purge-expired`
+6. a reviewed retry policy, if you want more than the default single attempt (the limit is 3)
 
 ## Using the evidence elsewhere
 
@@ -43,7 +46,7 @@ Nothing here can reach a provider yet. The application never issues a grant or i
 
 ## Rollback
 
-Take a backup, then run `services/market_research/migrations/0002_research_read_grants.down.sql` and `0001_market_evidence.down.sql`, and delete their rows from `marketos_schema_migrations`. This deletes all stored evidence and grants. Reverting only the code is safe: the tables are ignored.
+Take a backup, then run `python scripts/identity_admin.py rollback --apply` twice (without `--apply` it only names the step). This deletes all grants, then all stored evidence. Reverting only the code is safe: the tables are ignored.
 
 ## Reuse decision (dlt, OpenLineage)
 

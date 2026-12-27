@@ -10,7 +10,7 @@ from backend.identity.http import require_workspace_permission
 from backend.identity.repository import OWNER_TYPE
 from backend.identity.roles import INTELLIGENCE_RUN
 from backend.identity.workspaces import WorkspaceAccess
-from services.market_research.evidence_store import MAX_BYTES, MarketEvidenceStore, get_market_evidence_store
+from services.market_research.evidence_store import MAX_BYTES, MarketEvidenceStore, get_market_evidence_store, storable
 from services.market_research.snapshot import report_from_evidence
 
 router = APIRouter()
@@ -33,7 +33,7 @@ def consulting_report(
     for key, value in payload.items():
         if value is None:
             continue
-        if not isinstance(value, str) or not value.strip() or len(value) > 512:
+        if not isinstance(value, str) or not value.strip() or len(value) > 512 or not storable(value):
             raise HTTPException(422, "invalid_research_request")
         selectors[key] = value.strip()
     if "query" not in selectors:

@@ -14,6 +14,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import uuid
+from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any
@@ -31,14 +32,14 @@ from evaluation.companyos.research_read_grant import (
     evaluate_read_grant,
 )
 
-from .evidence_store import MarketEvidenceStore, timestamp
+from .evidence_store import LIVE_MODE, EvidenceVersion, MarketEvidenceStore, ResearchSubject, timestamp
 
 _TIMES = ("issued_at", "expires_at", "revoked_at")
 _TUPLES = ("scope_ids", "fields", "regions")
 
 
 class GrantNotFound(LookupError):
-    """The workspace has no such grant. Foreign grants look the same."""
+    """The workspace has no usable grant with this ID. A foreign one, or one whose approver lost the role, looks the same."""
 
 
 def _encode(grant: ReadGrant) -> str:
@@ -105,7 +106,10 @@ class ResearchGrantStore(MarketEvidenceStore):
         if row is None:
             raise GrantNotFound("no such grant")
         approver = dataclasses.replace(access, issuer=row[5], subject=row[6])
-        self._require_access(cursor, approver, OWNER_TYPE, INTELLIGENCE_RUN)
+        try:
+            self._require_access(cursor, approver, OWNER_TYPE, INTELLIGENCE_RUN)
+        except WorkspaceAccessDenied:
+            raise GrantNotFound("no such grant") from None
         return _decode(row[:5])
 
     def get(self, access: WorkspaceAccess, grant_id: str) -> ReadGrant:
@@ -146,7 +150,7 @@ class ResearchGrantStore(MarketEvidenceStore):
         *,
         credential: CredentialReference | None,
         capability: ProviderCapability | None,
-        now: datetime,
+        clock: Callable[[], datetime],
     ) -> ReadGrantDecision:
         """Decide one request and, if allowed, count it before it is sent."""
 
@@ -160,6 +164,7 @@ class ResearchGrantStore(MarketEvidenceStore):
                 "UPDATE research_read_meters SET reservations = reservations + 1 WHERE credential_id = ?"
             ), (meter,))
             grant = self._load(cursor, access, grant_id)  # again, now that this credential is locked
+            now = clock()  # after the lock wait, or a grant that just expired could still pass
             month = now.astimezone(timezone.utc).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
             usage = GrantUsage(
                 spent_this_month=float(self._count(cursor, "credential_id", meter, month - timedelta(microseconds=1))[1]),
@@ -180,3 +185,33 @@ class ResearchGrantStore(MarketEvidenceStore):
             return decision
 
         return self._run(operation, write=True)
+
+    def record_granted(
+        self,
+        access: WorkspaceAccess,
+        grant_id: str,
+        subject: ResearchSubject,
+        pillars: Mapping[str, Mapping[str, Any]],
+        *,
+        read_since: datetime,
+        now: datetime,
+    ) -> tuple[EvidenceVersion, ...]:
+        """Store live evidence. Everything that allows it is checked in the write transaction.
+
+        The caller must still have access, the grant must belong to the workspace
+        and not be revoked, and at least one request must have been counted under
+        it since ``read_since``. A grant that merely expired during the run still
+        covers pages already read. Its retention, not the caller, sets the expiry.
+        """
+
+        def authorize(cursor: Any) -> tuple[str, datetime]:
+            self._require_access(cursor, access, OWNER_TYPE, INTELLIGENCE_RUN)
+            grant = self._load(cursor, access, grant_id)
+            cursor.execute(self._sql(
+                "SELECT COUNT(*) FROM research_read_usage WHERE grant_id = ? AND reserved_at >= ?"
+            ), (grant_id, timestamp(read_since)))
+            if grant.revoked_at is not None or cursor.fetchone()[0] == 0:
+                raise GrantNotFound("no such grant")
+            return grant_id, now + timedelta(days=grant.retention_days)
+
+        return self._record(access.workspace_id, subject, pillars, now, authorize, frozenset({LIVE_MODE}))

@@ -20,10 +20,14 @@ CREATE TABLE IF NOT EXISTS market_research_subjects (
     buyer_context  TEXT NOT NULL DEFAULT '',
     offering_kind  TEXT NOT NULL DEFAULT 'unknown' CHECK (offering_kind IN ('goods', 'service', 'hybrid', 'unknown')),
     created_at     TEXT NOT NULL,
+    -- Highest version ever used. It outlives purged rows, so a version number is never reused.
+    revision       INTEGER NOT NULL DEFAULT 0,
+    -- subject_id is a hash of every identifying field; indexing those fields could exceed the row limit.
     PRIMARY KEY (workspace_id, subject_id),
-    UNIQUE (workspace_id, query, candidate_id, geography, language, category, buyer_context),
     FOREIGN KEY (workspace_id, workspace_type) REFERENCES workspace_identity (workspace_id, workspace_type)
 );
+
+CREATE INDEX IF NOT EXISTS idx_market_research_subjects_query ON market_research_subjects (workspace_id, query);
 
 CREATE TABLE IF NOT EXISTS market_evidence (
     workspace_id  TEXT NOT NULL,

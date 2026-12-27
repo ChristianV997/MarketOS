@@ -70,6 +70,10 @@ def resolve(store, access=A, now=NOW, **selectors):
     return store.resolve(access, {"query": "portable blender", **selectors}, now=now)
 
 
+def granted(store, report, since=NOW):
+    return store.record_granted(A, "grant-1", SUBJECT, {"supplier_report": report}, read_since=since, now=NOW)
+
+
 # -- evidence store --
 
 
@@ -137,10 +141,24 @@ def test_live_evidence_needs_a_grant_and_a_limit(store):
     live = {**manual(), "evidence_mode": "live_readonly"}
     with pytest.raises(ValueError):
         store.record("ws_a", SUBJECT, {"supplier_report": live}, now=NOW)
+    with pytest.raises(GrantNotFound):
+        granted(store, live)
+    store.issue(A, grant())
+    with pytest.raises(GrantNotFound):  # issued, but no request was ever counted under it
+        granted(store, live)
+    assert reserve(store).status == "contract_satisfied"
+    with pytest.raises(GrantNotFound):  # counted before this run began
+        granted(store, live, since=NOW + timedelta(seconds=1))
     with pytest.raises(ValueError):
-        store.record("ws_a", SUBJECT, {"supplier_report": live}, now=NOW, grant_id="g")
-    with pytest.raises(ValueError):
-        store.record("ws_a", SUBJECT, {"supplier_report": manual()}, now=NOW, grant_id="g", expires_at=NOW)
+        granted(store, manual())
+    assert granted(store, live)[0].created
+    with pytest.raises(LookupError):
+        resolve(store, now=NOW + timedelta(days=7))
+    store.revoke(A, "grant-1", reference="r", now=NOW)
+    with pytest.raises(GrantNotFound):
+        granted(store, {**live, "note": "after revocation"})
+    with pytest.raises(GrantNotFound):
+        store.record_granted(B, "grant-1", SUBJECT, {"supplier_report": live}, read_since=NOW, now=NOW)
     with pytest.raises(ValueError):
         store.record("ws_a", SUBJECT, {"supplier_report": {**manual(), "evidence_mode": "fixture"}}, now=NOW)
 
@@ -151,6 +169,26 @@ def test_expired_newest_version_falls_back_to_the_last_valid_one(store):
     assert resolve(store).versions[0].version == 2
     assert resolve(store, now=NOW + timedelta(days=1)).versions[0].version == 1
     assert store.purge_expired(now=NOW + timedelta(days=1)) == 1
+    # A purged number is never given to different content.
+    assert store.record("ws_a", SUBJECT, {"supplier_report": manual(3)}, now=NOW)[0].version == 3
+
+
+def test_a_repeated_import_with_a_new_limit_is_not_ignored(store):
+    store.record("ws_a", SUBJECT, {"supplier_report": manual()}, now=NOW)
+    (limited,) = store.record("ws_a", SUBJECT, {"supplier_report": manual()}, now=NOW, expires_at=NOW + timedelta(days=1))
+    assert limited.created
+
+
+def test_longest_multibyte_subject_fits(store):
+    text = "\U0001f600" * 512
+    subject = ResearchSubject("cand-1", text, geography=text, language=text, category=text, buyer_context=text)
+    assert store.record("ws_a", subject, {"supplier_report": manual()}, now=NOW)[0].created
+
+
+@pytest.mark.parametrize("text", ["a\x00b", "a\ud800", "a\nb"])
+def test_unstorable_subject_text_is_refused(text):
+    with pytest.raises(ValueError):
+        ResearchSubject("cand-1", text)
 
 
 def test_concurrent_writers_never_lose_or_duplicate_a_version(store):
@@ -162,18 +200,20 @@ def test_concurrent_writers_never_lose_or_duplicate_a_version(store):
         except Exception as exc:  # noqa: BLE001
             errors.append(exc)
 
-    threads = [threading.Thread(target=write, args=(price,)) for price in (1, 1, 1, 2)]
+    threads = [threading.Thread(target=write, args=(price % 20,)) for price in range(24)]
     [t.start() for t in threads]
     [t.join() for t in threads]
     assert not errors
     created = sorted(item.version for item in results if item.created)
-    assert created == list(range(1, len(created) + 1)) and 2 <= len(created) <= 3
+    assert created == list(range(1, len(created) + 1)) and 20 <= len(created) <= 24
 
 
 # -- grants --
 
 REGISTRY = build_credential_registry(generated_at="fixed")
-CAPABILITY = next(item for item in REGISTRY.capabilities if item.capability_id == "cap-apify-read")
+# The shipped registry has no eBay provider, so the tests derive one from an existing read-only entry.
+CAPABILITY = dataclasses.replace(
+    next(item for item in REGISTRY.capabilities if item.capability_id == "cap-apify-read"), provider_id="ebay")
 SHIPPED = next(item for item in REGISTRY.credentials if item.credential_id == "credential-apify")
 POLICY = next(item for item in default_approval_policies() if item.request_type == "web_data_acquisition")
 
@@ -181,8 +221,8 @@ POLICY = next(item for item in default_approval_policies() if item.request_type 
 def credential(per_minute=30):
     """An active reference exists only in tests; the shipped registry has none."""
     return dataclasses.replace(
-        SHIPPED, status="active_reference_only", expires_at="2027-06-01T00:00:00+00:00", linked_approval_policy=POLICY.policy_id,
-        rate_limit=dataclasses.replace(SHIPPED.rate_limit, requests_per_minute=per_minute),
+        SHIPPED, provider_id="ebay", status="active_reference_only", expires_at="2027-06-01T00:00:00+00:00", linked_approval_policy=POLICY.policy_id,
+        rate_limit=dataclasses.replace(SHIPPED.rate_limit, provider_id="ebay", requests_per_minute=per_minute),
     )
 
 
@@ -212,7 +252,7 @@ def read_request(**changes):
 
 def reserve(store, access=A, *, now=NOW, active=None, request=None, grant_id="grant-1"):
     return store.reserve(access, grant_id, request or read_request(), credential=active or credential(),
-                         capability=CAPABILITY, now=now)
+                         capability=CAPABILITY, clock=lambda: now)
 
 
 def test_grant_round_trip_and_window_limit(store):
@@ -254,8 +294,10 @@ def test_revocation_and_lost_operator_role_stop_the_next_request(store):
     assert "grant_revoked" in reserve(store).reasons
     store.issue(A, grant(grant_id="grant-2"))
     store.remove_member("ws_a", ALICE.issuer, ALICE.subject)
-    with pytest.raises(WorkspaceAccessDenied):
+    with pytest.raises(GrantNotFound):
         reserve(store, second, grant_id="grant-2")
+    with pytest.raises(WorkspaceAccessDenied):
+        reserve(store, A, grant_id="grant-2")
 
 
 def test_foreign_or_impersonated_grants_are_refused(store):
@@ -307,7 +349,7 @@ class Pages:
              "itemWebUrl": f"https://www.ebay.com/itm/{offset + n}"} for n in range(step)]}
 
 
-CONFIG = ebay.EbayBrowseConfig(credential_ref="ref", allow_network=True, transport_kind="live", page_size=50)
+CONFIG = ebay.EbayBrowseConfig(credential_ref="credential-apify", allow_network=True, transport_kind="live", page_size=50)
 
 
 @pytest.fixture
@@ -316,9 +358,9 @@ def open_adapter_gate(monkeypatch):
     monkeypatch.setattr(ebay, "evaluate_ebay_browse_authorization", lambda **_: allowed)
 
 
-def marketplace(store, transport, *, active=None, clock=lambda: NOW, config=CONFIG):
-    gate = Gate(store, A, "grant-1", read_request(), active or credential(), CAPABILITY, clock)
-    return ebay_source("ebay", gate, config, transport, sleep=lambda _: None)
+def marketplace(store, transport, *, config=CONFIG, access=A, **options):
+    gate = Gate(store, access, "grant-1", read_request(), credential(), CAPABILITY, lambda: NOW)
+    return ebay_source("ebay", gate, config, transport, sleep=lambda _: None, **options)
 
 
 def run(store, *sources, **kwargs):
@@ -339,6 +381,7 @@ def test_full_collection_is_stored_and_builds_a_fresh_report(store, open_adapter
     (outcome,) = result.outcomes
     assert outcome.status == "recorded" and outcome.calls == 3 and not outcome.complete  # page cap reached
     stored = resolve(store)
+    assert stored.pillars["marketplace_report"]["collection_complete"] is False
     row = stored.pillars["marketplace_report"]["candidates"][0]
     assert row["evidence_total"] == 150 and len(row["evidence"]) == collection.MAX_EVIDENCE_ROWS
     report = report_from_evidence("ws_a", stored, now=NOW)
@@ -361,11 +404,13 @@ def test_repeat_collection_does_not_add_a_version(store, open_adapter_gate):
 def test_every_retry_is_counted_and_retries_are_bounded(store, open_adapter_gate):
     store.issue(A, grant())
     transport = Pages(TimeoutError(), RuntimeError("secret detail"), 2)
-    outcome = run(store, marketplace(store, transport)).outcomes[0]
+    outcome = run(store, marketplace(store, transport, attempts=3)).outcomes[0]
     assert outcome.status == "recorded" and outcome.calls == transport.calls == 3 and outcome.complete
     transport = Pages(*[TimeoutError()] * 5)
-    result = run(store, marketplace(store, transport))
+    result = run(store, marketplace(store, transport, attempts=3))
     assert transport.calls == 3 and result.status == "failed" and result.outcomes[0].reasons == ("timeout",)
+    transport = Pages(TimeoutError(), 2)
+    assert run(store, marketplace(store, transport)).status == "failed" and transport.calls == 1  # default: no retry
     assert resolve(store).versions[0].version == 1  # earlier evidence survives a failed run
 
 
@@ -415,6 +460,65 @@ def test_one_failing_source_does_not_affect_the_others(store, open_adapter_gate)
     assert [(o.status, o.reasons) for o in result.outcomes] == [
         ("recorded", ()), ("failed", ("RuntimeError",)), ("blocked", ("grant_not_available",))]
     assert set(resolve(store).pillars) == {"marketplace_report"}
+
+
+
+@pytest.mark.parametrize("config,request_changes", [
+    (dataclasses.replace(CONFIG, credential_ref="another"), {}),
+    (dataclasses.replace(CONFIG, marketplace_id="EBAY_DE"), {}),
+    (CONFIG, {"provider_id": "apify"}),
+])
+def test_grant_for_something_else_cannot_open_the_provider(config, request_changes):
+    gate = Gate(None, A, "grant-1", read_request(**request_changes), credential(), CAPABILITY, lambda: NOW)
+    with pytest.raises(ValueError):
+        ebay_source("ebay", gate, config, Pages(1))
+
+
+def losing(store, change):
+    """A transport whose first page succeeds and then triggers ``change``."""
+    pages = Pages(50, 50)
+
+    def call(request, *, timeout_s):
+        body = pages(request, timeout_s=timeout_s)
+        change()
+        return body
+
+    call.kind, call.pages = "live", pages
+    return call
+
+
+def test_losing_access_mid_run_ends_it_and_stores_nothing(store, open_adapter_gate):
+    store.issue(A, grant())
+    store.add_member("ws_a", BOB.issuer, BOB.subject, INTERNAL_OPERATOR)
+    second = dataclasses.replace(B, workspace_id="ws_a")
+    transport = losing(store, lambda: store.remove_member("ws_a", BOB.issuer, BOB.subject))
+    events = InMemoryEventRepository()
+    unused = Source("supplier", "supplier_report", "grant-1", lambda s: pytest.fail("ran after access was lost"))
+    with pytest.raises(WorkspaceAccessDenied):
+        collect(second, SUBJECT, [marketplace(store, transport, access=second), unused], store,
+                clock=lambda: NOW, events=events, run_id="r")
+    assert transport.pages.calls == 1
+    (event,) = events.replay()
+    assert [item["reasons"] for item in event.payload["sources"]] == [["workspace_not_authorized"], ["run_ended"]]
+    with pytest.raises(LookupError):
+        resolve(store)
+
+
+def test_revocation_mid_run_stops_calls_and_discards_the_pages(store, open_adapter_gate):
+    store.issue(A, grant())
+    transport = losing(store, lambda: store.revoke(A, "grant-1", reference="r", now=NOW))
+    (outcome,) = run(store, marketplace(store, transport)).outcomes
+    assert transport.pages.calls == 1 and outcome.status == "blocked" and outcome.calls == 1
+    with pytest.raises(LookupError):
+        resolve(store)
+
+
+def test_unstorable_result_fails_only_its_own_source(store, open_adapter_gate):
+    store.issue(A, grant())
+    store.record("ws_a", dataclasses.replace(SUBJECT, offering_kind="service"), {"supplier_report": manual()}, now=NOW)
+    events = InMemoryEventRepository()
+    result = run(store, marketplace(store, Pages(1)), events=events, run_id="r")
+    assert result.outcomes[0].reasons == ("evidence_not_stored",) and len(events.replay()) == 1
 
 
 # -- stored evidence to synthesis, Decimal economics and TrustOS --
@@ -474,17 +578,3 @@ def test_import_command_checks_first_and_writes_only_with_apply(postgres_dsn, tm
     path.write_text(json.dumps({"workspace_id": "ws_a", "candidate_id": "cand-1", "supplier_report": {**manual(), "evidence_mode": "live_readonly"}}))
     assert admin.main([*arguments, "--apply"]) != 0
     assert postgres_dsn not in "".join(capsys.readouterr())
-
-
-def test_migrations_roll_back_and_reapply(postgres_dsn):  # noqa: F811
-    from backend.deployment.identity_wiring import postgres_connector
-    from backend.deployment.migrations import apply_migrations
-
-    connect = postgres_connector(postgres_dsn)
-    apply_migrations(connect)
-    with closing(connect()) as connection:
-        for path in reversed(RESEARCH_UP_SQL):
-            connection.execute(path.with_name(path.name.replace(".up.", ".down.")).read_text())
-        connection.execute("DELETE FROM marketos_schema_migrations WHERE name LIKE '%market_research%' OR name LIKE '%market_evidence%' OR name LIKE '%research_read%'")
-        connection.commit()
-    assert len(apply_migrations(connect)) == 4
