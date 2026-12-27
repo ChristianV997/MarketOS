@@ -20,12 +20,15 @@ from backend.events.repository import InMemoryEventRepository
 from backend.identity.errors import StorageConflict, WorkspaceAccessDenied
 from backend.identity.repository import CLIENT_TYPE, OWNER_TYPE
 from backend.identity.roles import CLIENT_VIEWER, INTERNAL_OPERATOR
+from backend.workspaces.client_workspace import ClientWorkspace
+from backend.workspaces.registry import WorkspaceRegistry
 from evaluation.companyos.approval_ledger import default_approval_policies
 from evaluation.companyos.credential_registry import build_credential_registry
 from evaluation.companyos.research_read_grant import ReadGrant, ReadRequest
 from services.market_research import collection
 from services.market_research.collection import Gate, Source, SourceReport, collect, ebay_source
 from services.market_research.evidence_store import ResearchSubject
+from services.market_research.opportunity import evaluate_stored_opportunity
 from services.market_research.read_grants import GrantNotFound, ResearchGrantStore
 from services.market_research.snapshot import report_from_evidence
 from tests.identity.conftest import ALICE, BOB, RESEARCH_UP_SQL, access_for, sqlite_connect
@@ -412,3 +415,76 @@ def test_one_failing_source_does_not_affect_the_others(store, open_adapter_gate)
     assert [(o.status, o.reasons) for o in result.outcomes] == [
         ("recorded", ()), ("failed", ("RuntimeError",)), ("blocked", ("grant_not_available",))]
     assert set(resolve(store).pillars) == {"marketplace_report"}
+
+
+# -- stored evidence to synthesis, Decimal economics and TrustOS --
+
+
+def test_stored_evidence_reaches_decimal_economics_and_trustos(store, open_adapter_gate, tmp_path):
+    store.issue(A, grant())
+    run(store, marketplace(store, Pages(50, 50, 50)))
+    store.record("ws_a", SUBJECT, {"supplier_report": manual()}, now=NOW)
+    stored = resolve(store)
+
+    unknown = evaluate_stored_opportunity(stored, run_id="r-1", now=NOW).to_dict()["decisions"][0]
+    assert unknown["synthesis"]["status"] == "derived"
+    assert unknown["scenarios"]["base"] == {"status": "unavailable", "missing_inputs": ["price", "product_cost", "shipping"]}
+    assert not any("freshness" in item for item in unknown["blockers"]) and unknown["readiness"] != "ready"
+
+    registry = WorkspaceRegistry(str(tmp_path / "workspaces.json"))
+    workspace = registry.register(ClientWorkspace("ws_a", "Mine", "internal"))
+    known = {"currency": "USD", "price": "19.99", "product_cost": "7.10", "assumptions": {"supplier_shipping": "3.25"}}
+    decision = evaluate_stored_opportunity(
+        stored, run_id="r-1", now=NOW, economics=known, workspace=workspace, registry=registry,
+    ).to_dict()["decisions"][0]
+    assert decision["scenarios"]["base"]["net_sales"]["amount"] == "19.99"
+    assert "return_rate" in decision["scenarios"]["base"]["missing_inputs"]  # an unknown rate is never read as zero
+    assert decision["trustos_export"]["status"] == "validated"
+    assert decision["trustos_export"]["payload"]["workspace_id"] == "ws_a"
+
+
+def test_stale_and_undated_evidence_is_named(store):
+    store.record("ws_a", SUBJECT, {"supplier_report": manual(observed="2025-01-01"), "consumer_report": manual(observed="")}, now=NOW)
+    gaps = evaluate_stored_opportunity(resolve(store), run_id="r-1", now=NOW).to_dict()["decisions"][0]["evidence_gaps"]
+    assert {"supply_evidence_stale", "consumer_evidence_unknown"} <= set(gaps)
+
+
+# -- operator command --
+
+
+def test_import_command_checks_first_and_writes_only_with_apply(postgres_dsn, tmp_path, monkeypatch, capsys):  # noqa: F811
+    from backend.deployment.identity_wiring import postgres_connector
+    from backend.deployment.migrations import apply_migrations
+    from scripts import market_evidence_admin as admin
+
+    connect = postgres_connector(postgres_dsn)
+    apply_migrations(connect)
+    owner = ResearchGrantStore(connect)
+    owner.create_workspace("ws_a", OWNER_TYPE, "a")
+    owner.add_member("ws_a", ALICE.issuer, ALICE.subject, INTERNAL_OPERATOR)
+    monkeypatch.setenv("DATABASE_URL", postgres_dsn)
+    path = tmp_path / "evidence.json"
+    path.write_text(json.dumps({"workspace_id": "ws_a", "candidate_id": "cand-1", "supplier_report": manual()}))
+    arguments = ["import", "--workspace", "ws_a", "--file", str(path)]
+    assert admin.main(arguments) == 0
+    with pytest.raises(LookupError):
+        resolve(owner)
+    assert admin.main([*arguments, "--apply"]) == 0
+    assert resolve(owner).versions[0].version == 1
+    path.write_text(json.dumps({"workspace_id": "ws_a", "candidate_id": "cand-1", "supplier_report": {**manual(), "evidence_mode": "live_readonly"}}))
+    assert admin.main([*arguments, "--apply"]) != 0
+    assert postgres_dsn not in "".join(capsys.readouterr())
+
+
+def test_migrations_roll_back_and_reapply(postgres_dsn):  # noqa: F811
+    from backend.deployment.identity_wiring import postgres_connector
+    from backend.deployment.migrations import apply_migrations
+
+    connect = postgres_connector(postgres_dsn)
+    apply_migrations(connect)
+    with closing(connect()) as connection:
+        for path in reversed(RESEARCH_UP_SQL):
+            connection.execute(path.with_name(path.name.replace(".up.", ".down.")).read_text())
+        connection.execute("DELETE FROM marketos_schema_migrations WHERE name LIKE '%market_research%' OR name LIKE '%market_evidence%' OR name LIKE '%research_read%'")
+        connection.commit()
+    assert len(apply_migrations(connect)) == 4
