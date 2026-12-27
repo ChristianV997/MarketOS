@@ -75,4 +75,3 @@ pytest
 pytest-asyncio
 pytest-xdist
 PyYAML>=6.0.3
-streamlit

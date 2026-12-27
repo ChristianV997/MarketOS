@@ -47,7 +47,9 @@ class TestBudgetScalingExactBoundaries:
         cid = f"c_{uuid.uuid4().hex[:8]}"
         _seed(cid, spend=50.0, revenue=100.5)  # ROAS 2.01
         monkeypatch.setattr(bs, "_test_budgets", {cid: 40.0}, raising=False)
-        d = _decision_for(bs.compute_scaling_decisions(), cid)
+        held = _decision_for(bs.compute_scaling_decisions(), cid)
+        assert (held["action"], held["new_budget"]) == ("maintain", 40.0)
+        d = _decision_for(bs.compute_scaling_decisions(shadow_simulation=True), cid)
         assert d["action"] == "scale_up"
 
     def test_roas_exactly_1_0_is_maintain(self, isolated, monkeypatch):
