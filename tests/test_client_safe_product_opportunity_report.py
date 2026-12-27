@@ -391,3 +391,51 @@ def test_newly_listed_pillar_rows_pass_the_same_leak_checks(tmp_path: Path, leak
         build_client_safe_product_opportunity_report(
             "evaluate", source, workspace=workspace, registry=registry
         )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "internal_strategy: undercut them",
+        "internal-pricing target",
+        "Internal note: do not show the client",
+        "source_code dump",
+        "see ../../etc/passwd",
+        "see ..\\..\\windows\\system32",
+        "def score(x): return x",
+        "from core.brain import sync",
+    ],
+)
+def test_internal_or_code_shaped_text_never_reaches_the_client_report(text: str, tmp_path: Path) -> None:
+    workspace, registry = registered_workspace(tmp_path)
+    source = payload()
+    source["candidates"][0]["category"] = text
+
+    with pytest.raises(ClientSafeProductOpportunityReportError) as error:
+        build_client_safe_product_opportunity_report("evaluate", source, workspace=workspace, registry=registry)
+
+    assert error.value.code == "sensitive_value_rejected"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Internal frame backpack",
+        "SK-II essence",
+        "Cookie cutter set",
+        "Token holder",
+        "Class 10 SD card",
+        "From Italy leather wallet",
+        "Import duty calculator",
+        "Function (black) shelf",
+        "Sizes S..XL",
+    ],
+)
+def test_ordinary_product_wording_still_reaches_the_client_report(text: str, tmp_path: Path) -> None:
+    workspace, registry = registered_workspace(tmp_path)
+    source = payload()
+    source["candidates"][0]["category"] = text
+
+    result = build_client_safe_product_opportunity_report("evaluate", source, workspace=workspace, registry=registry)
+
+    assert result.to_dict()["candidates"][0]["category"] == text

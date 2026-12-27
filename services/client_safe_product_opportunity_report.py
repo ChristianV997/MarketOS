@@ -54,6 +54,15 @@ _INTERNAL_MARKERS = tuple(
     for marker in _FORBIDDEN_VALUE_MARKERS
     if marker not in {"prompt", "formula", "heuristic", "strategy", "credential", "token", "cookie", "bearer "}
 ) + ("internal prompt", "internal strategy", "internal heuristic")
+# Other spellings of internal-only wording, relative path traversal and Python source. Kept narrow
+# so that ordinary product names ("Internal frame backpack") still pass.
+_INTERNAL_TEXT = re.compile(
+    r"(?i:\binternal[\s_-]+(?:note|notes|memo|only|prompt|strategy|heuristic|pricing|upsell|instruction"
+    r"|scoring|formula|margin)(?![a-z])|source[_-]code)"
+    r"""|(?:^|[\s=(\[{,:"'\\/])\.\.[\\/]"""
+    r"|\bdef\s+\w+\s*\(.*\).*:"
+    r"|\bfrom\s+[a-z_][\w.]*\s+import\s+[\w*]"
+)
 _COVERAGE_FIELDS = (
     "status",
     "evidence_mode",
@@ -111,6 +120,7 @@ def _reject_leaked_values(value: Any, other_workspace_ids: frozenset[str]) -> No
             _reject_leaked_values(child, other_workspace_ids)
     elif isinstance(value, str) and (
         _LEAKED_VALUE.search(value)
+        or _INTERNAL_TEXT.search(value)
         or any(marker in value.lower() for marker in (*_INTERNAL_MARKERS, *other_workspace_ids))
     ):
         raise ClientSafeProductOpportunityReportError("sensitive_value_rejected")
