@@ -351,7 +351,7 @@ def compare_field_observations(
     current. The existing ``detect_field_conflicts`` function remains the
     legacy dimensionless float path for callers that have not migrated.
 
-    Every observation must be bound to ``candidate_id`` and to one workspace
+    Every observation must be bound to its field, ``candidate_id`` and one workspace
     (``workspace_id`` when given, otherwise the one they all share). Any other
     binding raises ``InvalidBindingError``: no result is produced, so another
     candidate's or client's evidence can never be reported as comparable.
@@ -363,6 +363,8 @@ def compare_field_observations(
     expected_workspace = workspace_id
     for item in observations:
         binding = item.provenance.observation
+        if binding.field != item.field:
+            raise InvalidBindingError("observation field binding mismatch")
         if binding.candidate_id != candidate_id:
             raise InvalidBindingError("observation candidate binding mismatch")
         if expected_workspace is None:
