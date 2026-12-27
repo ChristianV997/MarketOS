@@ -683,7 +683,7 @@ def evaluate_execution_request(request: ExecutionDecisionRequest, *, budgets: Se
     if request.previous_learning_required and not request.learning_captured: blockers.append("required learning has not been captured")
     if request.action_type == "generate_client_export" and request.workspace_decision != "allow": blockers.append("workspace isolation review is required")
     if request.model_tier == "blocked": blockers.append("model tier is blocked")
-    if request.action_type in {"send_sales_outreach", "crm_mutation", "launch_ad_experiment", "scale_ad_budget", "create_new_website", "create_new_brand", "increase_inventory_exposure"} and request.approval_state != "approved": approvals.append(ExecutionApprovalRequirement(True, "approval_ledger", "human_operator", "external-world or material-capital action requires approval", request.action_type))
+    if request.action_type in {"send_sales_outreach", "crm_mutation", "launch_ad_experiment", "scale_ad_budget", "reduce_ad_budget", "create_new_website", "create_new_brand", "increase_inventory_exposure"} and request.approval_state != "approved": approvals.append(ExecutionApprovalRequirement(True, "approval_ledger", "human_operator", "external-world or material-capital action requires approval", request.action_type))
     if request.action_type == "generate_creative_batch" and request.previous_learning_required and not request.learning_captured: blockers.append("previous creative learning is missing")
     if budget.status == "missing" and request.requested_amount > 0 and not approvals:
         blockers.append(budget.reason)

@@ -35,11 +35,11 @@ A sales draft is refused while any conversation of the same lead is waiting on a
 human handoff, including a draft in a newer conversation; only the handoff itself
 can be staged. The simulated Governor is asked about the reviewed action:
 `scale_ad_budget` for an increase, `reduce_ad_budget` for a cut, `crm_mutation`
-for a handoff and `send_sales_outreach` for a draft. A cut needs no Governor
-approval and is not held by budget or quota limits, as with kills. It cannot carry
-new spend, and TrustOS, workspace and runaway blockers still apply. The ledger
-keeps `ad_budget_change` blocked for review records in both directions; this does
-not touch the automatic cut and kill paths.
+for a handoff and `send_sales_outreach` for a draft. A cut needs approval like an
+increase does, but is not held by budget or quota limits, since it spends nothing.
+It cannot carry new spend, and TrustOS, workspace and runaway blockers still
+apply. The ledger keeps `ad_budget_change` blocked for review records in both
+directions; this advisory check does not touch the automatic cut and kill paths.
 
 A retried receipt goes through the repository append, so a journal that was
 removed or changed by another writer raises `EventRepositoryStorageError` rather
