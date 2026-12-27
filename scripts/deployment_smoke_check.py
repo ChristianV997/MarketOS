@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import os
 import re
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -14,12 +16,20 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+from backend.deployment.environment_contract import forbidden_frontend_names
 from backend.security.cors import explain_cors_readiness
 from backend.security.rate_limit import explain_rate_limit_status
 from backend.observability.phase1_telemetry import telemetry_readiness
 
 CONTRACT_PATH = ROOT / "deploy/mvp/env.contract.json"
 ARTIFACTS = (ROOT / "artifacts").resolve()
+
+# Read from the process environment only and sent only to the operator-gated probes of --backend-url.
+OPERATOR_TOKEN_ENV = "MARKETOS_OPERATOR_TOKEN"
+# What backend.identity answers to an anonymous caller: the gate held, nothing behind it was checked.
+_ANONYMOUS_REFUSALS = {401: {"missing_credentials"}, 503: {"identity_provider_unavailable", "storage_unavailable"}}
+# Userinfo of every URL in a value, up to the last "@" of each authority (a password may contain "@").
+_URL_USERINFO = re.compile(r"(?<=://)[^/?#]*@")
 
 
 def _env_file(path: str | None) -> dict[str, str]:
@@ -35,8 +45,37 @@ def _env_file(path: str | None) -> dict[str, str]:
     return values
 
 
+def _safe_url_value(url_str: str) -> str:
+    cleaned = _URL_USERINFO.sub("", url_str.strip())
+    try:
+        parts = urllib.parse.urlsplit(cleaned)
+        if parts.scheme and parts.netloc:
+            return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+    except Exception:
+        return "[redacted-url]"
+    return cleaned
+
+
 def _safe_value(name: str, value: str) -> str:
-    return "<set>" if value and name not in {"ALLOWED_ORIGINS", "VITE_API_BASE_URL"} else value
+    if not value:
+        return ""
+    if name in {"ALLOWED_ORIGINS", "VITE_API_BASE_URL"}:
+        return _safe_url_value(value)
+    return "<set>"
+
+
+def _sanitize_dict_response(payload: Any) -> Any:
+    if isinstance(payload, dict):
+        return {
+            str(k): _sanitize_dict_response(v)
+            for k, v in payload.items()
+            if not re.search(r"(?:secret|token|password|api[_-]?key|credential)", str(k), re.I)
+        }
+    if isinstance(payload, list):
+        return [_sanitize_dict_response(item) for item in payload]
+    if isinstance(payload, str) and payload.startswith(("http://", "https://")):
+        return _safe_url_value(payload)
+    return payload
 
 
 def _under_artifacts(value: str) -> bool:
@@ -47,12 +86,30 @@ def _under_artifacts(value: str) -> bool:
     return resolved == ARTIFACTS or ARTIFACTS in resolved.parents
 
 
-def _get_json_response(base: str, path: str, *, method: str = "GET", body: dict[str, Any] | None = None) -> tuple[dict[str, Any], dict[str, str]]:
+def _may_send_token(url: str) -> bool:
+    """A bearer token leaves this process only over HTTPS or to a loopback address."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host = parts.hostname or ""
+        if parts.scheme == "https":
+            return bool(host)
+        return parts.scheme == "http" and (host == "localhost" or ipaddress.ip_address(host).is_loopback)
+    except ValueError:
+        return False
+
+
+def _get_json_response(base: str, path: str, *, method: str = "GET", body: dict[str, Any] | None = None, token: str = "") -> tuple[dict[str, Any], dict[str, str]]:
     request = urllib.request.Request(f"{base.rstrip('/')}{path}", method=method, headers={"Accept": "application/json"})
     if body is not None:
         request.data = json.dumps(body).encode("utf-8")
         request.add_header("Content-Type", "application/json")
-    with urllib.request.urlopen(request, timeout=5) as response:  # nosec B310: operator supplies an explicit local/staging URL
+    open_url = urllib.request.urlopen
+    if token:
+        # Unredirected: a redirect target never receives the token.
+        request.add_unredirected_header("Authorization", f"Bearer {token}")
+        if request.type == "http":  # loopback only; never hand a cleartext token to a proxy
+            open_url = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
+    with open_url(request, timeout=5) as response:  # nosec B310: operator supplies an explicit local/staging URL
         payload = json.loads(response.read().decode("utf-8"))
         headers = {key.lower(): value for key, value in response.headers.items()}
     return (payload if isinstance(payload, dict) else {"value": payload}), headers
@@ -60,6 +117,30 @@ def _get_json_response(base: str, path: str, *, method: str = "GET", body: dict[
 
 def _get_json(base: str, path: str, *, method: str = "GET", body: dict[str, Any] | None = None) -> dict[str, Any]:
     return _get_json_response(base, path, method=method, body=body)[0]
+
+
+def _refusal_code(error: urllib.error.HTTPError) -> str:
+    try:
+        code = json.loads(error.read(4096).decode("utf-8"))["detail"]["code"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+    return code if isinstance(code, str) else ""
+
+
+def _probe_operator_endpoint(base: str, path: str, token: str, *, method: str = "GET", body: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Verify one operator-gated endpoint with a token, or confirm it refuses without one."""
+    try:
+        response, headers = _get_json_response(base, path, method=method, body=body, token=token)
+    except urllib.error.HTTPError as exc:
+        code = _refusal_code(exc)
+        if not token and code in _ANONYMOUS_REFUSALS.get(exc.code, ()):
+            return {"endpoint": path, "status": "gated", "http_status": exc.code, "code": code}
+        return {"endpoint": path, "status": "failed", "detail": "HTTPError", "http_status": exc.code}
+    except (OSError, ValueError) as exc:
+        return {"endpoint": path, "status": "failed", "detail": type(exc).__name__}
+    if not token:
+        return {"endpoint": path, "status": "failed", "detail": "served_without_operator_token"}
+    return {"endpoint": path, "status": "passed", "response": _sanitize_dict_response(response), "request_id_header": bool(headers.get("x-request-id"))}
 
 
 def _get_status(base: str, path: str) -> int:
@@ -103,14 +184,20 @@ def build_report(*, environ: dict[str, str] | None = None, env_file: str | None 
     bad_paths = [name for name, value in paths.items() if value and not _under_artifacts(value)]
     report["checks"].append({"name": "artifact_paths", "status": "passed" if not bad_paths else "failed", "paths": {name: _safe_value(name, value) for name, value in paths.items()}, "invalid": bad_paths})
     if bad_paths: report["status"] = "failed"
-    forbidden = contract.get("forbidden_frontend_secret_names", [])
+    forbidden = forbidden_frontend_names(contract)
     frontend_files = list((ROOT / "frontend").glob(".env*"))
-    leaked_names = []
+    leaked_names: list[str] = []
     for file in frontend_files:
         text = file.read_text(encoding="utf-8", errors="ignore")
         leaked_names.extend(name for name in forbidden if re.search(rf"\b{re.escape(name)}\b", text))
-    report["checks"].append({"name": "frontend_secret_names", "status": "passed" if not leaked_names else "failed", "forbidden_names_found": sorted(set(leaked_names))})
-    if leaked_names: report["status"] = "failed"
+    unique_leaked = sorted(set(leaked_names))
+    report["checks"].append({
+        "name": "frontend_secret_names",
+        "status": "passed" if not unique_leaked else "failed",
+        "forbidden_variable_count": len(unique_leaked),
+        "forbidden_names_found": unique_leaked,
+    })
+    if unique_leaked: report["status"] = "failed"
     required_files = [
         "deploy/mvp/marketos.mvp.json",
         "frontend/package.json",
@@ -125,19 +212,36 @@ def build_report(*, environ: dict[str, str] | None = None, env_file: str | None 
     if missing_files: report["status"] = "failed"
     report["checks"].append({"name": "no_credentials_required", "status": "passed", "detail": "local smoke checks use no provider credentials"})
     if backend_url:
-        endpoints = ["/health", "/ready", "/api/events/readiness", "/api/events/timeline"]
+        source = os.environ if environ is None else environ
+        token = source.get(OPERATOR_TOKEN_ENV, "").strip()
+        if token and not _may_send_token(backend_url):
+            report["next_actions"].append(f"{OPERATOR_TOKEN_ENV} was not sent: use an https or loopback backend URL.")
+            token = ""
         endpoint_results = []
-        for endpoint in endpoints:
+        for endpoint in ("/health", "/ready"):
             try:
                 response, headers = _get_json_response(backend_url, endpoint)
-                endpoint_results.append({"endpoint": endpoint, "status": "passed", "response": response, "request_id_header": bool(headers.get("x-request-id"))})
+                clean_resp = _sanitize_dict_response(response)
+                endpoint_results.append({"endpoint": endpoint, "status": "passed", "response": clean_resp, "request_id_header": bool(headers.get("x-request-id"))})
             except (OSError, ValueError, urllib.error.URLError) as exc: endpoint_results.append({"endpoint": endpoint, "status": "failed", "detail": type(exc).__name__})
-        try:
-            blocked, headers = _get_json_response(backend_url, "/api/commerce-mvp/public-run", method="POST", body={"query": "smoke", "allow_public_network": False, "event_target": "none"})
-            endpoint_results.append({"endpoint": "/api/commerce-mvp/public-run", "status": "passed" if blocked.get("status") == "blocked" else "failed", "response": {"status": blocked.get("status"), "read_only": blocked.get("read_only"), "mutated": blocked.get("mutated")}, "request_id_header": bool(headers.get("x-request-id"))})
-        except (OSError, ValueError, urllib.error.URLError) as exc: endpoint_results.append({"endpoint": "/api/commerce-mvp/public-run", "status": "failed", "detail": type(exc).__name__})
+        operator_results = [_probe_operator_endpoint(backend_url, path, token) for path in ("/api/events/readiness", "/api/events/timeline")]
+        public_run = _probe_operator_endpoint(backend_url, "/api/commerce-mvp/public-run", token, method="POST", body={"query": "smoke", "allow_public_network": False, "event_target": "none"})
+        if public_run["status"] == "passed":
+            blocked = public_run["response"]
+            public_run["status"] = "passed" if blocked.get("status") == "blocked" else "failed"
+            public_run["response"] = {key: blocked.get(key) for key in ("status", "read_only", "mutated")}
+        operator_results.append(public_run)
+        if token:  # an endpoint must not be able to echo the token into the report
+            operator_results = json.loads(json.dumps(operator_results).replace(json.dumps(token)[1:-1], "[redacted]"))
+        endpoint_results.extend(operator_results)
         report["backend_endpoints"] = endpoint_results
-        if any(item["status"] == "failed" for item in endpoint_results): report["status"] = "partial" if report["status"] != "failed" else report["status"]
+        statuses = {item["status"] for item in operator_results}
+        operator_status = "failed" if "failed" in statuses else ("gated" if "gated" in statuses else "passed")
+        report["checks"].append({"name": "operator_endpoints", "status": operator_status})
+        if operator_status == "gated":
+            report["next_actions"].append(f"Operator endpoints were not verified, only refused. Set {OPERATOR_TOKEN_ENV} to verify them.")
+        # A refusal proves the gate, not the endpoint: never report overall success for it.
+        if operator_status == "gated" or any(item["status"] == "failed" for item in endpoint_results): report["status"] = "partial" if report["status"] != "failed" else report["status"]
     if frontend_url:
         try:
             report["frontend_endpoint"] = {"status": "passed" if _get_status(frontend_url, "/operator/events") < 400 else "failed", "path": "/operator/events"}

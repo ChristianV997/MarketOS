@@ -2,11 +2,12 @@
 
     python -m marketos.cli services product-audit --product NAME [...]
     python -m marketos.cli services unit-economics --product NAME --cost C --price P [...]
-    python -m marketos.cli services ecommerce-operator --product NAME --roas R [...]
+    python -m marketos.cli services ecommerce-operator --product NAME [...]
     python -m marketos.cli services creative-growth --product NAME [...]
     python -m marketos.cli services customer-intelligence --business-type TYPE [...]
     python -m marketos.cli services digital-product --offer-name NAME [...]
     python -m marketos.cli services sales-bot-sim --vertical car_sales [--message "..." ...] [--attempt-real-handoff]
+    python -m marketos.cli services sales-bot-replay --fixture PATH
     python -m marketos.cli services profit-stack-advisor --business-name NAME --business-model own_ecommerce [...]
     python -m marketos.cli stack recommend --business-model own_ecommerce --target-geo MX [...]
 
@@ -97,22 +98,28 @@ def _cmd_ecommerce_operator(args: argparse.Namespace) -> int:
     )
     contribution = from_ledger(envelope)
     decision = make_kill_scale_decision(
-        envelope, contribution, roas=args.roas, proposed_scale_amount=args.proposed_scale_amount,
+        envelope, contribution, roas=0.0, proposed_scale_amount=args.proposed_scale_amount,
     )
+    ignored = "--roas was ignored: only reviewed contribution evidence counts." if args.roas is not None else ""
 
     if args.json:
         from services.reporting import json_safe
-        print(json.dumps(json_safe({
+        body = {
             "readiness": readiness.to_dict(),
             "contribution": contribution.to_dict(),
             "decision": decision.to_dict(),
             "experiment_id": envelope.experiment_id,
-        }), indent=2, default=str))
+        }
+        if ignored:
+            body["warnings"] = [ignored]
+        print(json.dumps(json_safe(body), indent=2, default=str))
     else:
         print(render_commerce_experiment_markdown(
             args.product, readiness=readiness, contribution=contribution, decision=decision,
             dry_run=workspace.dry_run_default,
         ))
+        if ignored:
+            print(ignored)
     return 0
 
 
@@ -182,6 +189,62 @@ def _cmd_sales_bot_sim(args: argparse.Namespace) -> int:
         }), indent=2, default=str))
     else:
         print(render_sales_bot_setup_plan_markdown(session, handoff, flow))
+    return 0
+
+
+def _cmd_sales_bot_replay(args: argparse.Namespace) -> int:
+    """Synthetic, local-only fixture entrypoint; not a webhook or auth path."""
+    from pathlib import Path
+
+    from backend.contracts.events import Event
+    from backend.identity.roles import INTERNAL_OPERATOR
+    from backend.identity.workspaces import WorkspaceAccess
+    from services.sales_automation.pilot import PilotInbox, replay_supervised_inbox
+
+    fixture = json.loads(Path(args.fixture).read_text(encoding="utf-8"))
+    inbox = PilotInbox(**fixture["inbox"])
+    access = WorkspaceAccess(
+        issuer="fixture", subject="fixture-operator", workspace_id=inbox.workspace_id,
+        workspace_type="internal", display_name="Synthetic operator", role=INTERNAL_OPERATOR,
+    )
+    if "signed_deliveries" in fixture:
+        from services.sales_automation.chatwoot_ingress import (
+            ChatwootInboxBinding,
+            normalize_signed_chatwoot_inbound,
+        )
+
+        # Public synthetic materials only. Real credential input is neither
+        # accepted by this harness nor read from the environment.
+        if "events" in fixture or not isinstance(fixture["signed_deliveries"], list):
+            raise ValueError("signed fixture requires signed deliveries and optional consent events")
+        deliveries = fixture["signed_deliveries"]
+        if not 0 < len(deliveries) <= 100:
+            raise ValueError("signed fixture delivery count outside bounds")
+        binding = ChatwootInboxBinding(inbox=inbox, **fixture["chatwoot_binding"])
+        normalized = []
+        for delivery in deliveries:
+            if delivery["received_at"] > fixture["as_of"]:
+                raise ValueError("signed fixture receipt after replay time")
+            normalized.append(normalize_signed_chatwoot_inbound(
+                delivery["raw_body"].encode("utf-8"), delivery["headers"], binding=binding,
+                signing_material=bytes(range(32)), identity_material=bytes(reversed(range(32))),
+                now=delivery["received_at"],
+            ))
+        consent_events = [Event.from_dict(row) for row in fixture.get("consent_events", [])]
+        if any(event.event_type != "sales.outreach_consent" for event in consent_events):
+            raise ValueError("signed fixture cannot contain unsigned inbound events")
+        events = normalized + consent_events
+        evidence = "synthetic_signed_fixture_only"
+    else:
+        events = [Event.from_dict(row) for row in fixture["events"]]
+        evidence = "synthetic_fixture_only"
+    result = replay_supervised_inbox(
+        events,
+        access=access, inbox=inbox, approved_faq_context=fixture["approved_faq_context"],
+        as_of=fixture["as_of"],
+    )
+    result["evidence"] = evidence
+    print(json.dumps(result, indent=2, ensure_ascii=False))
     return 0
 
 
@@ -281,7 +344,7 @@ def build_parser() -> argparse.ArgumentParser:
     ecom.add_argument("--budget-ceiling", type=float, default=None)
     ecom.add_argument("--kill-criteria-json", default=None, help='e.g. \'{"min_roas": 1.5}\'')
     ecom.add_argument("--attribution-method", default=None)
-    ecom.add_argument("--roas", type=float, required=True)
+    ecom.add_argument("--roas", type=float, default=None, help="Ignored; kept so existing scripts still run")
     ecom.add_argument("--proposed-scale-amount", type=float, default=0.0)
     ecom.add_argument("--live-action", action="store_true", help="Request live-mode approval check (default: dry-run readiness only)")
     ecom.add_argument("--workspace", default=None)
@@ -323,6 +386,12 @@ def build_parser() -> argparse.ArgumentParser:
     sales_bot.add_argument("--attempt-real-handoff", action="store_true", help="Explicitly request the configured Chatwoot draft-only path")
     sales_bot.add_argument("--json", action="store_true")
     sales_bot.set_defaults(func=_cmd_sales_bot_sim)
+
+    sales_replay = services_sub.add_parser(
+        "sales-bot-replay", help="Replay a synthetic normalized inbox fixture into local review drafts",
+    )
+    sales_replay.add_argument("--fixture", required=True, help="Path to a synthetic JSON fixture; no live input")
+    sales_replay.set_defaults(func=_cmd_sales_bot_replay)
 
     profit_stack = services_sub.add_parser("profit-stack-advisor", help="Cost-aware commerce/payment stack recommendation + margin/break-even report")
     profit_stack.add_argument("--business-name", required=True)

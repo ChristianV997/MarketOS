@@ -61,6 +61,18 @@ class TestCLIUnitEconomics:
 
 
 class TestCLIEcommerceOperator:
+    @pytest.mark.parametrize("as_json", [True, False])
+    def test_roas_is_optional_and_a_supplied_value_is_reported_ignored(self, capsys, as_json):
+        base = ["services", "ecommerce-operator", "--product", "Widget", *(["--json"] if as_json else [])]
+        assert cli.main(base) == 0
+        assert "--roas was ignored" not in capsys.readouterr().out
+        assert cli.main([*base, "--roas", "99"]) == 0
+        out = capsys.readouterr().out
+        assert "--roas was ignored" in out
+        if as_json:
+            import json
+            assert json.loads(out)["decision"]["roas"] is None
+
     def test_markdown_output_exit_zero(self, capsys):
         code = cli.main([
             "services", "ecommerce-operator", "--product", "Widget", "--roas", "2.0",

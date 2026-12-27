@@ -47,7 +47,7 @@ test("api base source honors VITE_API_BASE_URL before VITE_API_URL", () => {
 
 test("canonical and dashboard clients do not embed provider credentials", async () => {
   const forbidden = ["sk-live-", "ghp_", "SHOPIFY_ACCESS_TOKEN", "STRIPE_SECRET_KEY"];
-  for (const path of ["../src/lib/api.ts", "../src/lib/canonicalEventsApi.ts", "../src/hooks/useWebSocket.ts"]) {
+  for (const path of ["../src/lib/api.ts", "../src/lib/canonicalEventsApi.ts", "../src/hooks/useWebSocket.ts", "../src/lib/apiRequest.ts", "../src/lib/authToken.ts"]) {
     const source = await readFile(new URL(path, import.meta.url), "utf8");
     for (const token of forbidden) {
       assert.equal(source.includes(token), false, `${path} must not embed ${token}`);

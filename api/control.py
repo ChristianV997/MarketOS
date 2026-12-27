@@ -1,7 +1,10 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from fastapi import HTTPException
 
-router = APIRouter()
+from backend.identity.operator_gates import runtime_control_gate
+
+# Every route here changes operator state (approvals, pauses, budgets), so the gate sits on the router.
+router = APIRouter(dependencies=[Depends(runtime_control_gate)])
 
 STATE = {
     "paused_products": set(),
