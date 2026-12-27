@@ -39,7 +39,7 @@ Do not treat event IDs, observation IDs, or workspace IDs as product identity.
 Automatic `exact_match` requires **one** of the following, within the same
 `workspace_id`, with compatible brand/model/variant attributes:
 
-1. Same normalized GTIN/UPC/EAN (UPC-12 padded to EAN-13). Only ASCII digits, spaces and hyphens are read as a GTIN; other text and all-zero placeholders are no identifier. A GTIN whose check digit is wrong is kept and still counts as a conflict, but it never proves an exact match; listings that share one go to review.
+1. Same normalized GTIN/UPC/EAN (UPC-12 padded to EAN-13). Only ASCII digits, spaces and hyphens are read as a GTIN; other text and all-zero placeholders are no identifier. The check digit is not validated.
 2. Same ASIN
 3. Same brand + MPN (normalized)
 4. Same seller SKU **scoped to** `(source_system, seller_id)` — never global
