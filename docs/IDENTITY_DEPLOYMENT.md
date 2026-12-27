@@ -1,0 +1,50 @@
+# Identity deployment
+
+Status: **implemented and tested with generated keys on a throwaway PostgreSQL server. Not deployed. Never run against a real issuer.**
+
+`backend/api.py` calls `configure_identity(app)` once. It installs the token verifier and the workspace repository only if every setting below is valid. Otherwise it installs neither, and protected routes keep answering 503.
+
+| Setting | Meaning |
+| --- | --- |
+| `MARKETOS_IDENTITY_ISSUER` | Exact `iss` of the session tokens, `https` only (plain `http` is accepted for localhost). |
+| `MARKETOS_IDENTITY_AUTHORIZED_PARTIES` | Comma-separated origins accepted in `azp`. No wildcards, paths or trailing slash. |
+| `MARKETOS_IDENTITY_JWKS_FILE` | Absolute path of a file with the issuer's **public** JWKS. A file holding a private key is refused. |
+| `DATABASE_URL` | PostgreSQL connection. A remote host must state `sslmode`; use `verify-full` where you can. Secret: keep it in the platform's secret store. |
+
+A rejected configuration logs one error with fixed problem codes and setting names, never values.
+
+## First deployment
+
+1. Apply `deploy/supabase/schema.sql` (it creates the `workspaces` catalog).
+2. Save the issuer's public JWKS to the file. The API never fetches it.
+3. Set the four settings, then run:
+
+```sh
+python scripts/identity_admin.py migrate            # lists pending files
+python scripts/identity_admin.py migrate --apply
+python scripts/identity_admin.py create-workspace --type internal --name "My portfolio" --apply
+python scripts/identity_admin.py add-member --workspace ws_... --subject user_... --role internal_operator --apply
+python scripts/identity_admin.py check              # exit code 0 when ready
+```
+
+4. Restart the API. Settings are read at startup.
+
+The database role must own the tables. Row-level security is on with no policies, so any other role reads zero rows and every request becomes 403.
+
+## Behavior
+
+* **Signature:** RS256 only, RSA keys of at least 2048 bits, chosen by `kid`. Issuer, expiry, not-before, authorized party and subject are then checked by `ClerkSessionTokenVerifier`.
+* **Key rotation:** replace the file (write a new file, then rename it). The next request uses it; no restart. Removing a key revokes it. A missing or invalid file gives 503, never the previous keys.
+* **Revoking a person:** `remove-member --apply`. Memberships are read on every request, so the next request is refused. A signed-out token stays valid until its `exp`; this service has no session revocation list.
+* **Outage:** a database that is down or not migrated gives 503 `storage_unavailable`. Connecting is limited to 5 s and a statement to 5 s.
+* **Lifecycle:** each repository call opens and closes its own connection, so there is no pool to drain at shutdown. Use a pooler close to the API if connection setup becomes a cost.
+* **Migrations:** each file commits with its ledger row in `marketos_schema_migrations`, under an advisory lock. An interrupted run resumes; a file edited after it was applied is refused.
+
+## Rollback
+
+Unset `MARKETOS_IDENTITY_*` and restart: every protected route returns to 503. To remove the tables, take a backup, then run `0002_workspace_member_roles.down.sql` and `0001_identity_workspace_foundation.down.sql`, and drop `marketos_schema_migrations`.
+
+## Dependencies
+
+* `PyJWT[crypto]` (MIT; `cryptography` is Apache-2.0 or BSD-3-Clause). PyJWT was already installed through the Supabase client.
+* `psycopg[binary]` (LGPL-3.0-only), used unmodified as a library.

@@ -11,6 +11,12 @@ duckdb
 # Stable synchronous SDK contract used by canonical and legacy Supabase adapters.
 supabase==2.34.3
 
+# ── identity ──────────────────────────────────────────────────────────────────
+# Used only by backend/deployment/identity_wiring.py: RS256 session-token signatures and
+# the PostgreSQL driver for the workspace repository.
+PyJWT[crypto]>=2.15.1
+psycopg[binary]>=3.3.11
+
 # ── ML / prediction ───────────────────────────────────────────────────────────
 mapie
 cvxpy
