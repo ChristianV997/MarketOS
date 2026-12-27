@@ -30,7 +30,8 @@ legacy metrics. Its scope extends the reviewed contribution contract with
 platform and exact opaque `ad_account_ref`/`campaign_id` aliases. All rows
 and each independent reviewed-event source manifest must bind that exact
 scope, including currency, timezone, product, tax basis and local-date
-period. Source and review artifacts must remain fresh. A verified current
+period. Source and review artifacts must remain fresh, and every event row must
+carry its own capture time and an expiry still ahead at decision time. A verified current
 daily budget receipt binds its hash to the scope, actual amount and timestamps;
 operator caps are explicit same-currency planning constraints.
 

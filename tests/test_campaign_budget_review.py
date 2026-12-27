@@ -648,3 +648,34 @@ def test_campaign_cohort_freshness_policy_type_and_range_fail_closed():
     for age in (True, 0, 169):
         decision = _decision(replace(request, policy=replace(request.policy, max_cohort_age_hours=age)))
         assert decision["blockers"] == ["invalid_policy_or_as_of"]
+
+
+@pytest.mark.parametrize("field, value", [
+    ("captured_at", ""), ("valid_until", ""),
+    ("captured_at", "2026-10-15T06:00:00"),     # no offset: unreadable as an instant
+    ("valid_until", "2026-10-15T11:00:00Z"),    # fresh at review, expired at decision time
+])
+def test_rows_without_current_capture_and_expiry_cannot_move_budget(
+    campaign_review_fixture, field, value,
+):
+    from services.ecommerce_operator.reviewed_events import source_review_hash
+
+    request = campaign_review_fixture()
+    assert _decision(request)["action"] == "scale_up"
+    events = list(request.events)
+    original = next(event for event in events if event.event_type == "PaymentCaptured")
+    changed = replace(original, payload=dict(
+        original.payload, evidence_ref=dict(original.payload["evidence_ref"], **{field: value})))
+    events[events.index(original)] = changed
+    reviews = dict(request.source_reviews)
+    review = reviews["payments"]
+    review = replace(review, event_hashes=tuple(
+        (event_id, changed.replay_hash() if event_id == original.event_id else digest)
+        for event_id, digest in review.event_hashes))
+    reviews["payments"] = replace(review, review_reference=replace(
+        review.review_reference, snapshot_hash=source_review_hash("payments", review)))
+
+    result = _decision(replace(request, events=tuple(events), source_reviews=reviews))
+    assert result["action"] == "maintain"
+    assert result["new_budget"] == result["current_budget"]
+    assert result["blockers"] == ["reviewed_campaign_event_reconciliation_failed"]

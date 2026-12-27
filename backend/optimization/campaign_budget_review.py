@@ -211,6 +211,16 @@ def _valid_review_pair(source: EvidenceRef, reviewer: EvidenceRef, as_of: dateti
     return captured <= reviewed
 
 
+def _row_evidence_current(ref: EvidenceRef, as_of: datetime) -> bool:
+    """The canonical builder skips an absent capture or expiry; a budget move cannot."""
+    try:
+        captured = datetime.fromisoformat(ref.captured_at.replace("Z", "+00:00"))
+        expires = datetime.fromisoformat(ref.valid_until.replace("Z", "+00:00"))
+        return _aware(captured) and _aware(expires) and captured <= as_of < expires
+    except (AttributeError, ValueError, TypeError, OverflowError):
+        return False
+
+
 def _budget_hash_matches(budget: ReviewedCampaignBudget) -> bool:
     try:
         return budget.reference.snapshot_hash == budget_snapshot_hash(budget)
@@ -364,7 +374,8 @@ def review_campaign_budget(request: CampaignBudgetReviewRequest) -> dict[str, An
                 row_ref = EvidenceRef.from_dict(event.payload["evidence_ref"])
             except (KeyError, TypeError, ValueError):
                 return hold("reviewed_campaign_event_reconciliation_failed")
-            if not _campaign_reviewable_source_type(row_ref.source_type):
+            if (not _campaign_reviewable_source_type(row_ref.source_type)
+                    or not _row_evidence_current(row_ref, as_of)):
                 return hold("reviewed_campaign_event_reconciliation_failed")
         aggregation = build_reviewed_event_statement(
             product_scope, events, reviews, campaign_key=scope.campaign_key,
