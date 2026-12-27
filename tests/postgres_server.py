@@ -1,8 +1,9 @@
 """A throwaway PostgreSQL server for tests, reachable only through a Unix socket.
 
 Uses server binaries that are already installed (GitHub's Ubuntu runners have
-them) and skips when there are none. It never reads DATABASE_URL, so a test run
-cannot touch a configured database.
+them). Without them it skips locally and fails in CI, so this coverage cannot
+disappear unnoticed. It never reads DATABASE_URL, so a test run cannot touch a
+configured database.
 """
 from __future__ import annotations
 
@@ -19,6 +20,10 @@ import pytest
 SCHEMA = Path(__file__).resolve().parents[1] / "deploy" / "supabase" / "schema.sql"
 
 
+def _unavailable(reason: str) -> None:
+    (pytest.fail if os.environ.get("GITHUB_ACTIONS") == "true" else pytest.skip)(reason)
+
+
 def _binary(name: str) -> str | None:
     found = sorted(glob.glob(f"/usr/lib/postgresql/*/bin/{name}"))
     return found[-1] if found else shutil.which(name)
@@ -29,14 +34,15 @@ def postgres_server():
     pytest.importorskip("psycopg")
     initdb, pg_ctl = _binary("initdb"), _binary("pg_ctl")
     if not initdb or not pg_ctl:
-        pytest.skip("PostgreSQL server binaries are not installed")
+        _unavailable("PostgreSQL server binaries are not installed")
     prefix: list[str] = []
     root = Path(tempfile.mkdtemp(prefix="mkpg"))
     if os.geteuid() == 0:  # the server refuses to run as root
-        if not shutil.which("runuser") or subprocess.run(["id", "postgres"], capture_output=True).returncode:
-            pytest.skip("running as root without a postgres user")
+        runuser = shutil.which("runuser", path=f"{os.environ.get('PATH', '')}:/usr/sbin:/sbin")
+        if not runuser or subprocess.run(["id", "postgres"], capture_output=True).returncode:
+            _unavailable("running as root without a postgres user")
         shutil.chown(root, "postgres")
-        prefix = ["runuser", "-u", "postgres", "--"]
+        prefix = [runuser, "-u", "postgres", "--"]
     data = root / "data"
 
     def call(*command: str) -> None:
