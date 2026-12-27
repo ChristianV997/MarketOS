@@ -340,13 +340,13 @@ test("Full-stack Operator Journeys in Headless Chrome (auth, 7 stages, workspace
 
   // 1. Anonymous 401 + 7-stage journey bar + supervised label
   await cdp.send("Page.navigate", { url: `${appUrl}/operator/events` });
-  await waitFor(() => cdp.eval(`document.body.innerText.includes("401, not signed in")`), "401 refusal");
+  await waitFor(() => cdp.eval(`(document.body?.innerText ?? "").includes("401, not signed in")`), "401 refusal");
   assert.equal(await cdp.eval(`document.querySelectorAll('[data-testid="operator-journey-bar"] a').length`), 7);
   assert.equal(await cdp.eval(`(document.querySelector("#operator-sidebar")?.textContent || "").includes("supervised")`), true);
 
   // 2. Sign in as Workspace Alpha + 7-stage navigation + zero token storage
   await setSessionToken("tok-ws-alpha-operator");
-  await waitFor(() => cdp.eval(`document.body.innerText.includes("run-alpha-01")`), "Alpha event");
+  await waitFor(() => cdp.eval(`(document.body?.innerText ?? "").includes("run-alpha-01")`), "Alpha event");
   assert.equal(await cdp.eval(`Object.keys(localStorage).some(k => /token|auth|bearer/i.test(k))`), false);
   assert.equal(await cdp.eval(`Object.keys(sessionStorage).some(k => /token|auth|bearer/i.test(k))`), false);
 
@@ -370,18 +370,18 @@ test("Full-stack Operator Journeys in Headless Chrome (auth, 7 stages, workspace
 
   // 3. Switch to Workspace Beta -> Alpha data cleared immediately
   await cdp.eval(`document.querySelector('[data-testid="operator-journey-bar"] a[href="/operator/events"]').click()`);
-  await waitFor(() => cdp.eval(`document.body.innerText.includes("run-alpha-01")`), "Alpha event return");
+  await waitFor(() => cdp.eval(`(document.body?.innerText ?? "").includes("run-alpha-01")`), "Alpha event return");
   await setSessionToken("tok-ws-beta-operator");
-  await waitFor(() => cdp.eval(`document.body.innerText.includes("run-beta-99")`), "Beta event");
-  assert.equal(await cdp.eval(`document.body.innerText.includes("run-alpha-01")`), false);
+  await waitFor(() => cdp.eval(`(document.body?.innerText ?? "").includes("run-beta-99")`), "Beta event");
+  assert.equal(await cdp.eval(`(document.body?.innerText ?? "").includes("run-alpha-01")`), false);
 
   // 4. Viewer 403 -> Expired 401 -> Sign out
   await setSessionToken("tok-ws-viewer-denied");
-  await waitFor(() => cdp.eval(`document.body.innerText.includes("403, not permitted")`), "403 refusal");
-  assert.equal(await cdp.eval(`document.body.innerText.includes("run-beta-99")`), false);
+  await waitFor(() => cdp.eval(`(document.body?.innerText ?? "").includes("403, not permitted")`), "403 refusal");
+  assert.equal(await cdp.eval(`(document.body?.innerText ?? "").includes("run-beta-99")`), false);
 
   await setSessionToken("tok-expired-999");
-  await waitFor(() => cdp.eval(`document.body.innerText.includes("401, not signed in")`), "401 expired");
+  await waitFor(() => cdp.eval(`(document.body?.innerText ?? "").includes("401, not signed in")`), "401 expired");
 
   await cdp.eval(`[...document.querySelectorAll("button")].find(b => (b.getAttribute("aria-label") || "").includes("Sign out")).click()`);
   await waitFor(() => cdp.eval(`[...document.querySelectorAll("button")].some(b => (b.textContent || "").includes("Sign in (token)"))`), "signed out");
@@ -396,6 +396,6 @@ test("Full-stack Operator Journeys in Headless Chrome (auth, 7 stages, workspace
   await waitFor(() => cdp.eval(`document.querySelector("#operator-main")?.hasAttribute("inert") === false`), "Escape closes drawer");
 
   await cdp.send("Page.navigate", { url: `${appUrl}/client/profile` });
-  await waitFor(() => cdp.eval(`document.body.innerText.includes("Client Workspace")`), "Client Workspace");
+  await waitFor(() => cdp.eval(`(document.body?.innerText ?? "").includes("Client Workspace")`), "Client Workspace");
   assert.equal(await cdp.eval(`!document.querySelector("#operator-sidebar") && !document.querySelector('[data-testid="operator-journey-bar"]')`), true);
 });
