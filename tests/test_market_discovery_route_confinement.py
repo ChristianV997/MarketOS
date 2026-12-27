@@ -1,6 +1,6 @@
 """Route-level proof that POST /api/discovery/market-discovery cannot read outside the project.
 
-The route is unauthenticated, so ``dataset_paths`` is attacker-controlled. These
+``dataset_paths`` comes from the caller. These
 tests drive the real FastAPI app through its ASGI interface (no HTTP client
 dependency), so routing, body parsing, the handler, the runner, the dataset
 loader and response serialisation are all exercised. A canary written to a file

@@ -77,6 +77,7 @@ def analyze_evidence_gaps(workspace_id: str = "default", discovery_id: str | Non
     registry = get_discovery_registry(); records = registry.list_evidence(workspace_id=workspace_id, limit=10000)
     runs = registry.list_category_discoveries(workspace_id=workspace_id, limit=500)
     discovery = registry.get_category_discovery(discovery_id) if discovery_id else (runs[0] if runs else None)
+    if discovery is not None and discovery.workspace_id != workspace_id: discovery = None  # another workspace's id is an unknown id
     opportunities = discovery.category_opportunities if discovery else []
     signal_by_entity: dict[str, set[str]] = {}
     evidence_by_entity: dict[str, list[str]] = {}

@@ -13,7 +13,10 @@ from backend.organization.report_registry import get_report_registry
 
 def _match(value, names): return str(value or "").strip().lower() in {str(x or "").strip().lower() for x in names}
 def build_opportunities_from_discovery(workspace_id="default", discovery_id=None, hypothesis_run_id=None, include_existing=True):
-    dr=get_discovery_registry(); discovery=dr.get_category_discovery(discovery_id) if discovery_id else (dr.list_category_discoveries(workspace_id,limit=1) or [None])[0]; hyp=dr.get_product_hypothesis_run(hypothesis_run_id) if hypothesis_run_id else (dr.list_product_hypothesis_runs(workspace_id, discovery.discovery_id if discovery else None,1) or [None])[0]
+    dr=get_discovery_registry(); discovery=dr.get_category_discovery(discovery_id) if discovery_id else (dr.list_category_discoveries(workspace_id,limit=1) or [None])[0]
+    if discovery is not None and discovery.workspace_id != workspace_id: discovery = None  # another workspace's id is an unknown id
+    hyp=dr.get_product_hypothesis_run(hypothesis_run_id) if hypothesis_run_id else (dr.list_product_hypothesis_runs(workspace_id, discovery.discovery_id if discovery else None,1) or [None])[0]
+    if hyp is not None and hyp.workspace_id != workspace_id: hyp = None  # another workspace's id is an unknown id
     gaps=[]; rr=get_refinement_registry()
     for analysis in rr.list_gap_analyses(workspace_id,500): gaps.extend(analysis.gaps)
     plans=get_acquisition_registry().list_plans(workspace_id,limit=500); profiles=get_calibration_registry().list_profiles(workspace_id,limit=500); reports=get_report_registry().list_reports(workspace_id,limit=500); registry=get_opportunity_registry(); result=[]

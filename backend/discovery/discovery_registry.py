@@ -16,11 +16,16 @@ class DiscoveryRegistry:
         self.path = Path(path or os.getenv("MARKETOS_DISCOVERY_STATE", "state/discovery_registry.json"))
         self.evidence: dict[str, EvidenceRecord] = {}; self.categories: dict[str, CategoryDiscoveryRun] = {}; self.hypotheses: dict[str, ProductHypothesisRun] = {}; self._lock = threading.RLock(); self.load()
     def register_evidence(self, records: list[EvidenceRecord]) -> list[EvidenceRecord]:
-        for record in records: self.evidence[record.evidence_id] = record
+        for record in records: self.evidence[self._evidence_key(record)] = record
         self.save(); return records
+    def _evidence_key(self, record: EvidenceRecord) -> str:
+        # Evidence ids are content hashes, so two workspaces loading one file produce the same id. Each keeps its own record.
+        workspace_id = str(record.provenance.get("workspace_id") or ""); current = self.evidence.get(record.evidence_id)
+        holder = str(current.provenance.get("workspace_id") or "") if current else ""
+        return record.evidence_id if holder in ("", workspace_id) else f"{workspace_id}:{record.evidence_id}"
     def get_evidence(self, evidence_id: str) -> EvidenceRecord | None: return self.evidence.get(evidence_id)
-    def list_evidence(self, source_name: str | None = None, entity_type: str | None = None, signal_type: str | None = None, limit: int = 100, source_type: str | None = None, entity_name: str | None = None, workspace_id: str | None = None) -> list[EvidenceRecord]:
-        return list([record for record in self.evidence.values() if (source_name is None or record.source_name == source_name) and (source_type is None or record.source_type == source_type) and (entity_type is None or record.entity_type == entity_type) and (signal_type is None or record.signal_type == signal_type) and (entity_name is None or record.entity_name.lower() == entity_name.lower()) and (workspace_id is None or not record.provenance.get("workspace_id") or str(record.provenance.get("workspace_id")) == workspace_id)])[:max(0, min(int(limit), 1000))]
+    def list_evidence(self, source_name: str | None = None, entity_type: str | None = None, signal_type: str | None = None, limit: int = 100, source_type: str | None = None, entity_name: str | None = None, workspace_id: str | None = None, include_unlabelled: bool = True) -> list[EvidenceRecord]:
+        return list([record for record in self.evidence.values() if (source_name is None or record.source_name == source_name) and (source_type is None or record.source_type == source_type) and (entity_type is None or record.entity_type == entity_type) and (signal_type is None or record.signal_type == signal_type) and (entity_name is None or record.entity_name.lower() == entity_name.lower()) and (workspace_id is None or (include_unlabelled and not record.provenance.get("workspace_id")) or str(record.provenance.get("workspace_id")) == workspace_id)])[:max(0, min(int(limit), 1000))]
     def register_category_discovery(self, run: CategoryDiscoveryRun) -> CategoryDiscoveryRun: self.categories[run.discovery_id] = run; self.save(); return run
     def get_category_discovery(self, discovery_id: str) -> CategoryDiscoveryRun | None: return self.categories.get(discovery_id)
     def list_category_discoveries(self, workspace_id: str | None = None, status: str | None = None, limit: int = 50) -> list[CategoryDiscoveryRun]: return list([run for run in self.categories.values() if (workspace_id is None or run.workspace_id == workspace_id) and (status is None or run.status == status)])[:max(0, min(int(limit), 500))]

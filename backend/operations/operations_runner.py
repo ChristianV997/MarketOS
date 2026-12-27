@@ -15,7 +15,7 @@ def _sync(name: str, obj: Any) -> dict[str, Any]:
         from backend.obsidian import sync as obsidian_sync
         return getattr(obsidian_sync, name)(obj)
     except Exception as exc:
-        return {"status": "warning", "warnings": [f"obsidian_sync_failed: {exc}"]}
+        return {"status": "warning", "warnings": [f"obsidian_sync_failed: {type(exc).__name__}"]}
 
 
 def create_operating_plan_cycle(

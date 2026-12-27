@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from backend.identity.workspaces import WorkspaceAccess
+
 ROOT = Path(__file__).resolve().parents[2]
 CANARY = "private-path-and-token-canary"
 OWNED = (
@@ -14,6 +16,7 @@ OWNED = (
     "api/routes/operations.py", "api/routes/simulation.py", "api/routes/stack.py",
     "api/routes/tiktok.py", "backend/api.py", "backend/sidecars/browser_use_api.py",
 )
+OPERATOR = WorkspaceAccess("issuer", "subject", "workspace", "internal", "Workspace")
 
 
 def test_owned_handlers_do_not_reflect_caught_exceptions():
@@ -87,8 +90,18 @@ def test_operations_failure_stays_failed(monkeypatch):
     from api.routes import operations
 
     monkeypatch.setattr(operations, "create_operating_plan_cycle", _fail)
-    result = operations.create_plan({})
+    result = operations.create_plan({}, OPERATOR)
     assert result == {"status": "failed", "errors": ["internal_error"]}
+    assert CANARY not in json.dumps(result)
+
+
+def test_operations_note_sync_failure_names_only_the_error_type(monkeypatch):
+    from backend.obsidian import sync
+    from backend.operations.operations_runner import _sync
+
+    monkeypatch.setattr(sync, "sync_progress_snapshot_note", _fail)
+    result = _sync("sync_progress_snapshot_note", object())
+    assert result["status"] == "warning"
     assert CANARY not in json.dumps(result)
 
 
@@ -174,7 +187,7 @@ def _observability_traces():
 def _operations_plan():
     from api.routes import operations
 
-    return operations, "create_operating_plan_cycle", lambda: operations.create_plan({})
+    return operations, "create_operating_plan_cycle", lambda: operations.create_plan({}, OPERATOR)
 
 
 def _simulation_report():

@@ -48,6 +48,7 @@ def run_refinement_cycle(workspace_id="default", discovery_id=None, hypothesis_r
 
 def run_import_refine_compare(workspace_id="default", import_paths=None, parser_type_by_path=None, source_name_by_path=None, baseline_discovery_id=None, max_categories=10, max_hypotheses=20):
     before = get_discovery_registry().get_category_discovery(baseline_discovery_id) if baseline_discovery_id else None
+    if before is not None and before.workspace_id != workspace_id: before = None  # another workspace's id is an unknown id
     result = run_market_discovery(workspace_id=workspace_id, import_paths=import_paths or [], parser_type_by_path=parser_type_by_path, source_name_by_path=source_name_by_path, max_categories=max_categories, max_hypotheses=max_hypotheses, run_validation_services=False)
     current = get_discovery_registry().get_category_discovery(result.get("discovery", {}).get("discovery_id", ""))
     comparison = compare_category_discoveries(before, current, workspace_id) if current else None

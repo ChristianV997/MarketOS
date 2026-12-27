@@ -28,7 +28,6 @@ Import paths are restricted to approved project roots and are capped by row/file
 
 ```json
 {
-  "workspace_id": "default",
   "imports": [{
     "input_path": "tests/fixtures/evidence_imports/supplier_catalog_sample.csv",
     "parser_type": "supplier_catalog_csv",

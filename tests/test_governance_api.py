@@ -18,7 +18,7 @@ def test_governance_routes_return_safe_json(monkeypatch, tmp_path):
     monkeypatch.setattr(governance_registry, "_singleton", GovernanceRegistry(tmp_path / "gov.json"))
     with TestClient(backend_api.app) as client:
         assert client.post("/api/organization/bootstrap-defaults").status_code == 200
-        response = client.post("/api/governance/run-loop", json={"objective": "x", "department": "product", "service": "unknown", "workspace_id": "w"})
+        response = client.post("/api/governance/run-loop", json={"objective": "x", "department": "product", "service": "unknown", "workspace_id": "ws_synthetic"})
         assert response.status_code == 200
         assert response.json()["status"] == "blocked"
         assert client.get("/api/governance/service-contracts").status_code == 200
