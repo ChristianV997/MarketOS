@@ -14,6 +14,9 @@ import pytest
 
 _TEST_STATE_DIR = tempfile.mkdtemp(prefix="marketos_test_state_")
 os.environ["MARKETOS_STATE_DIR"] = _TEST_STATE_DIR
+# The workflow journal reads STATE_DIR instead. Without this, every xdist worker
+# appends to the checkout's own state/ and reads the other workers' entries.
+os.environ["STATE_DIR"] = _TEST_STATE_DIR
 os.environ["PATTERNSTORE_PATH"] = os.path.join(_TEST_STATE_DIR, "patternstore.json")
 # Disable the discovery signal cache: the temp state dir is session-scoped, so
 # a nonzero TTL would leak one test's (monkeypatched) signals into the next.
