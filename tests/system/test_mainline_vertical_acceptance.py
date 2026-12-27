@@ -8,6 +8,9 @@ scenario and each security boundary in the emitted report.
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -33,7 +36,13 @@ EXPECTED_REPLAY_HASH_DIGESTS = {
 
 
 @pytest.fixture(scope="module")
-def report() -> dict:
+def checkout(tmp_path_factory):
+    """A private, clean checkout of the commit under test.
+
+    The acceptance command needs a clean worktree for its whole run, but it and
+    other tests briefly create files inside the repository. In the shared
+    checkout, pytest-xdist workers therefore failed each other by timing alone.
+    """
     refs = (
         acceptance._git_value("rev-parse", "HEAD"),
         acceptance._git_value("rev-parse", "origin/main"),
@@ -41,8 +50,31 @@ def report() -> dict:
     )
     if not acceptance._is_mainline_identity(*refs):
         pytest.skip("mainline acceptance is not applicable outside exact refreshed origin/main")
-    result = acceptance.run_acceptance()
+    path = tmp_path_factory.mktemp("mainline-acceptance") / "checkout"
+    git = ["git", "-C", str(acceptance.ROOT), "worktree"]
+    subprocess.run([*git, "add", "--detach", str(path), refs[0]], check=True, capture_output=True)
+    try:
+        yield path
+    finally:
+        subprocess.run([*git, "remove", "--force", str(path)], check=False, capture_output=True)
+
+
+@pytest.fixture(scope="module")
+def report(checkout: Path) -> dict:
+    completed = subprocess.run(
+        [sys.executable, "scripts/ai/run_mainline_vertical_acceptance.py", "--json"],
+        cwd=checkout,
+        env={**os.environ, "PYTHONPATH": str(checkout)},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=300,
+        check=False,
+    )
+    assert completed.stdout, completed.stderr
+    result = json.loads(completed.stdout)
     assert result["status"] == "passed", result
+    assert completed.returncode == 0
     return result
 
 
@@ -298,8 +330,9 @@ def test_all_mutation_controls_are_false_and_worktree_fingerprint_is_stable(repo
     assert report["safety"]["evidence_mode"] == "fixture_and_simulated_or_planned_only"
 
 
-def test_acceptance_report_does_not_echo_the_local_filesystem_path(report: dict):
+def test_acceptance_report_does_not_echo_the_local_filesystem_path(report: dict, checkout: Path):
     rendered = json.dumps(report, sort_keys=True)
+    assert str(checkout) not in rendered
     assert str(Path(__file__).resolve().parents[2]) not in rendered
     assert "credentials" in rendered
     assert "client-workspace-redaction-v1" in rendered
