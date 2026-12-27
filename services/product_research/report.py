@@ -28,9 +28,13 @@ def render_product_audit_markdown(result: ProductAuditResult) -> str:
             "product": result.product_name,
             "category": result.category,
             "recommendation": result.recommendation,
+            **({"warning": " ".join(result.warnings)} if result.warnings else {}),
         }},
         {"heading": "Validation", "body": result.validation},
-        {"heading": "Supplier", "body": result.supplier or {"status": "no supplier found"}},
+        {"heading": "Supplier", "body": result.supplier or {
+            "status": "no live supplier data"
+            if "supplier_quote" in result.validation.get("simulated_inputs", ()) else "no supplier found",
+        }},
         {"heading": "Pricing", "body": result.pricing},
         {"heading": "Discovery Context", "body": result.discovery},
         {"heading": "Data Provenance (real vs mock)", "body": result.data_provenance},

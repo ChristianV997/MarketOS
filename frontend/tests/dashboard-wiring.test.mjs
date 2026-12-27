@@ -114,3 +114,13 @@ test("sample campaign rows are labelled as samples, never as tracked campaigns",
   assert.ok(!real.includes("Sample"));
   assert.ok(real.includes("Active Campaigns"));
 });
+
+test("the product audit form says when an audit gave no verdict", async () => {
+  const { AuditWarnings } = await importSrc("pages/Services.tsx");
+  const html = (response) => ReactDOMServer.renderToStaticMarkup(React.createElement(AuditWarnings, { response }));
+  const shown = html({ result: { recommendation: "no_live_data", warnings: ["The product was not evaluated."] } });
+  assert.match(shown, /No verdict: live data is missing/);
+  assert.match(shown, /The product was not evaluated\./);
+  assert.equal(html({ result: { recommendation: "green", warnings: [] } }), "");
+  assert.equal(html(undefined), "");
+});

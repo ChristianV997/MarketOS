@@ -34,7 +34,14 @@ your own store, or a client vetting a product idea before committing budget.
 
 **Outputs**: `ProductAuditResult` — discovery context, validation verdict
 (green/yellow/red), supplier quote, pricing breakdown, data provenance,
-`status`.
+`status`, `warnings`.
+
+**No live data**: while supplier quotes (`SUPPLIERS_DRY_RUN`, the default) or
+competitor ads (`ADLIB_DRY_RUN`, the default) are simulated, and when a live
+call fails, those figures are generated from the product name. The audit then
+returns recommendation `no_live_data` and status `needs_live_data`, leaves out
+every figure derived from the simulated input, and says so in `warnings`.
+`validation.simulated_inputs` names the inputs.
 
 **CLI**: `python -m marketos.cli services product-audit --product "NAME" --category CAT [--price P] [--workspace W] [--json]`
 

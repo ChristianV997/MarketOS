@@ -27,7 +27,7 @@ class TestProductAuditStructure:
 
         assert isinstance(result, ProductAuditResult)
         assert result.product_name == "Widget"
-        assert result.recommendation in ("green", "yellow", "red", "unknown")
+        assert result.recommendation == "no_live_data"  # suppliers and ad library default to dry-run
         assert envelope.service_name == "product_research"
         assert envelope.status == "completed"
 
@@ -88,3 +88,67 @@ class TestProductAuditNeverRaises:
         result, envelope = run_product_audit("Widget")
         assert isinstance(result, ProductAuditResult)
         assert envelope.status == "completed"
+
+
+def _supplier(*_args, **_kwargs):
+    from backend.validation.suppliers import SupplierQuote
+    return SupplierQuote("cjdropshipping", "cj_1", "Widget", cost=8.0, shipping=2.0,
+                         fulfillment_days=7, reliability=0.9)
+
+
+def _live_ads(*_args, **_kwargs):
+    return [{"advertiser": "Real Shop", "body": "", "spend_upper": 10.0, "impressions_upper": 100.0}], False
+
+
+class TestSimulatedInputsGiveNoVerdict:
+    def test_an_invented_product_is_not_graded(self):
+        from services.product_research.report import render_product_audit_markdown
+
+        result, envelope = run_product_audit("zzqx nonexistent thing 99")
+
+        assert result.recommendation == result.validation["recommendation"] == "no_live_data"
+        assert result.status == "needs_live_data"
+        assert result.validation["simulated_inputs"] == ["supplier_quote", "competitor_ads"]
+        assert result.validation["confidence"] is None
+        assert result.validation["ready_for_creation"] is False
+        assert result.supplier is None and result.pricing == {}
+        for figure in ("margin", "competition", "supplier", "suggested_price"):
+            assert result.validation[figure] is None
+        assert "gives no verdict" in result.warnings[0]
+        assert "gives no verdict" in render_product_audit_markdown(result)
+        assert envelope.status == "completed"
+
+    def test_comparables_carry_no_simulated_competition(self):
+        result, _ = run_product_audit("Widget")
+        for item in result.discovery["comparables"]:
+            assert item["market_saturation"] is None and item["opportunity_score"] is None
+
+    def test_a_live_quote_is_kept_when_only_the_ad_data_is_simulated(self, monkeypatch):
+        monkeypatch.setattr("backend.validation.validator.find_best_supplier", _supplier)
+        result, _ = run_product_audit("Widget")
+
+        assert result.recommendation == "no_live_data"
+        assert result.validation["simulated_inputs"] == ["competitor_ads"]
+        assert result.supplier["cost"] == 8.0 and result.pricing
+        assert result.validation["competition"] is None
+
+    def test_live_inputs_still_produce_a_verdict(self, monkeypatch):
+        monkeypatch.setattr("backend.validation.validator.find_best_supplier", _supplier)
+        monkeypatch.setattr("backend.discovery.ad_intelligence.search_ads_with_source", _live_ads)
+        result, _ = run_product_audit("Widget")
+
+        assert result.recommendation in ("green", "yellow", "red")
+        assert result.warnings == [] and result.status == "ready_for_client_service"
+
+    def test_a_failed_live_quote_is_marked_simulated(self, monkeypatch):
+        from backend.validation import suppliers
+
+        client = suppliers._CLIENTS[0]
+        monkeypatch.setattr(suppliers, "_DRY_RUN", False)
+        monkeypatch.setattr(client, "is_configured", lambda: True, raising=False)
+
+        def _down(_name):
+            raise RuntimeError("supplier unavailable")
+
+        monkeypatch.setattr(client, "_live_quote", _down, raising=False)
+        assert client.quote("Widget").simulated is True

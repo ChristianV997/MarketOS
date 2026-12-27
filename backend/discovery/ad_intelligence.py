@@ -31,18 +31,26 @@ def _stable_int(seed: str, lo: int, hi: int) -> int:
 
 
 def search_ads(keyword: str, country: str = "US", limit: int = 25) -> list[dict[str, Any]]:
+    """The ads from ``search_ads_with_source``, without saying whether they are simulated."""
+    return search_ads_with_source(keyword, country, limit)[0]
+
+
+def search_ads_with_source(
+    keyword: str, country: str = "US", limit: int = 25
+) -> tuple[list[dict[str, Any]], bool]:
     """Search active competitor ads for a keyword via the Meta Ad Library.
 
-    Returns a list of {advertiser, body, spend_upper, impressions_upper}.
+    Returns ``(ads, simulated)``; each ad is {advertiser, body, spend_upper, impressions_upper}.
+    ``simulated`` is separate from the ads because the mock may return none.
     Fail-silent: any API problem returns the deterministic mock so callers
     always get a usable (if approximate) competition picture.
     """
     if not _DRY_RUN and os.getenv("META_ACCESS_TOKEN"):
         try:
-            return _live_search(keyword, country, limit)
+            return _live_search(keyword, country, limit), False
         except Exception as exc:
             _log.debug("adlib_search_failed keyword=%s error=%s", keyword, exc)
-    return _mock_search(keyword, limit)
+    return _mock_search(keyword, limit), True
 
 
 def _live_search(keyword: str, country: str, limit: int) -> list[dict[str, Any]]:
@@ -94,8 +102,9 @@ def competition_summary(keyword: str, country: str = "US") -> dict[str, Any]:
 
     market_saturation ∈ [0, 1]: distinct advertisers / saturation ceiling.
     difficulty: easy (<0.3), medium (0.3–0.6), hard (>0.6).
+    simulated: True when the ads were generated from the keyword, not found.
     """
-    ads = search_ads(keyword, country=country)
+    ads, simulated = search_ads_with_source(keyword, country=country)
     advertisers = {a["advertiser"] for a in ads if a.get("advertiser")}
     competitor_count = len(advertisers)
     total_spend = sum(a.get("spend_upper", 0.0) for a in ads)
@@ -111,4 +120,5 @@ def competition_summary(keyword: str, country: str = "US") -> dict[str, Any]:
         "avg_spend_upper": round(total_spend / competitor_count, 2) if competitor_count else 0.0,
         "market_saturation": round(saturation, 2),
         "difficulty": difficulty,
+        "simulated": simulated,
     }

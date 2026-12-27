@@ -19,6 +19,7 @@ from .schemas import ProductAuditResult
 _log = logging.getLogger(__name__)
 
 SERVICE_NAME = "product_research"
+NO_LIVE_DATA = "no_live_data"
 
 
 def _default_workspace() -> ClientWorkspace:
@@ -34,6 +35,39 @@ def pricing_breakdown(landed_cost: float, *, second_target_margin_pct: float = 2
         "target_margin_pct": second_target_margin_pct,
         "suggested_price": suggest_retail_price(landed_cost, target_net_margin_pct=second_target_margin_pct),
     }
+
+
+def _withhold_simulated(validation: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """Drop the verdict, and every figure derived from simulated inputs, from an audit.
+
+    Suppliers and the ad library answer with figures generated from the product name when they
+    are not live. Those keep the dry-run pipelines working, but in an audit they would grade a
+    product that nobody looked up. Figures from an input that was live are kept.
+    """
+    simulated = validation.get("simulated_inputs") or []
+    if not simulated:
+        return validation, []
+    withheld = {
+        **validation,
+        "recommendation": NO_LIVE_DATA,
+        "confidence": None,
+        "ready_for_creation": False,
+        "risk_flags": [],
+        "similar_past_products": [],
+    }
+    if "supplier_quote" in simulated:
+        withheld.update(supplier=None, margin=None, suggested_price=None)
+    if "competitor_ads" in simulated:
+        withheld["competition"] = None
+    missing = " or ".join(name.replace("_", " ") for name in simulated)
+    return withheld, [f"No live {missing} data, so this audit gives no verdict. The product was not evaluated."]
+
+
+def _without_simulated_competition(comparable: dict[str, Any]) -> dict[str, Any]:
+    if not comparable.get("competition_simulated"):
+        return comparable
+    return {**comparable, "market_saturation": None, "competitor_count": None,
+            "competition_difficulty": None, "opportunity_score": None}
 
 
 def run_product_audit(
@@ -71,13 +105,14 @@ def run_product_audit(
     except Exception as exc:  # noqa: BLE001 — never abort the audit
         _log.warning("product_audit_validation_failed product=%s error=%s", product_name, exc)
         validation = {"product": product_name, "recommendation": "red", "risk_flags": ["validation_error"]}
+    validation, warnings = _withhold_simulated(validation)
 
     discovery: dict[str, Any] = {"comparables": []}
     try:
         from backend.discovery import discover_products
         from backend.discovery.trend_history import trend_history
         comparables = discover_products(limit=10)
-        discovery["comparables"] = comparables
+        discovery["comparables"] = [_without_simulated_competition(item) for item in comparables]
         discovery["trend_stats"] = trend_history.get_trend_stats(product_name)
     except Exception as exc:  # noqa: BLE001
         _log.debug("product_audit_discovery_context_failed product=%s error=%s", product_name, exc)
@@ -98,7 +133,7 @@ def run_product_audit(
             _log.debug("product_audit_pricing_failed error=%s", exc)
 
     from services.status import commercial_status
-    status = commercial_status(workspace=workspace)  # no external credentials/live data needed
+    status = commercial_status(workspace=workspace, requires_live_data=bool(warnings))
 
     category_mapping_evidence: dict[str, Any] | None = None
     try:
@@ -119,6 +154,7 @@ def run_product_audit(
         dry_run=workspace.dry_run_default,
         status=status,
         category_mapping_evidence=category_mapping_evidence,
+        warnings=warnings,
     )
 
     try:
