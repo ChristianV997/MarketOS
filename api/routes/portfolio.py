@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
+from api.routes.event_access import event_read_gate
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(event_read_gate)])
 logger = logging.getLogger(__name__)
 
 

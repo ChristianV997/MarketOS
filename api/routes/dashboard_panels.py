@@ -26,7 +26,7 @@ def ajo_apply(campaign_id: str, action: str, budget_multiplier: float = 1.5):
         return {"error": "AJO action failed", "campaign_id": campaign_id}
 
 
-@router.get("/campaigns")
+@router.get("/campaigns", dependencies=[Depends(event_read_gate)])
 def campaigns():
     """Campaign performance table with ROAS, spend, status, and geo filters."""
     rows = _core._state.event_log.rows
@@ -66,7 +66,7 @@ def campaign_override(campaign_id: str, action: str):
     return {"campaign_id": campaign_id, "status": action, "overridden": True}
 
 
-@router.get("/creatives")
+@router.get("/creatives", dependencies=[Depends(event_read_gate)])
 def creatives():
     """Creative performance: hooks ranking, clip ROAS, sequence performance, variant leaderboard."""
     rows = _core._state.event_log.rows
@@ -92,7 +92,7 @@ def creatives():
     return payload
 
 
-@router.get("/risk")
+@router.get("/risk", dependencies=[Depends(event_read_gate)])
 def risk():
     """Risk monitoring panel: alerts, drawdown, anomaly flags, system health."""
     state = _core._state
@@ -165,7 +165,7 @@ def risk():
     }
 
 
-@router.get("/geo")
+@router.get("/geo", dependencies=[Depends(event_read_gate)])
 def geo():
     """Geo performance: ROAS per country, spend distribution, expansion status."""
     rows = _core._state.event_log.rows
@@ -184,7 +184,7 @@ def geo():
     return result
 
 
-@router.get("/accounts")
+@router.get("/accounts", dependencies=[Depends(event_read_gate)])
 def accounts():
     """Account health: status, spend per account, risk flags."""
     return [dict(a, sample=True) for a in _core._MOCK_ACCOUNTS]

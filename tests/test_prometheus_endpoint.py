@@ -9,6 +9,11 @@ import pytest
 
 from backend.api import app
 
+@pytest.fixture(autouse=True)
+def _signed_in(sign_in_operator):
+    sign_in_operator(app)
+
+
 
 def test_prometheus_metrics_endpoint_exposes_text_format():
     pytest.importorskip("prometheus_client", reason="Prometheus exposition is an optional runtime capability")

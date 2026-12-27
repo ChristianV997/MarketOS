@@ -5,11 +5,12 @@ import os
 import time
 from datetime import datetime, timezone
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 
 from backend import api as _core
 from backend.runtime.deployment_status import mvp_deployment_status
+from api.routes.event_access import event_read_gate
 
 router = APIRouter()
 
@@ -44,7 +45,7 @@ def ready():
     return {"ready": True, "mvp": _mvp_deployment_status()}
 
 
-@router.get("/status")
+@router.get("/status", dependencies=[Depends(event_read_gate)])
 def status():
     """Lightweight status snapshot for polling."""
     uptime = round(time.time() - _core._started_at, 1)

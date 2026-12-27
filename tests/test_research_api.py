@@ -11,10 +11,11 @@ from backend.research import TrendRecordStore
 
 
 @pytest.fixture
-def client(monkeypatch, tmp_path):
+def client(monkeypatch, tmp_path, sign_in_operator):
     monkeypatch.setenv("RESEARCH_DB_PATH", str(tmp_path / "research.db"))
     app = FastAPI()
     app.include_router(router)
+    sign_in_operator(app)
     return TestClient(app)
 
 

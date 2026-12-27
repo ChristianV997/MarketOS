@@ -6,12 +6,18 @@ import json
 import threading
 from pathlib import Path
 
+import pytest
 from fastapi import FastAPI
 
 from api.routes.discovery import router
 
 app = FastAPI()
 app.include_router(router)
+
+@pytest.fixture(autouse=True)
+def _signed_in(sign_in_operator):
+    sign_in_operator(app)
+
 
 FIXTURE = "tests/fixtures/evidence_imports/supplier_catalog_sample.csv"
 MARKER = "zz-surface-canary-1844"

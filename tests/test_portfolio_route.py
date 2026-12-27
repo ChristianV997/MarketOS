@@ -16,7 +16,7 @@ from api.routes import portfolio as portfolio_routes
 
 
 def test_portfolio_failure_is_unavailable_without_reflecting_exception(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    sign_in_operator, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     portfolio_engine = types.ModuleType("backend.decision.portfolio_engine")
 
@@ -41,6 +41,7 @@ def test_portfolio_failure_is_unavailable_without_reflecting_exception(
 
     app = FastAPI()
     app.include_router(portfolio_routes.router)
+    sign_in_operator(app)
     response = TestClient(app).get("/portfolio")
     assert response.status_code == 503
     assert response.json() == {
@@ -67,7 +68,7 @@ def test_portfolio_success_schema_is_unchanged(monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_opportunities_failure_is_unavailable_and_bounded(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    sign_in_operator, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     def fail(*_args, **_kwargs):
         raise RuntimeError("/private/server/path")
@@ -123,6 +124,7 @@ def test_opportunities_failure_is_unavailable_and_bounded(
 
     app = FastAPI()
     app.include_router(portfolio_routes.router)
+    sign_in_operator(app)
     response = TestClient(app).get("/opportunities?limit=100")
     assert response.status_code == 503
     assert response.json() == {

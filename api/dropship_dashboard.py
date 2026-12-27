@@ -121,7 +121,7 @@ def _without_message(entry: Any) -> Any:
 # ── health and status ─────────────────────────────────────────────────────────
 
 
-@router.get("/status")
+@router.get("/status", dependencies=[Depends(event_read_gate)])
 async def get_status() -> dict:
     """System health and configuration status."""
     from backend.config import list_configured_services, is_dry_run
@@ -512,7 +512,7 @@ async def get_calibration_report() -> dict:
         return _safe_error("calibration_failed", exc=exc)
 
 
-@router.get("/signal-cache")
+@router.get("/signal-cache", dependencies=[Depends(event_read_gate)])
 async def get_signal_cache_status() -> dict:
     """Discovery signal cache freshness."""
     try:
@@ -523,7 +523,7 @@ async def get_signal_cache_status() -> dict:
         return _safe_error("signal_cache_failed", exc=exc)
 
 
-@router.get("/discovery/sources")
+@router.get("/discovery/sources", dependencies=[Depends(event_read_gate)])
 async def get_discovery_sources_status() -> dict:
     """Health of every registered discovery/market-research data source.
 
@@ -541,7 +541,7 @@ async def get_discovery_sources_status() -> dict:
 # ── credentials and config ────────────────────────────────────────────────────
 
 
-@router.get("/config/services")
+@router.get("/config/services", dependencies=[Depends(event_read_gate)])
 async def get_configured_services() -> dict:
     """List configured services and their status."""
     from backend.config import list_configured_services

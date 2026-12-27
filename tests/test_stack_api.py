@@ -13,9 +13,10 @@ def _isolated(monkeypatch, tmp_path):
 
 
 @pytest.fixture
-def client():
+def client(sign_in_operator):
     app = FastAPI()
     app.include_router(router)
+    sign_in_operator(app)
     return TestClient(app)
 
 

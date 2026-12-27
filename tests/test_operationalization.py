@@ -252,9 +252,10 @@ def test_signal_engine_has_youtube_source():
 
 # ── /opportunities endpoint ───────────────────────────────────────────────────
 
-def test_opportunities_endpoint_structure(offline_signals):
+def test_opportunities_endpoint_structure(offline_signals, sign_in_operator):
     from fastapi.testclient import TestClient
     from backend.api import app
+    sign_in_operator(app)
     client = TestClient(app)
     resp = client.get("/opportunities?limit=5")
     assert resp.status_code == 200
@@ -264,9 +265,10 @@ def test_opportunities_endpoint_structure(offline_signals):
     assert isinstance(data["opportunities"], list)
 
 
-def test_opportunities_each_has_required_fields(offline_signals):
+def test_opportunities_each_has_required_fields(offline_signals, sign_in_operator):
     from fastapi.testclient import TestClient
     from backend.api import app
+    sign_in_operator(app)
     client = TestClient(app)
     resp = client.get("/opportunities?limit=5")
     data = resp.json()
@@ -277,9 +279,10 @@ def test_opportunities_each_has_required_fields(offline_signals):
         assert not missing, f"opportunity missing fields: {missing}"
 
 
-def test_opportunities_sorted_by_action_priority(offline_signals):
+def test_opportunities_sorted_by_action_priority(offline_signals, sign_in_operator):
     from fastapi.testclient import TestClient
     from backend.api import app
+    sign_in_operator(app)
     client = TestClient(app)
     resp = client.get("/opportunities?limit=10")
     data = resp.json()

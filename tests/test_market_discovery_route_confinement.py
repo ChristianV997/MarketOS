@@ -19,6 +19,11 @@ from pathlib import Path
 import pytest
 
 from backend.api import app
+
+@pytest.fixture(autouse=True)
+def _signed_in(sign_in_operator):
+    sign_in_operator(app)
+
 from backend.discovery.local_dataset import load_local_evidence_dataset
 
 REPO = Path(__file__).resolve().parents[1]

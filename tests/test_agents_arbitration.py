@@ -227,8 +227,9 @@ class TestTotality:
 
 
 class TestAgentsEndpointIntegration:
-    def test_agents_endpoint_includes_arbitrated_decision(self):
+    def test_agents_endpoint_includes_arbitrated_decision(self, sign_in_operator):
         from backend.api import app
+        sign_in_operator(app)
         client = TestClient(app)
         resp = client.get("/agents")
         assert resp.status_code == 200

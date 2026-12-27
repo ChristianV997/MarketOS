@@ -17,7 +17,8 @@ PROFILE_CREATE = "client_profile:create"
 PROFILE_UPDATE = "client_profile:update"
 CREDENTIAL_WRITE = "setup_credential:write"
 CREDENTIAL_TEST = "setup_credential:test"
-# The canonical event spine is internal operator evidence; client viewers never read or write it.
+# The canonical event spine is internal operator evidence; client viewers never read or write it. The read
+# permission also covers every other operator read: dashboard, runtime, discovery, governance and planning data.
 CANONICAL_EVENT_READ = "canonical_event:read"
 CANONICAL_EVENT_WRITE = "canonical_event:write"
 # Operator runtime controls: manual cycles, background runner pause/resume, global kill-switch.
@@ -26,7 +27,8 @@ RUNTIME_CONTROL_WRITE = "runtime_control:write"
 COMMERCE_EXECUTION_WRITE = "commerce_execution:write"
 EVENT_STREAM_READ = "event_stream:read"
 # Intelligence runs: one permission per domain, so a grant covers only its own routes. A run persists analysis
-# state or reads internal evidence; none of them makes an outbound network or provider call.
+# state or reads internal evidence. INTELLIGENCE_RUN also covers discovery, governance, planning, optimization and
+# service-module runs; a service run can request supplier quotes or ads where an operator turned dry-run off.
 INTELLIGENCE_RUN = "intelligence:run"
 CREATIVE_INTELLIGENCE_RUN = "creative_intelligence:run"
 COMMERCIAL_INTELLIGENCE_RUN = "commercial_intelligence:run"

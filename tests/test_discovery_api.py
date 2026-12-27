@@ -65,7 +65,8 @@ def _ready_opportunity_fixture() -> dict:
     return payload
 
 
-def test_discovery_api_fixture_and_cap():
+def test_discovery_api_fixture_and_cap(sign_in_operator):
+    sign_in_operator(app)
     client = TestClient(app)
     path = str(Path(__file__).parent / "fixtures" / "market_evidence_seed.json")
     response = client.post("/api/discovery/market-discovery", json={"dataset_paths": [path], "run_validation_services": False})

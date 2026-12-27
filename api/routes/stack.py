@@ -10,12 +10,13 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
 from services.reporting import json_safe
+from backend.identity.operator_gates import intelligence_run_gate
 
 _log = logging.getLogger(__name__)
-router = APIRouter(prefix="/api/stack")
+router = APIRouter(prefix="/api/stack", dependencies=[Depends(intelligence_run_gate)])
 
 
 def _resolve_workspace(name: str | None):

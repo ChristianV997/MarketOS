@@ -21,6 +21,7 @@ import { OperatorSessionControl } from "@/components/OperatorSessionControl";
 import { useWsStore } from "@/store/ws";
 import { useRuntimeStore } from "@/runtimeStore";
 import { useSnapshot } from "@/lib/api";
+import { AccessNotice } from "@/components/AccessNotice";
 import { cn } from "@/lib/utils";
 import { capturePageview } from "@/lib/posthog";
 import type { WsEvent } from "@/types";
@@ -59,12 +60,12 @@ export default function Shell() {
   const { connected, status: liveStatus } = useWebSocket(onMessage);
 
   const wsSnap    = useWsStore((s) => s.snapshot);
-  const { data: restSnap } = useSnapshot({ enabled: !(connected && wsSnap !== null) });
+  const { data: restSnap, error: snapError } = useSnapshot({ enabled: !(connected && wsSnap !== null) });
 
   const snap   = wsSnap ?? restSnap;
   const phase  = snap?.phase ?? "—";
   const cycles = snap?.cycle ?? 0;
-  const roas   = snap?.avg_roas ?? 0;
+  const roas   = snap?.avg_roas;
 
   const [drawerMode, setDrawerMode] = useState(readDrawerMode);
   const [navOpen, setNavOpen] = useState(false);
@@ -203,7 +204,9 @@ export default function Shell() {
               cycle <span className="text-zinc-300">{cycles.toLocaleString()}</span>
             </span>
             <span className="hidden min-[360px]:inline text-xs text-zinc-400 font-mono shrink-0">
-              ROAS <span className={roas >= 1.2 ? "text-emerald-400" : "text-red-400"}>{roas.toFixed(2)}×</span>
+              ROAS {roas == null
+                ? <span className="text-zinc-500">—</span>
+                : <span className={roas >= 1.2 ? "text-emerald-400" : "text-red-400"}>{roas.toFixed(2)}×</span>}
             </span>
           </div>
 
@@ -234,6 +237,7 @@ export default function Shell() {
           className="min-w-0 flex-1 overflow-auto outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
         >
           <OperatorJourneyBar pathname={location.pathname} />
+          {snap ? null : <AccessNotice error={snapError} />}
           <Outlet />
         </main>
       </div>

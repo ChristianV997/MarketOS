@@ -7,11 +7,12 @@ from agents.arbitration import arbitrate
 from backend import api as _core
 from backend.identity.operator_gates import runtime_control_gate
 from backend.identity.workspaces import WorkspaceAccess
+from api.routes.event_access import event_read_gate
 
 router = APIRouter()
 
 
-@router.get("/agents")
+@router.get("/agents", dependencies=[Depends(event_read_gate)])
 def agent_performance():
     """Agent performance panel: decisions, PnL, drift detection, and the
     arbitrated outcome (see agents.arbitration) of the four agents' input
@@ -53,7 +54,7 @@ def agent_performance():
     }
 
 
-@router.get("/risk/status")
+@router.get("/risk/status", dependencies=[Depends(event_read_gate)])
 def risk_engine_status():
     """Global risk engine status: kill-switch, daily spend, drawdown caps."""
     engine = _core._global_risk_engine

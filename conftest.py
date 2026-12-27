@@ -95,3 +95,25 @@ def live_approved(monkeypatch):
     from backend.risk import gate
 
     monkeypatch.setattr(gate, "live_action_approved", lambda: True)
+
+
+@pytest.fixture
+def sign_in_operator(monkeypatch):
+    """``sign_in_operator(app)`` opens the operator gates of ``app`` until the test ends.
+
+    For tests of what a route does for an authorized caller. That every route refuses anyone
+    else is covered by ``tests/identity/test_route_sign_in.py``.
+    """
+    from api.routes.event_access import event_read_gate
+    from backend.identity.operator_gates import intelligence_run_gate, runtime_control_gate
+    from backend.identity.workspaces import WorkspaceAccess
+
+    operator = WorkspaceAccess(
+        "https://issuer.test", "synthetic-operator", "ws_synthetic", "internal", "synthetic", "internal_operator",
+    )
+
+    def sign_in(app):
+        for gate in (event_read_gate, intelligence_run_gate, runtime_control_gate):
+            monkeypatch.setitem(app.dependency_overrides, gate, lambda: operator)
+
+    return sign_in

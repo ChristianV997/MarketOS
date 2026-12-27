@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
+from api.routes.event_access import event_read_gate
 
 _log = logging.getLogger(__name__)
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(event_read_gate)])
 
 
 @router.get("/simulation/scores")

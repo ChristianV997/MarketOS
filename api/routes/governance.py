@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Body, Query
+from fastapi import APIRouter, Body, Depends, Query
 
 from backend.governance.registry import get_governance_registry
 from backend.organization.planner_executor_reviewer import run_planner_executor_reviewer
@@ -10,34 +10,36 @@ from backend.organization.service_contract import get_service_contract_registry
 from backend.organization.portfolio_report import build_portfolio_report
 from backend.organization.report_registry import get_report_registry
 from backend.obsidian.sync import sync_portfolio_report_note
+from api.routes.event_access import event_read_gate
+from backend.identity.operator_gates import intelligence_run_gate
 
 router = APIRouter(prefix="/api/governance", tags=["governance"])
 
 
-@router.get("/proposals")
+@router.get("/proposals", dependencies=[Depends(event_read_gate)])
 def proposals(workspace_id: str | None = Query(default=None), status: str | None = Query(default=None)) -> dict:
     registry = get_governance_registry()
     return {"proposals": [p.to_dict() for p in registry.list_proposals(workspace_id, status)]}
 
 
-@router.get("/proposals/{proposal_id}")
+@router.get("/proposals/{proposal_id}", dependencies=[Depends(event_read_gate)])
 def proposal(proposal_id: str) -> dict:
     registry = get_governance_registry(); item = registry.get_proposal(proposal_id)
     if item is None: return {"status": "not_found", "proposal_id": proposal_id}
     return {"proposal": item.to_dict(), "decisions": [d.to_dict() for d in registry.list_decisions(proposal_id)]}
 
 
-@router.get("/proposals/{proposal_id}/decisions")
+@router.get("/proposals/{proposal_id}/decisions", dependencies=[Depends(event_read_gate)])
 def proposal_decisions(proposal_id: str) -> dict:
     return {"proposal_id": proposal_id, "decisions": [d.to_dict() for d in get_governance_registry().list_decisions(proposal_id)]}
 
 
-@router.get("/service-contracts")
+@router.get("/service-contracts", dependencies=[Depends(event_read_gate)])
 def service_contracts() -> dict:
     return {"services": [item.to_dict() for item in get_service_contract_registry().list()]}
 
 
-@router.get("/reports")
+@router.get("/reports", dependencies=[Depends(event_read_gate)])
 def reports(workspace_id: str | None = Query(default=None), service_name: str | None = Query(default=None), proposal_id: str | None = Query(default=None), experiment_id: str | None = Query(default=None), status: str | None = Query(default=None), limit: int = Query(default=50, ge=0, le=500)) -> dict:
     try:
         items = get_report_registry().list_reports(workspace_id, service_name, proposal_id, experiment_id, status, limit)
@@ -46,7 +48,7 @@ def reports(workspace_id: str | None = Query(default=None), service_name: str | 
         return {"status": "error", "error_type": type(exc).__name__, "error": "report_listing_failed", "reports": []}
 
 
-@router.get("/reports/{report_id}")
+@router.get("/reports/{report_id}", dependencies=[Depends(event_read_gate)])
 def report(report_id: str) -> dict:
     try:
         item = get_report_registry().get(report_id)
@@ -55,7 +57,7 @@ def report(report_id: str) -> dict:
         return {"status": "error", "error_type": type(exc).__name__, "error": "report_lookup_failed"}
 
 
-@router.post("/portfolio-report")
+@router.post("/portfolio-report", dependencies=[Depends(intelligence_run_gate)])
 def portfolio_report(payload: dict[str, Any] = Body(default_factory=dict)) -> dict:
     try:
         workspace_id = str(payload.get("workspace_id", "default"))
@@ -69,7 +71,7 @@ def portfolio_report(payload: dict[str, Any] = Body(default_factory=dict)) -> di
         return {"status": "error", "error_type": type(exc).__name__, "error": "portfolio_report_failed"}
 
 
-@router.get("/portfolio-reports")
+@router.get("/portfolio-reports", dependencies=[Depends(event_read_gate)])
 def portfolio_reports(workspace_id: str | None = Query(default=None), limit: int = Query(default=50, ge=0, le=500)) -> dict:
     try:
         items = get_report_registry().list_portfolio_reports(workspace_id, limit)
@@ -78,7 +80,7 @@ def portfolio_reports(workspace_id: str | None = Query(default=None), limit: int
         return {"status": "error", "error_type": type(exc).__name__, "error": "portfolio_report_listing_failed", "portfolio_reports": []}
 
 
-@router.get("/portfolio-reports/{portfolio_report_id}")
+@router.get("/portfolio-reports/{portfolio_report_id}", dependencies=[Depends(event_read_gate)])
 def portfolio_report_detail(portfolio_report_id: str) -> dict:
     try:
         item = get_report_registry().get_portfolio_report(portfolio_report_id)
@@ -87,7 +89,7 @@ def portfolio_report_detail(portfolio_report_id: str) -> dict:
         return {"status": "error", "error_type": type(exc).__name__, "error": "portfolio_report_lookup_failed"}
 
 
-@router.post("/proposals/{proposal_id}/transition")
+@router.post("/proposals/{proposal_id}/transition", dependencies=[Depends(intelligence_run_gate)])
 def transition_proposal(proposal_id: str, payload: dict[str, Any] = Body(default_factory=dict)) -> dict:
     try:
         registry = get_governance_registry(); item = registry.get_proposal(proposal_id)
@@ -99,7 +101,7 @@ def transition_proposal(proposal_id: str, payload: dict[str, Any] = Body(default
         return {"status": "error", "error_type": type(exc).__name__, "error": "proposal_transition_failed"}
 
 
-@router.post("/run-loop")
+@router.post("/run-loop", dependencies=[Depends(intelligence_run_gate)])
 def run_loop(payload: dict[str, Any] = Body(default_factory=dict)) -> dict:
     try:
         if not isinstance(payload, dict):
