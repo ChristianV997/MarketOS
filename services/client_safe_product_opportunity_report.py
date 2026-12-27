@@ -7,6 +7,7 @@ metadata and never accepts a workspace identifier as authority.
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import re
@@ -26,6 +27,7 @@ from evaluation.trustos.client_workspace_isolation import (
     _FORBIDDEN_VALUE_MARKERS,
     ClientWorkspaceEvidenceExport,
     ClientWorkspaceExportError,
+    check_workspace_leakage,
     export_client_evidence,
 )
 
@@ -54,15 +56,34 @@ _INTERNAL_MARKERS = tuple(
     for marker in _FORBIDDEN_VALUE_MARKERS
     if marker not in {"prompt", "formula", "heuristic", "strategy", "credential", "token", "cookie", "bearer "}
 ) + ("internal prompt", "internal strategy", "internal heuristic")
-# Other spellings of internal-only wording, relative path traversal and Python source. Kept narrow
-# so that ordinary product names ("Internal frame backpack") still pass.
-_INTERNAL_TEXT = re.compile(
-    r"(?i:\binternal[\s_-]+(?:note|notes|memo|only|prompt|strategy|heuristic|pricing|upsell|instruction"
-    r"|scoring|formula|margin)(?![a-z])|source[_-]code)"
-    r"""|(?:^|[\s=(\[{,:"'\\/])\.\.[\\/]"""
+# Separator variants of the internal phrases above. These name internal material,
+# not products, so they apply to every value.
+_INTERNAL_VALUE = re.compile(
+    r"(?i)(?:internal[_ -](?:prompt|scoring|formula|heuristic|strategy|pricing|upsell|instruction)"
+    r"|source[_ ]code|raw(?:[_ ]provider)?[_ ]payload|provider[_ ]response"
+    r"|cross[_ -]client|other[_ -]client|pricing[_ -]note|upsell[_ -]note|agent[_ -]instruction"
+    r"|internal[\s_-]+(?:note|notes|memo|only|margin)(?![a-z])|source-code)"
+)
+# Relative path traversal, and Python source quoted in the middle of a value.
+_EMBEDDED_CODE = re.compile(
+    r"""(?:^|[\s=(\[{,:"'\\/])\.\.[\\/]"""
     r"|\bdef\s+\w+\s*\(.*\).*:"
     r"|\bfrom\s+[a-z_][\w.]*\s+import\s+[\w*]"
 )
+# Source-code syntax, case-sensitive and anchored to what follows the keyword,
+# so titles such as "Import coffee sampler" or "Class A: stand" stay ordinary.
+_CODE_SHAPED_VALUE = re.compile(
+    r"(?m)^\s*(?:(?:async\s+)?def\s+\w+\s*\("
+    r"|class\s+\w+(?:\s*\([^)]*\))?\s*:\s*(?:$|pass\b)"
+    r"|import\s+[\w.]+(?:\s+as\s+\w+)?\s*;?\s*$"
+    r"|from\s+[\w.]+\s+import\s+[\w*(]"
+    r"|(?:export\s+)?(?:async\s+)?function\s+\w+\s*\("
+    r"|(?:export\s+)?(?:const|let|var)\s+\w+\s*=)"
+)
+# Single words the TrustOS envelope rejects that are ordinary in a product slug.
+_ENVELOPE_ID_COLLISIONS = ("cookie", "token", "prompt", "formula", "heuristic", "strategy", "credential")
+_SLUG_CANDIDATE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_DISPLAY_TEXT_FIELDS = ("candidate_id", "name", "category")
 _COVERAGE_FIELDS = (
     "status",
     "evidence_mode",
@@ -110,7 +131,7 @@ def _reject_secret_shaped_values(value: Any) -> None:
 
 
 def _reject_leaked_values(value: Any, other_workspace_ids: frozenset[str]) -> None:
-    """Check every client-visible key and value; the export scan covers only its envelope."""
+    """Screen every client-visible key and value, product text included."""
     if isinstance(value, Mapping):
         for key, child in value.items():
             _reject_leaked_values(key, other_workspace_ids)
@@ -120,7 +141,9 @@ def _reject_leaked_values(value: Any, other_workspace_ids: frozenset[str]) -> No
             _reject_leaked_values(child, other_workspace_ids)
     elif isinstance(value, str) and (
         _LEAKED_VALUE.search(value)
-        or _INTERNAL_TEXT.search(value)
+        or _INTERNAL_VALUE.search(value)
+        or _CODE_SHAPED_VALUE.search(value)
+        or _EMBEDDED_CODE.search(value)
         or any(marker in value.lower() for marker in (*_INTERNAL_MARKERS, *other_workspace_ids))
     ):
         raise ClientSafeProductOpportunityReportError("sensitive_value_rejected")
@@ -276,9 +299,20 @@ def _safe_export_payload(report: Mapping[str, Any]) -> dict[str, Any]:
     """Map the report into TrustOS' existing metadata-only export shape."""
     evidence_required = []
     for candidate in report["candidates"]:
+        candidate_id = candidate["candidate_id"]
+        identity = {"candidate_id": candidate_id}
+        if (
+            isinstance(candidate_id, str)
+            and _SLUG_CANDIDATE_ID.fullmatch(candidate_id)
+            and any(word in candidate_id.casefold() for word in _ENVELOPE_ID_COLLISIONS)
+        ):
+            identity = {
+                "candidate_ref": _fingerprint({"candidate_id": candidate_id}),
+                "candidate_id_redacted": True,
+            }
         evidence_required.append(
             {
-                "candidate_id": candidate["candidate_id"],
+                **identity,
                 "evidence_by_pillar": candidate["evidence_by_pillar"],
                 "evidence_coverage": candidate["evidence_coverage"],
                 "evidence_classes": candidate["evidence_classes"],
@@ -297,16 +331,53 @@ def _safe_export_payload(report: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _validate_full_projection_boundary(
+    report: Mapping[str, Any], *, workspace: ClientWorkspace, registry: WorkspaceRegistry
+) -> None:
+    """Run the word-level TrustOS screen over everything that is not product text.
+
+    Candidate ids, names and categories are replaced with placeholders: they are
+    covered by ``_reject_leaked_values``, and the TrustOS single-word rules would
+    reject ordinary products. ``credentials_present`` is dropped because its key
+    name alone trips the screen; the caller has already required it to be False.
+    """
+    view = dict(report)
+    view["candidates"] = [
+        {key: "[product text]" if key in _DISPLAY_TEXT_FIELDS else value for key, value in candidate.items()}
+        for candidate in report["candidates"]
+    ]
+    view["ranked_candidate_ids"] = ["[candidate id]" for _ in report["ranked_candidate_ids"]]
+    view["safety"] = {key: value for key, value in report["safety"].items() if key != "credentials_present"}
+    if check_workspace_leakage(
+        view,
+        client_safe=True,
+        current_workspace_id=workspace.workspace_id,
+        registry=registry,
+    ):
+        raise ClientSafeProductOpportunityReportError("sensitive_value_rejected")
+
+
 @dataclass(frozen=True)
 class ClientSafeProductOpportunityReport:
-    """Deterministic client-safe report plus its canonical TrustOS envelope."""
+    """Deterministic client-safe report plus its canonical TrustOS envelope.
 
-    report: Mapping[str, Any]
-    export: ClientWorkspaceEvidenceExport
+    ``report`` and ``export`` return copies of the validated snapshot.
+    """
+
+    _report_json: str
+    _export: ClientWorkspaceEvidenceExport
     markdown: str
 
+    @property
+    def report(self) -> dict[str, Any]:
+        return json.loads(self._report_json)
+
+    @property
+    def export(self) -> ClientWorkspaceEvidenceExport:
+        return copy.deepcopy(self._export)
+
     def to_dict(self) -> dict[str, Any]:
-        result = dict(self.report)
+        result = self.report
         result["client_export"] = self.export.to_dict()
         return result
 
@@ -402,7 +473,18 @@ def build_client_safe_product_opportunity_report(
         "safety": dict(read_model["safety"]),
     }
     report_body["fingerprint"] = _fingerprint(report_body)
+    if report_body["safety"].get("credentials_present") is not False:
+        raise ClientSafeProductOpportunityReportError("export_rejected")
     _reject_secret_shaped_values(report_body)
+    _reject_leaked_values(
+        report_body,
+        frozenset(
+            item.workspace_id.lower()
+            for item in registry.list_all()
+            if item.workspace_id != workspace.workspace_id
+        ),
+    )
+    _validate_full_projection_boundary(report_body, workspace=workspace, registry=registry)
     if len(_canonical(report_body).encode("utf-8")) > MAX_REPORT_BYTES:
         raise ClientSafeProductOpportunityReportError("output_size_exceeded")
     try:
@@ -417,16 +499,9 @@ def build_client_safe_product_opportunity_report(
         raise ClientSafeProductOpportunityReportError(exc.code) from None
     except Exception:
         raise ClientSafeProductOpportunityReportError("export_rejected") from None
-    _reject_leaked_values(
-        report_body,
-        frozenset(
-            item.workspace_id.lower()
-            for item in registry.list_all()
-            if item.workspace_id != workspace.workspace_id
-        ),
+    return ClientSafeProductOpportunityReport(
+        _canonical(report_body), copy.deepcopy(exported), render_markdown(report_body)
     )
-    markdown = render_markdown(report_body)
-    return ClientSafeProductOpportunityReport(report_body, exported, markdown)
 
 
 __all__ = [

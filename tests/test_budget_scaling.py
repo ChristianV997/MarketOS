@@ -31,7 +31,11 @@ def test_scale_up_on_high_roas(isolated, monkeypatch):
     cid = f"c_{uuid.uuid4().hex[:8]}"
     _seed(cid, spend=50.0, revenue=150.0)          # ROAS 3.0
     monkeypatch.setattr(bs, "_test_budgets", {cid: 40.0}, raising=False)
-    d = _decision_for(bs.compute_scaling_decisions(), cid)
+    held = _decision_for(bs.compute_scaling_decisions(), cid)
+    assert held["action"] == "maintain" and held["new_budget"] == 40.0
+    assert held["decision_mode"] == "review_required"
+    assert held["execution_authorized"] is False
+    d = _decision_for(bs.compute_scaling_decisions(shadow_simulation=True), cid)
     assert d["action"] == "scale_up"
     assert d["new_budget"] == 48.0                  # 40 × 1.2
 
@@ -76,7 +80,8 @@ def test_budget_cap_rail(isolated, monkeypatch):
     cid = f"c_{uuid.uuid4().hex[:8]}"
     _seed(cid, spend=600.0, revenue=3000.0)         # ROAS 5.0
     monkeypatch.setattr(bs, "_test_budgets", {cid: 490.0}, raising=False)
-    d = _decision_for(bs.compute_scaling_decisions(), cid)
+    assert _decision_for(bs.compute_scaling_decisions(), cid)["new_budget"] == 490.0
+    d = _decision_for(bs.compute_scaling_decisions(shadow_simulation=True), cid)
     assert d["new_budget"] == 500.0
 
 
@@ -84,7 +89,7 @@ def test_apply_and_summary_roundtrip(isolated, monkeypatch):
     cid = f"c_{uuid.uuid4().hex[:8]}"
     _seed(cid, spend=50.0, revenue=150.0)
     monkeypatch.setattr(bs, "_test_budgets", {cid: 40.0}, raising=False)
-    decisions = bs.compute_scaling_decisions()
+    decisions = bs.compute_scaling_decisions(shadow_simulation=True)
     mine = [d for d in decisions if d["campaign_id"] == cid]
 
     result = bs.apply_scaling_decisions(mine)
@@ -142,7 +147,21 @@ def test_reliability_lookup_failure_does_not_block_decision(isolated, monkeypatc
     monkeypatch.setattr("backend.validation.suppliers.find_best_supplier", boom)
 
     d = _decision_for(bs.compute_scaling_decisions(), cid)
-    assert d["action"] == "scale_up"  # unaffected — lookup failure is not a signal
+    assert d["action"] == "maintain"  # lookup failure is not a signal, and increases are held
+    assert d["decision_mode"] == "review_required"
+
+
+def test_shadow_does_not_query_suppliers(isolated, monkeypatch):
+    cid = f"c_{uuid.uuid4().hex[:8]}"
+    _seed(cid, spend=50.0, revenue=150.0)
+    monkeypatch.setattr(bs, "_test_budgets", {cid: 40.0}, raising=False)
+    calls = []
+    monkeypatch.setattr("backend.validation.suppliers.find_best_supplier",
+                        lambda *a, **kw: calls.append(a))
+    d = _decision_for(bs.compute_scaling_decisions(shadow_simulation=True), cid)
+    assert d["action"] == "scale_up"
+    assert d["decision_mode"] == "shadow_simulation"
+    assert calls == []
 
 
 class TestApplyScalingDecisionsLiveActuation:
@@ -177,3 +196,118 @@ class TestApplyScalingDecisionsLiveActuation:
             assert calls == [cid]
         finally:
             monkeypatch.delenv("BUDGET_APPLY_LIVE", raising=False)
+
+    def test_live_mode_applies_a_cut_with_the_recorded_budget(self, isolated, monkeypatch):
+        monkeypatch.setenv("BUDGET_APPLY_LIVE", "true")
+        calls = []
+        monkeypatch.setattr("backend.integrations.tiktok_ads.scale_budget",
+                            lambda cid, new, current_budget=0.0: calls.append((cid, new, current_budget)) or True)
+        cid = f"c_{uuid.uuid4().hex[:8]}"
+        _seed(cid, spend=50.0, revenue=40.0)  # ROAS 0.8 -> scale_down
+        monkeypatch.setattr(bs, "_test_budgets", {cid: 40.0}, raising=False)
+        decision = _decision_for(bs.compute_scaling_decisions(), cid)
+        assert decision["execution_authorized"] is True
+
+        result = bs.apply_scaling_decisions([decision])
+        assert calls == [(cid, 20.0, 40.0)]
+        assert result["actuated"] == 1 and result["not_actuated"] == []
+
+    def test_live_mode_still_enforces_the_daily_ceiling_on_a_high_roas_campaign(self, isolated, monkeypatch):
+        monkeypatch.setenv("BUDGET_APPLY_LIVE", "true")
+        calls = []
+        monkeypatch.setattr("backend.integrations.tiktok_ads.scale_budget",
+                            lambda cid, new, current_budget=0.0: calls.append((cid, new, current_budget)) or True)
+        cid = f"c_{uuid.uuid4().hex[:8]}"
+        _seed(cid, spend=600.0, revenue=3000.0)  # ROAS 5.0, budget above the ceiling
+        monkeypatch.setattr(bs, "_test_budgets", {cid: 650.0}, raising=False)
+        decision = _decision_for(bs.compute_scaling_decisions(), cid)
+        assert (decision["action"], decision["new_budget"]) == ("scale_down", 500.0)
+
+        bs.apply_scaling_decisions([decision])
+        assert calls == [(cid, 500.0, 650.0)]
+
+    @pytest.mark.parametrize("live", ["true", "false"])
+    def test_an_increase_is_never_written_or_reported_as_applied(self, isolated, monkeypatch, live):
+        monkeypatch.setenv("BUDGET_APPLY_LIVE", live)
+        calls = []
+        monkeypatch.setattr("backend.integrations.tiktok_ads.scale_budget",
+                            lambda *a, **kw: calls.append(a) or True)
+        cid = f"c_{uuid.uuid4().hex[:8]}"
+        _seed(cid, spend=50.0, revenue=150.0)
+        monkeypatch.setattr(bs, "_test_budgets", {cid: 40.0}, raising=False)
+        proposal = _decision_for(bs.compute_scaling_decisions(shadow_simulation=True), cid)
+
+        result = bs.apply_scaling_decisions([proposal])
+        assert calls == []
+        assert result["actuated"] == 0 and result["not_actuated"] == [cid]
+
+    def test_a_simulated_kill_is_not_executed(self, isolated, monkeypatch):
+        monkeypatch.setenv("BUDGET_APPLY_LIVE", "true")
+        calls = []
+        monkeypatch.setattr("backend.integrations.tiktok_ads.pause_campaign",
+                            lambda cid: calls.append(cid) or True)
+        cid = f"c_{uuid.uuid4().hex[:8]}"
+        _seed(cid, spend=50.0, revenue=5.0)
+        monkeypatch.setattr(bs, "_test_budgets", {cid: 40.0}, raising=False)
+        proposal = _decision_for(bs.compute_scaling_decisions(shadow_simulation=True), cid)
+
+        result = bs.apply_scaling_decisions([proposal])
+        assert calls == []
+        assert result["actuation_blocked"] == 1 and result["not_actuated"] == [cid]
+
+
+@pytest.mark.parametrize("revenue", [75.0, 150.0, 1_000.0])
+def test_default_mode_holds_unreconciled_roas_without_profit(isolated, monkeypatch, revenue):
+    cid = f"c_{uuid.uuid4().hex[:8]}"
+    _seed(cid, spend=50.0, revenue=revenue)
+    monkeypatch.setattr(bs, "_test_budgets", {cid: 40.0}, raising=False)
+    decision = _decision_for(bs.compute_scaling_decisions(), cid)
+    assert decision["new_budget"] == decision["current_budget"] == 40.0
+    assert decision["action"] == "maintain"
+    assert decision["decision_mode"] == "review_required"
+    assert decision["execution_authorized"] is False
+    assert decision["economics_evidence"] == "unreconciled_legacy_metrics"
+    assert decision["profit"] is None
+    assert decision["revenue_minus_ad_spend_estimate"] == revenue - 50
+    assert decision["spend"] == 50.0
+    assert decision["revenue"] == revenue
+
+
+def test_unknown_budget_is_labeled_estimate_not_authority(isolated, monkeypatch):
+    cid = f"c_{uuid.uuid4().hex[:8]}"
+    _seed(cid, spend=90.0, revenue=400.0)
+    monkeypatch.setattr(bs, "_test_budgets", {}, raising=False)
+    d = _decision_for(bs.compute_scaling_decisions(), cid)
+    assert d["current_budget"] == d["new_budget"] == 30.0
+    assert d["current_budget_source"] == "estimated_from_spend"
+    assert d["execution_authorized"] is False
+
+
+def test_daily_ceiling_still_cuts_an_oversized_high_roas_campaign(isolated, monkeypatch):
+    cid = f"c_{uuid.uuid4().hex[:8]}"
+    _seed(cid, spend=60.0, revenue=600.0)
+    monkeypatch.setattr(bs, "_test_budgets", {cid: 650.0}, raising=False)
+    d = _decision_for(bs.compute_scaling_decisions(), cid)
+    assert (d["action"], d["new_budget"]) == ("scale_down", 500.0)
+
+
+def test_dashboard_entrypoint_remains_review_only_even_when_live_requested(isolated, monkeypatch):
+    import asyncio
+    from api.dropship_dashboard import get_scaling_decisions
+
+    cid = f"c_{uuid.uuid4().hex[:8]}"
+    _seed(cid, spend=50.0, revenue=300.0)
+    monkeypatch.setattr(bs, "_test_budgets", {cid: 40.0}, raising=False)
+    monkeypatch.setenv("BUDGET_APPLY_LIVE", "true")
+    writes = []
+    monkeypatch.setattr("backend.integrations.tiktok_ads.scale_budget",
+                        lambda *args, **kwargs: writes.append(args) or True)
+    result = asyncio.run(get_scaling_decisions())
+    d = _decision_for(result["decisions"], cid)
+    assert d["action"] == "maintain"
+    assert d["decision_mode"] == "review_required"
+    assert result["live"] is True
+    assert result["actuated"] == 0
+    assert result["budget_change_basis"] == "proposal_only"
+    assert result["budget_change"] == 0
+    assert writes == []

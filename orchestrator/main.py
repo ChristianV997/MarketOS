@@ -358,9 +358,9 @@ _budget_scaling_limiter = RateLimiter(interval_s=_BUDGET_SCALING_MIN_INTERVAL_S)
 def _run_budget_scaling() -> dict[str, Any]:
     """Turn observed campaign ROAS into budget decisions (rate-limited).
 
-    Decisions are persisted to the scaling log and mirrored onto in-memory
-    campaign artifacts, so spend proration and the next scaling round
-    compound from the updated budgets rather than the launch-time ones.
+    Kills and cuts are applied and mirrored onto the in-memory campaign
+    artifacts, so spend proration uses the reduced budgets. Increases are held
+    for review, and a budget that was refused or failed is never mirrored.
     """
     from backend.optimization.budget_scaling import (
         apply_scaling_decisions, compute_scaling_decisions)

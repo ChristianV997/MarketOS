@@ -28,8 +28,8 @@ class TestApplyDecision:
 
     def test_meta_scale_without_adgroup_id_is_an_error(self):
         from backend.optimization.budget_actuator import apply_decision
-        result = apply_decision(_decision(platform="meta", action="scale_up",
-                                          new_budget=60.0))
+        result = apply_decision(_decision(platform="meta", action="scale_down",
+                                          new_budget=20.0))
         assert result["status"] == "error"
         assert result["error"] == "missing_adgroup_id"
 
@@ -50,10 +50,10 @@ class TestApplyDecision:
                 (cid, new_budget, current_budget)) or True,
         )
         from backend.optimization.budget_actuator import apply_decision
-        result = apply_decision(_decision(platform="tiktok", action="scale_up",
-                                          current_budget=40.0, new_budget=48.0))
+        result = apply_decision(_decision(platform="tiktok", action="scale_down",
+                                          current_budget=40.0, new_budget=20.0))
         assert result["status"] == "ok"
-        assert calls == [("c1", 48.0, 40.0)]
+        assert calls == [("c1", 20.0, 40.0)]
 
     def test_meta_kill_calls_pause_campaign(self, monkeypatch):
         calls = []
@@ -73,11 +73,11 @@ class TestApplyDecision:
         )
         from backend.optimization.budget_actuator import apply_decision
         result = apply_decision(
-            _decision(platform="meta", action="scale_up", current_budget=40.0, new_budget=48.0),
+            _decision(platform="meta", action="scale_down", current_budget=40.0, new_budget=20.0),
             adgroup_id="as_1",
         )
         assert result["status"] == "ok"
-        assert calls == [("as_1", 48.0, 40.0)]
+        assert calls == [("as_1", 20.0, 40.0)]
 
     def test_actuation_exception_is_caught_and_reported(self, monkeypatch):
         def boom(cid):
@@ -99,10 +99,45 @@ class TestApplyDecisionsLive:
         from backend.optimization.budget_actuator import apply_decisions_live
         decisions = [
             _decision(campaign_id="c1", platform="tiktok", action="kill"),
-            _decision(campaign_id="c2", platform="meta", action="scale_up",
-                     current_budget=40.0, new_budget=48.0),
+            _decision(campaign_id="c2", platform="meta", action="scale_down",
+                     current_budget=40.0, new_budget=20.0),
         ]
         result = apply_decisions_live(decisions, adgroup_ids={"c2": "as_2"})
         assert result["total"] == 2
         assert result["applied"] == 2
         assert result["errors"] == 0
+
+
+@pytest.mark.parametrize("platform", ["meta", "tiktok"])
+@pytest.mark.parametrize("action, new_budget", [
+    ("scale_up", 48.0), ("scale_up", 40.0), ("scale_down", 41.0),
+    ("scale_down", float("nan")), ("scale_up", float("inf")),
+])
+@pytest.mark.parametrize("flags", [{}, {"execution_authorized": True, "approval_id": "unverified-id",
+                                        "decision_mode": "live", "profit": 100.0}])
+def test_nothing_that_would_not_reduce_spend_reaches_a_provider(monkeypatch, platform, action,
+                                                               new_budget, flags):
+    calls = []
+    for module, names in [("tiktok_ads", ("pause_campaign", "scale_budget")),
+                          ("meta_ads_client", ("pause_campaign", "update_ad_set_budget"))]:
+        for name in names:
+            monkeypatch.setattr(f"backend.integrations.{module}.{name}",
+                                lambda *a, **kw: calls.append(a) or True)
+    from backend.optimization.budget_actuator import apply_decision
+    result = apply_decision({**_decision(platform=platform, action=action, new_budget=new_budget), **flags},
+                            adgroup_id="claimed-adset")
+    assert result["status"] == "blocked"
+    assert result["reason"] == "verified_campaign_economics_and_approval_required"
+    assert calls == []
+
+
+@pytest.mark.parametrize("mark", [{"decision_mode": "shadow_simulation"},
+                                  {"decision_mode": "reviewed_campaign_advisory"},
+                                  {"measurement_scope": {}}])
+def test_simulations_and_advisories_are_never_executed(monkeypatch, mark):
+    calls = []
+    monkeypatch.setattr("backend.integrations.tiktok_ads.pause_campaign",
+                        lambda cid: calls.append(cid) or True)
+    from backend.optimization.budget_actuator import apply_decision
+    assert apply_decision({**_decision(), **mark})["status"] == "blocked"
+    assert calls == []
