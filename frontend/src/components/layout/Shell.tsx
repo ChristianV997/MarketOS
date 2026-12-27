@@ -16,6 +16,8 @@ import {
   shouldCloseDrawerOnSkip,
 } from "./sidebarDrawer";
 import { LIVE_STATUS_LABEL, useWebSocket } from "@/hooks/useWebSocket";
+import { OperatorJourneyBar } from "@/components/OperatorJourneyBar";
+import { OperatorSessionControl } from "@/components/OperatorSessionControl";
 import { useWsStore } from "@/store/ws";
 import { useRuntimeStore } from "@/runtimeStore";
 import { useSnapshot } from "@/lib/api";
@@ -57,7 +59,7 @@ export default function Shell() {
   const { connected, status: liveStatus } = useWebSocket(onMessage);
 
   const wsSnap    = useWsStore((s) => s.snapshot);
-  const { data: restSnap } = useSnapshot();
+  const { data: restSnap } = useSnapshot({ enabled: !(connected && wsSnap !== null) });
 
   const snap   = wsSnap ?? restSnap;
   const phase  = snap?.phase ?? "—";
@@ -205,17 +207,20 @@ export default function Shell() {
             </span>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0" role="status" aria-live="polite">
-            <span
-              aria-hidden="true"
-              className={cn(
-                "inline-block w-2 h-2 rounded-full",
-                connected ? "bg-emerald-400 animate-pulse-slow" : "bg-red-500"
-              )}
-            />
-            <span className="text-[11px] text-zinc-400">
-              {LIVE_STATUS_LABEL[liveStatus]}
-            </span>
+          <div className="flex items-center gap-2.5 shrink-0">
+            <OperatorSessionControl />
+            <div className="flex items-center gap-2 shrink-0" role="status" aria-live="polite">
+              <span
+                aria-hidden="true"
+                className={cn(
+                  "inline-block w-2 h-2 rounded-full",
+                  connected ? "bg-emerald-400 animate-pulse-slow" : "bg-red-500"
+                )}
+              />
+              <span className="text-[11px] text-zinc-400">
+                {LIVE_STATUS_LABEL[liveStatus]}
+              </span>
+            </div>
           </div>
         </header>
 
@@ -228,6 +233,7 @@ export default function Shell() {
           {...(mainInert ? { inert: "" } : {})}
           className="min-w-0 flex-1 overflow-auto outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
         >
+          <OperatorJourneyBar pathname={location.pathname} />
           <Outlet />
         </main>
       </div>

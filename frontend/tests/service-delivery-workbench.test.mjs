@@ -434,10 +434,12 @@ test("data_inadequate export lists exact missing client input", () => {
   assert.equal(Array.isArray(exported.payload?.required_from_client), true);
 });
 
-test("hook source uses #213 apiBase and never POSTs", async () => {
+test("hook source uses shared apiFetch (#213 apiBase + bearer token) and never POSTs", async () => {
   const source = await readFile(new URL("../src/features/service-delivery-workbench/hooks/useServiceDeliveryWorkbench.ts", import.meta.url), "utf8");
-  assert.match(source, /joinApiPath/);
-  assert.match(source, /resolveApiBaseUrl/);
+  const requestHelper = await readFile(new URL("../src/lib/apiRequest.ts", import.meta.url), "utf8");
+  assert.match(source, /apiFetch/);
+  assert.match(requestHelper, /joinApiPath/);
+  assert.match(requestHelper, /resolveApiBaseUrl/);
   assert.match(source, /adaptServiceProjection/);
   assert.doesNotMatch(source, /method: "POST"/);
   assert.doesNotMatch(source, /\.sort\(/);

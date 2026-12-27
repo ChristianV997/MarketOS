@@ -3,6 +3,7 @@ import type { CompetitionSummaryView, EventQueryParams, EventSource, Opportunity
 import { useBenchmarkMatrix, useCommerceRuns, useCompetitionSummaries, useEventTimeline, useEventsReadiness, usePhase1Readiness, usePublicMarketBenchmark, useOpportunityRankings, usePublicCommerceMvpRun, useResearchPortfolios, useShopifyImports } from "@/hooks/useCanonicalEvents";
 import { trackSafeEvent } from "@/lib/analytics";
 import { isAccessRefusal } from "@/lib/apiRequest";
+import { onAuthTokenProviderChange } from "@/lib/authToken";
 
 type Tab = "timeline" | "commerce" | "shopify" | "opportunity" | "competition" | "research";
 const badge = "inline-flex rounded border px-1.5 py-0.5 text-[10px] font-medium";
@@ -135,7 +136,6 @@ export default function OperatorEventDashboard() {
   const [params, setParams] = useState<EventQueryParams>(draft);
   const [tab, setTab] = useState<Tab>("timeline");
   const [publicQuery, setPublicQuery] = useState("");
-  const [publicWorkspace, setPublicWorkspace] = useState("demo");
   const [publicLimit, setPublicLimit] = useState(10);
   const [publicTarget, setPublicTarget] = useState<"none" | "jsonl" | "supabase_staging" | "both">("none");
   const [acknowledged, setAcknowledged] = useState(false);
@@ -143,21 +143,38 @@ export default function OperatorEventDashboard() {
   const [attemptCompetitionEvidence, setAttemptCompetitionEvidence] = useState(false);
   const [competitorUrls, setCompetitorUrls] = useState("");
   const [publicResult, setPublicResult] = useState<{ status: string; event_count: number; blockers: string[]; warnings: string[]; opportunity_ranking_used?: boolean; competition_evidence_attempted?: boolean } | null>(null);
-  const timeline = useEventTimeline(params);
-  const commerce = useCommerceRuns(params);
-  const shopify = useShopifyImports(params);
-  const opportunity = useOpportunityRankings(params);
-  const competition = useCompetitionSummaries(params);
-  const research = useResearchPortfolios(params);
+  const timeline = useEventTimeline(params, { enabled: tab === "timeline" });
+  const commerce = useCommerceRuns(params, { enabled: tab === "commerce" });
+  const shopify = useShopifyImports(params, { enabled: tab === "shopify" });
+  const opportunity = useOpportunityRankings(params, { enabled: tab === "opportunity" });
+  const competition = useCompetitionSummaries(params, { enabled: tab === "competition" });
+  const research = useResearchPortfolios(params, { enabled: tab === "research" });
   const readiness = useEventsReadiness();
   const phase1Readiness = usePhase1Readiness();
   const benchmark = useBenchmarkMatrix();
   const publicMarket = usePublicMarketBenchmark();
   const publicRun = usePublicCommerceMvpRun();
-  const loading = timeline.isLoading || commerce.isLoading || shopify.isLoading || opportunity.isLoading || competition.isLoading || research.isLoading || readiness.isLoading;
-  const error = timeline.error || commerce.error || shopify.error || opportunity.error || competition.error || research.error || readiness.error;
+  const activeTabQuery =
+    tab === "timeline" ? timeline
+    : tab === "commerce" ? commerce
+    : tab === "shopify" ? shopify
+    : tab === "opportunity" ? opportunity
+    : tab === "competition" ? competition
+    : research;
+  const loading = activeTabQuery.isLoading || readiness.isLoading;
+  const error = activeTabQuery.error || readiness.error;
   const eventTypes = useMemo(() => Object.entries(timeline.data?.event_type_counts ?? {}), [timeline.data]);
   useEffect(() => { trackSafeEvent("operator_event_dashboard_viewed", { source: params.source ?? "jsonl", read_only: true, advisory: true }); }, []);
+  useEffect(() => {
+    return onAuthTokenProviderChange(() => {
+      // Detach a run still in flight, or its result would appear under the new session.
+      publicRun.reset();
+      setPublicResult(null);
+      setAcknowledged(false);
+      setDraft({ source: "jsonl", limit: 50 });
+      setParams({ source: "jsonl", limit: 50 });
+    });
+  }, []);
   const update = (key: keyof EventQueryParams, value: string | number) => {
     setDraft((current) => ({ ...current, [key]: value || undefined }));
     if (key === "source") trackSafeEvent("operator_event_source_changed", { source: value, read_only: true, advisory: true });
@@ -165,14 +182,24 @@ export default function OperatorEventDashboard() {
   const refresh = () => {
     trackSafeEvent("operator_event_filters_applied", { source: draft.source ?? "jsonl", limit: draft.limit ?? 50, read_only: true, advisory: true });
     trackSafeEvent("operator_event_refresh_clicked", { source: draft.source ?? "jsonl", read_only: true, advisory: true });
-    setParams({ ...draft, offset: 0 });
-    void Promise.all([timeline.refetch(), commerce.refetch(), shopify.refetch(), opportunity.refetch(), competition.refetch(), research.refetch(), readiness.refetch()]);
+    const nextParams: EventQueryParams = { ...draft, workspace_id: undefined, offset: 0 };
+    const sameParams =
+      (params.source ?? "jsonl") === (nextParams.source ?? "jsonl")
+      && (params.event_type ?? "") === (nextParams.event_type ?? "")
+      && (params.aggregate_type ?? "") === (nextParams.aggregate_type ?? "")
+      && (params.limit ?? 50) === (nextParams.limit ?? 50);
+    setParams(nextParams);
+    if (sameParams) {
+      void Promise.all([activeTabQuery.refetch(), readiness.refetch()]);
+    } else {
+      void readiness.refetch();
+    }
   };
   const runPublicTest = () => {
     const parsedCompetitorUrls = competitorUrls.split(",").map((value) => value.trim()).filter(Boolean).slice(0, 5);
     trackSafeEvent("public_commerce_run_started", { source: "google_news_rss", max_signals: publicLimit, max_candidates: 5, event_target: publicTarget, use_opportunity_ranking: useOpportunityRanking, attempt_competition_evidence: attemptCompetitionEvidence, query_length: publicQuery.trim().length, read_only: true, advisory: true });
     setPublicResult(null);
-    publicRun.mutate({ query: publicQuery.trim(), workspace_id: publicWorkspace.trim() || "demo", max_signals: publicLimit, max_candidates: 5, allow_public_network: true, include_shopify_fixture_context: false, source: "google_news_rss", event_target: publicTarget, use_opportunity_ranking: useOpportunityRanking, attempt_competition_evidence: attemptCompetitionEvidence, competitor_urls: parsedCompetitorUrls }, { onSuccess: (result) => {
+    publicRun.mutate({ query: publicQuery.trim(), max_signals: publicLimit, max_candidates: 5, allow_public_network: true, include_shopify_fixture_context: false, source: "google_news_rss", event_target: publicTarget, use_opportunity_ranking: useOpportunityRanking, attempt_competition_evidence: attemptCompetitionEvidence, competitor_urls: parsedCompetitorUrls }, { onSuccess: (result) => {
       setPublicResult(result);
       const eventName = result.status === "succeeded" ? "public_commerce_run_succeeded" : result.status === "stale_cache" ? "public_commerce_run_stale_cache" : result.status === "degraded" ? "public_commerce_run_degraded" : "public_commerce_run_blocked";
       trackSafeEvent(eventName, { source: "google_news_rss", status: result.status, event_count: result.event_count, signal_count: result.signal_count, candidate_count: result.candidate_count, event_target: publicTarget, opportunity_ranking_used: result.opportunity_ranking_used ?? false, competition_evidence_attempted: result.competition_evidence_attempted ?? false, read_only: true, advisory: true });
@@ -187,7 +214,7 @@ export default function OperatorEventDashboard() {
 
     <section className="rounded-lg border border-indigo-500/25 bg-indigo-500/5 p-4" aria-label="Phase 1 readiness cockpit">
       <div className="flex flex-wrap items-start justify-between gap-3"><div><h2 className="text-sm font-medium text-zinc-100">Phase 1 readiness cockpit</h2><p className="mt-1 text-xs text-zinc-400">A deterministic, read-only summary of evidence quality, operator gates, and the single next action.</p></div><span className={`${badge} border-indigo-500/40 bg-indigo-500/10 text-indigo-200`}>{phase1Readiness.data?.overall_status ?? (phase1Readiness.error ? "unavailable" : "loading")}</span></div>
-      {phase1Readiness.isLoading && <p className="mt-3 text-xs text-zinc-500">Loading readiness summaryâ€¦</p>}
+      {phase1Readiness.isLoading && <p className="mt-3 text-xs text-zinc-500">Loading readiness summary…</p>}
       {phase1Readiness.error && <p className="mt-3 text-xs text-amber-200">Readiness unavailable. {phase1Readiness.error.message}</p>}
       {phase1Readiness.data && <><div className="mt-3 grid gap-2 text-xs text-zinc-300 md:grid-cols-4"><span className="rounded bg-zinc-950/50 p-2">Score: <b>{phase1Readiness.data.overall_score}/100</b></span><span className="rounded bg-zinc-950/50 p-2">Supplier: <b>{phase1Readiness.data.supplier_readiness.status}</b> ({phase1Readiness.data.supplier_readiness.observed_field_count} fields)</span><span className="rounded bg-zinc-950/50 p-2">Competition: <b>{phase1Readiness.data.competition_readiness.status}</b> ({phase1Readiness.data.competition_readiness.observed_offer_count} offers)</span><span className="rounded bg-zinc-950/50 p-2">Economics: <b>{phase1Readiness.data.commerce_run_readiness.run_quality}</b></span></div><p className="mt-3 text-xs text-indigo-200">Next action: <span className="font-medium">{phase1Readiness.data.next_best_action.replace(/_/g, " ")}</span></p>{phase1Readiness.data.blocking_gates.length > 0 && <Warnings values={phase1Readiness.data.blocking_gates} />}{phase1Readiness.data.forbidden_next_phases.length > 0 && <p className="mt-2 text-[11px] text-zinc-500">Still forbidden: {phase1Readiness.data.forbidden_next_phases.join(", ").replace(/_/g, " ")}</p>}</>}
     </section>
@@ -213,7 +240,7 @@ export default function OperatorEventDashboard() {
     <section className="rounded-lg border border-zinc-800 bg-zinc-900/40 p-4">
       <div className="grid gap-3 md:grid-cols-3 xl:grid-cols-6">
         <label className="text-xs text-zinc-500">Source<select aria-label="Event source" value={draft.source ?? "jsonl"} onChange={(event) => update("source", event.target.value as EventSource)} className="mt-1 w-full rounded border border-zinc-700 bg-zinc-950 p-2 text-sm text-zinc-200"><option value="jsonl">JSONL</option><option value="supabase_staging">Supabase staging</option></select></label>
-        <label className="text-xs text-zinc-500">Workspace<input value={draft.workspace_id ?? ""} onChange={(event) => update("workspace_id", event.target.value)} className="mt-1 w-full rounded border border-zinc-700 bg-zinc-950 p-2 text-sm text-zinc-200" placeholder="optional" /></label>
+        <div className="text-xs text-zinc-500">Workspace<p className="mt-1 rounded border border-zinc-800 bg-zinc-950/70 p-2 text-xs text-zinc-400">Bound to verified session</p></div>
         <label className="text-xs text-zinc-500">Event type<input value={draft.event_type ?? ""} onChange={(event) => update("event_type", event.target.value)} className="mt-1 w-full rounded border border-zinc-700 bg-zinc-950 p-2 text-sm text-zinc-200" placeholder="optional" /></label>
         <label className="text-xs text-zinc-500">Aggregate type<input value={draft.aggregate_type ?? ""} onChange={(event) => update("aggregate_type", event.target.value)} className="mt-1 w-full rounded border border-zinc-700 bg-zinc-950 p-2 text-sm text-zinc-200" placeholder="optional" /></label>
         <label className="text-xs text-zinc-500">Limit<select aria-label="Event limit" value={draft.limit ?? 50} onChange={(event) => update("limit", Number(event.target.value))} className="mt-1 w-full rounded border border-zinc-700 bg-zinc-950 p-2 text-sm text-zinc-200">{[25, 50, 100, 250].map((value) => <option key={value}>{value}</option>)}</select></label>
@@ -225,7 +252,7 @@ export default function OperatorEventDashboard() {
       <div><h2 className="text-sm font-medium text-zinc-100">Run public Commerce MVP test</h2><p className="mt-1 text-xs text-amber-200">This performs one manually acknowledged public/no-auth Google News RSS GET only. It is advisory, has no spend or store authority, and never accepts credentials or source URLs.</p></div>
       <div className="mt-3 grid gap-3 md:grid-cols-4">
         <label className="text-xs text-zinc-500">Query<input value={publicQuery} onChange={(event) => setPublicQuery(event.target.value)} placeholder="portable espresso maker" className="mt-1 w-full rounded border border-zinc-700 bg-zinc-950 p-2 text-sm text-zinc-200" /></label>
-        <label className="text-xs text-zinc-500">Workspace<input value={publicWorkspace} onChange={(event) => setPublicWorkspace(event.target.value)} className="mt-1 w-full rounded border border-zinc-700 bg-zinc-950 p-2 text-sm text-zinc-200" /></label>
+        <div className="text-xs text-zinc-500">Workspace<p className="mt-1 rounded border border-zinc-800 bg-zinc-950/70 p-2 text-xs text-zinc-400">Bound to verified session</p></div>
         <label className="text-xs text-zinc-500">Max signals<select value={publicLimit} onChange={(event) => setPublicLimit(Number(event.target.value))} className="mt-1 w-full rounded border border-zinc-700 bg-zinc-950 p-2 text-sm text-zinc-200">{[5, 10, 15].map((value) => <option key={value}>{value}</option>)}</select></label>
         <label className="text-xs text-zinc-500">Event target<select value={publicTarget} onChange={(event) => setPublicTarget(event.target.value as typeof publicTarget)} className="mt-1 w-full rounded border border-zinc-700 bg-zinc-950 p-2 text-sm text-zinc-200"><option value="none">No write</option><option value="jsonl">JSONL</option><option value="supabase_staging">Supabase staging</option><option value="both">Both</option></select></label>
       </div>

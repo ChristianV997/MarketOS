@@ -1,8 +1,9 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
-import { resolve } from "path";
+import { fileURLToPath } from "node:url";
 
-const BACKEND_TARGET = "http://localhost:3000";
+const BACKEND_TARGET = process.env.VITE_DEV_BACKEND_TARGET || "http://localhost:3000";
+const WS_TARGET = BACKEND_TARGET.replace(/^http/, "ws");
 
 // Dashboard polling routes live at the backend root, not under /api.
 const BACKEND_ROOT_PROXY =
@@ -12,7 +13,29 @@ export default defineConfig({
   plugins: [react()],
   resolve: {
     alias: {
-      "@": resolve(__dirname, "./src"),
+      "@": fileURLToPath(new URL("./src", import.meta.url)),
+    },
+  },
+  build: {
+    rolldownOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes("node_modules")) return undefined;
+          if (id.includes("recharts") || id.includes("d3-")) return "vendor-charts";
+          if (id.includes("reactflow") || id.includes("@reactflow")) return "vendor-flow";
+          if (id.includes("posthog") || id.includes("lucide-react")) return "vendor-ui";
+          if (
+            id.includes("/react/")
+            || id.includes("\\react\\")
+            || id.includes("react-dom")
+            || id.includes("react-router")
+            || id.includes("@tanstack/react-query")
+          ) {
+            return "vendor-react";
+          }
+          return undefined;
+        },
+      },
     },
   },
   server: {
@@ -29,7 +52,7 @@ export default defineConfig({
         changeOrigin: true,
       },
       "/ws": {
-        target: "ws://localhost:3000",
+        target: WS_TARGET,
         ws: true,
         changeOrigin: true,
       },

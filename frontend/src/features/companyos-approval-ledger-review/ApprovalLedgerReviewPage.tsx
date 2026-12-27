@@ -1,4 +1,5 @@
-import { useCallback, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { onAuthTokenProviderChange } from "../../lib/authToken.ts";
 import { ApprovalLedgerReview } from "./components/ApprovalLedgerReview.tsx";
 import { buildApprovalLedgerFixture } from "./fixtures/ledgerFixture.ts";
 import { adaptApprovalLedger } from "./lib/adaptApprovalLedger.ts";
@@ -36,6 +37,10 @@ export function ApprovalLedgerReviewPage() {
     setFileLabel(null);
     if (fileInputRef.current) fileInputRef.current.value = "";
   }, []);
+
+  useEffect(() => {
+    return onAuthTokenProviderChange(useDemoFixture);
+  }, [useDemoFixture]);
 
   const onFileChosen = useCallback(async (file: File | undefined) => {
     if (!file) return;

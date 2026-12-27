@@ -257,7 +257,7 @@ export interface PublicMarketBenchmarkView { evidence_mode: string; candidates_t
 
 export interface PublicCommerceRunRequest {
   query: string;
-  workspace_id: string;
+  workspace_id?: string;
   max_signals: number;
   max_candidates: number;
   allow_public_network: boolean;
@@ -301,8 +301,8 @@ function queryString(params: EventQueryParams = {}): string {
   return query.toString() ? `?${query}` : "";
 }
 
-async function get<T>(path: string, params?: EventQueryParams): Promise<T> {
-  const response = await apiFetch(`${path}${queryString(params)}`, { method: "GET" });
+async function get<T>(path: string, params?: EventQueryParams, signal?: AbortSignal): Promise<T> {
+  const response = await apiFetch(`${path}${queryString(params)}`, { method: "GET", signal });
   if (!response.ok) {
     throw new ApiRequestError(response.status, path, `Unable to load operator events (${describeStatus(response.status)}).`);
   }
@@ -321,16 +321,16 @@ async function post<T>(path: string, body: unknown): Promise<T> {
   return response.json() as Promise<T>;
 }
 
-export const fetchEventTimeline = (params: EventQueryParams) => get<EventTimeline>("/api/events/timeline", params);
-export const fetchEvents = (params: EventQueryParams) => get<{ timeline: EventTimeline }>("/api/events", params);
-export const fetchCommerceRuns = (params: EventQueryParams) => get<{ runs: CommerceRunSummary[]; read_only: boolean }>("/api/events/commerce-runs", params);
-export const fetchShopifyImports = (params: EventQueryParams) => get<{ imports: ShopifyImportSummary[]; read_only: boolean }>("/api/events/shopify-imports", params);
-export const fetchEventsReadiness = () => get<EventsReadiness>("/api/events/readiness");
-export const fetchPhase1Readiness = () => get<Phase1Readiness>("/api/phase1/readiness");
-export const fetchBenchmarkMatrix = () => get<BenchmarkMatrixView>("/api/phase1/benchmark-matrix");
-export const fetchPublicMarketBenchmark = () => get<PublicMarketBenchmarkView>("/api/phase1/public-market-benchmark");
-export const fetchSupplierEvidenceEvents = (params: EventQueryParams) => get<{ events: EventRecordView[]; read_only: boolean }>("/api/events/supplier-evidence", params);
-export const fetchOpportunityRankings = (params: EventQueryParams) => get<{ rankings: OpportunityRankingSummary[]; read_only: boolean }>("/api/events/opportunity-rankings", params);
-export const fetchCompetitionSummaries = (params: EventQueryParams) => get<{ summaries: CompetitionSummaryView[]; read_only: boolean }>("/api/events/competition-summaries", params);
-export const fetchResearchPortfolios = (params: EventQueryParams) => get<{ portfolios: ResearchPortfolioSummaryView[]; read_only: boolean }>("/api/events/research-portfolio", params);
+export const fetchEventTimeline = (params: EventQueryParams, signal?: AbortSignal) => get<EventTimeline>("/api/events/timeline", params, signal);
+export const fetchEvents = (params: EventQueryParams, signal?: AbortSignal) => get<{ timeline: EventTimeline }>("/api/events", params, signal);
+export const fetchCommerceRuns = (params: EventQueryParams, signal?: AbortSignal) => get<{ runs: CommerceRunSummary[]; read_only: boolean }>("/api/events/commerce-runs", params, signal);
+export const fetchShopifyImports = (params: EventQueryParams, signal?: AbortSignal) => get<{ imports: ShopifyImportSummary[]; read_only: boolean }>("/api/events/shopify-imports", params, signal);
+export const fetchEventsReadiness = (signal?: AbortSignal) => get<EventsReadiness>("/api/events/readiness", undefined, signal);
+export const fetchPhase1Readiness = (signal?: AbortSignal) => get<Phase1Readiness>("/api/phase1/readiness", undefined, signal);
+export const fetchBenchmarkMatrix = (signal?: AbortSignal) => get<BenchmarkMatrixView>("/api/phase1/benchmark-matrix", undefined, signal);
+export const fetchPublicMarketBenchmark = (signal?: AbortSignal) => get<PublicMarketBenchmarkView>("/api/phase1/public-market-benchmark", undefined, signal);
+export const fetchSupplierEvidenceEvents = (params: EventQueryParams, signal?: AbortSignal) => get<{ events: EventRecordView[]; read_only: boolean }>("/api/events/supplier-evidence", params, signal);
+export const fetchOpportunityRankings = (params: EventQueryParams, signal?: AbortSignal) => get<{ rankings: OpportunityRankingSummary[]; read_only: boolean }>("/api/events/opportunity-rankings", params, signal);
+export const fetchCompetitionSummaries = (params: EventQueryParams, signal?: AbortSignal) => get<{ summaries: CompetitionSummaryView[]; read_only: boolean }>("/api/events/competition-summaries", params, signal);
+export const fetchResearchPortfolios = (params: EventQueryParams, signal?: AbortSignal) => get<{ portfolios: ResearchPortfolioSummaryView[]; read_only: boolean }>("/api/events/research-portfolio", params, signal);
 export const runPublicCommerceMvp = (request: PublicCommerceRunRequest) => post<PublicCommerceRunReport>("/api/commerce-mvp/public-run", request);

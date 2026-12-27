@@ -1,21 +1,21 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { FUTURE_WORKBENCH_PATH } from "../contracts/serviceEngagementProjection.ts";
 import { buildDemoProjection } from "../fixtures/buildFixtures.ts";
 import { adaptServiceProjection } from "../lib/adaptServiceProjection.ts";
 import { composeWorkbenchViewModel } from "../lib/composeWorkbenchViewModel.ts";
 import { EMPTY_FILTERS, type WorkbenchFilters } from "../lib/filterEngagements.ts";
-import { joinApiPath, resolveApiBaseUrl } from "@/lib/apiBase";
+import { apiFetch, ApiRequestError, describeStatus } from "@/lib/apiRequest";
+import { onAuthTokenProviderChange } from "@/lib/authToken";
 
 /**
- * Probes the canonical GET with the #213 apiBase helper. Never POSTs.
- * A missing route stays unavailable; fixtures are display-only, never success.
+ * Probes the canonical GET through the shared apiFetch helper (apiBase + bearer token + AbortSignal).
+ * Never POSTs. A missing or refused route stays unavailable; fixtures are display-only, never success.
  */
-async function probeWorkbenchProjection(): Promise<unknown> {
-  const url = joinApiPath(resolveApiBaseUrl(), FUTURE_WORKBENCH_PATH);
-  const response = await fetch(url, { method: "GET" });
+async function probeWorkbenchProjection(signal?: AbortSignal): Promise<unknown> {
+  const response = await apiFetch(FUTURE_WORKBENCH_PATH, { method: "GET", signal });
   if (!response.ok) {
-    throw new Error(`${response.status} ${FUTURE_WORKBENCH_PATH}`);
+    throw new ApiRequestError(response.status, FUTURE_WORKBENCH_PATH, `${describeStatus(response.status)} ${FUTURE_WORKBENCH_PATH}`);
   }
   return response.json();
 }
@@ -23,7 +23,7 @@ async function probeWorkbenchProjection(): Promise<unknown> {
 export function useServiceDeliveryWorkbench() {
   const probe = useQuery({
     queryKey: ["service-delivery-workbench-projection"],
-    queryFn: probeWorkbenchProjection,
+    queryFn: ({ signal }) => probeWorkbenchProjection(signal),
     retry: false,
     refetchOnWindowFocus: false,
   });
@@ -39,6 +39,13 @@ export function useServiceDeliveryWorkbench() {
   const projection = adapted.projection;
   const [filters, setFilters] = useState<WorkbenchFilters>(EMPTY_FILTERS);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+
+  useEffect(() => {
+    return onAuthTokenProviderChange(() => {
+      setFilters(EMPTY_FILTERS);
+      setSelectedId(null);
+    });
+  }, []);
 
   const view = composeWorkbenchViewModel({
     isLoading: probe.isLoading,

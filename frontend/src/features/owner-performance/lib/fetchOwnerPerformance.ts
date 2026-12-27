@@ -1,4 +1,5 @@
 import { joinApiPath, resolveApiBaseUrl } from "../../../lib/apiBase.ts";
+import { readAuthToken } from "../../../lib/authToken.ts";
 import {
   OWNER_PERFORMANCE_API_PATH,
   type OwnerPerformanceReport,
@@ -37,21 +38,32 @@ export class OwnerPerformanceUnavailableError extends OwnerPerformanceApiError {
  * or returns non-contract data.
  */
 export async function fetchOwnerPerformanceReport(
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  options: { signal?: AbortSignal } = {},
 ): Promise<OwnerPerformanceReport> {
   const baseUrl = resolveApiBaseUrl();
   const url = joinApiPath(baseUrl, OWNER_PERFORMANCE_API_PATH);
+  const token = await readAuthToken();
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
 
   let response: Response;
   try {
     response = await fetchImpl(url, {
       method: "GET",
-      headers: {
-        Accept: "application/json",
-      },
+      headers,
       credentials: "same-origin",
+      ...(token ? { redirect: "error" as const } : {}),
+      ...(options.signal ? { signal: options.signal } : {}),
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") {
+      throw error;
+    }
     throw new OwnerPerformanceUnavailableError(
       `Network or server unreachable while calling ${OWNER_PERFORMANCE_API_PATH}. Contract dependency: owner-performance-report-v1 (PR #368).`
     );
