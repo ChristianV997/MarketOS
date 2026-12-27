@@ -8,6 +8,8 @@ from fastapi import APIRouter, Body, Depends
 from fastapi.responses import PlainTextResponse
 
 from backend.identity.operator_gates import runtime_control_gate
+from backend.identity.workspaces import WorkspaceAccess
+from api.routes._workspace_binding import verified_workspace
 from api.routes.event_access import event_read_gate
 
 _log = logging.getLogger(__name__)
@@ -132,9 +134,10 @@ def runtime_state():
         return {"error": "internal_error"}
 
 
-@router.get("/observability/snapshot", dependencies=[Depends(event_read_gate)])
-def observability_snapshot(workspace: str = "default"):
+@router.get("/observability/snapshot")
+def observability_snapshot(workspace: str | None = None, access: WorkspaceAccess = Depends(event_read_gate)):
     """Full CognitionSnapshot for the given workspace."""
+    workspace = verified_workspace(workspace, access)
     try:
         from backend.observability.exporters import cognition_json
         return cognition_json(workspace=workspace)
@@ -143,9 +146,10 @@ def observability_snapshot(workspace: str = "default"):
         return {"error": "internal_error", "workspace": workspace}
 
 
-@router.get("/observability/entropy", dependencies=[Depends(event_read_gate)])
-def observability_entropy(workspace: str = "default"):
+@router.get("/observability/entropy")
+def observability_entropy(workspace: str | None = None, access: WorkspaceAccess = Depends(event_read_gate)):
     """Current entropy report for the workspace."""
+    workspace = verified_workspace(workspace, access)
     try:
         from backend.observability.exporters import entropy_json
         return entropy_json(workspace=workspace)
@@ -165,9 +169,10 @@ def observability_traces(n: int = 20):
         return {"error": "internal_error"}
 
 
-@router.get("/topology", dependencies=[Depends(event_read_gate)])
-def topology(workspace: str = "default"):
+@router.get("/topology")
+def topology(workspace: str | None = None, access: WorkspaceAccess = Depends(event_read_gate)):
     """Full topology snapshot for the workspace."""
+    workspace = verified_workspace(workspace, access)
     try:
         from backend.runtime.topology.topology_snapshot import capture_topology_snapshot
         return capture_topology_snapshot(workspace=workspace).to_dict()
@@ -176,9 +181,10 @@ def topology(workspace: str = "default"):
         return {"error": "internal_error", "workspace": workspace}
 
 
-@router.get("/topology/cognition", dependencies=[Depends(event_read_gate)])
-def topology_cognition(workspace: str = "default"):
+@router.get("/topology/cognition")
+def topology_cognition(workspace: str | None = None, access: WorkspaceAccess = Depends(event_read_gate)):
     """High-level cognitive state map: topology + entropy + heatmap."""
+    workspace = verified_workspace(workspace, access)
     try:
         from backend.runtime.topology.cognition_map import cognition_map
         return cognition_map(workspace=workspace)
@@ -187,9 +193,10 @@ def topology_cognition(workspace: str = "default"):
         return {"error": "internal_error", "workspace": workspace}
 
 
-@router.get("/topology/entropy", dependencies=[Depends(event_read_gate)])
-def topology_entropy(workspace: str = "default"):
+@router.get("/topology/entropy")
+def topology_entropy(workspace: str | None = None, access: WorkspaceAccess = Depends(event_read_gate)):
     """Per-node-type entropy overlay for the workspace."""
+    workspace = verified_workspace(workspace, access)
     try:
         from backend.runtime.topology.entropy_map import entropy_overlay
         return entropy_overlay(workspace=workspace)
@@ -237,18 +244,23 @@ def runtime_sleep_status():
         return {"error": "sleep status unavailable"}
 
 
-@router.post("/runtime/sleep/run", dependencies=[Depends(runtime_control_gate)])
-def runtime_sleep_run(workspace: str | None = None, window_hours: float | None = None):
-    """Trigger one cognitive sleep cycle immediately."""
+@router.post("/runtime/sleep/run")
+def runtime_sleep_run(
+    workspace: str | None = None, window_hours: float | None = None,
+    access: WorkspaceAccess = Depends(runtime_control_gate),
+):
+    """Trigger one cognitive sleep cycle immediately.
+
+    ``workspace`` and ``window_hours`` apply to this cycle only. Without a ``workspace`` the cycle covers the
+    shared engine label the scheduler is configured for, as its timed cycles do.
+    """
+    if workspace is not None:
+        workspace = verified_workspace(workspace, access)
     try:
         from backend.runtime.sleep.replay_scheduler import get_scheduler
 
         scheduler = get_scheduler()
-        if workspace is not None:
-            scheduler.workspace = workspace
-        if window_hours is not None:
-            scheduler.window_hours = window_hours
-        result = scheduler.run_now()
+        result = scheduler.run_now(workspace=workspace, window_hours=window_hours)
         if result is None:
             return {"error": "sleep cycle failed", "workspace": workspace or scheduler.workspace}
         from backend import api as _core
