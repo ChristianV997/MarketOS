@@ -74,8 +74,7 @@ def _record(event: Event, repository: EventRepository | None) -> AppendResult | 
         return None
     # Explicit local repository only. No staging/network adapter or implicit
     # default. This is a review receipt, never a transactional claim to execute.
-    if type(repository) not in (InMemoryEventRepository, JsonlEventRepository):
-        raise ReviewUnavailable("review_repository_not_local")
+    _local_repository(repository)
     existing = repository.get(event.event_id)
     if existing is not None:
         if existing.workspace_id != event.workspace_id or existing.replay_hash() != event.replay_hash():
@@ -125,11 +124,22 @@ def _project(
         req, requested_budget_cap=ApprovalBudgetCap("no live authority", 0, 0, currency, 0),
         conditions=tuple(replace(c, satisfied=False, evidence_ref="") for c in req.conditions),
     )
-    is_ad = request_type == "ad_budget_change"
+    # Keep reductions distinct from scaling, and CRM handoffs distinct from
+    # outreach. Unknown combinations must not silently acquire another action.
+    routes = {
+        ("ad_budget_change", "scale_up"): ("scale_ad_budget", "ads_content", "finance", "ad_spend"),
+        ("ad_budget_change", "scale_down"): ("reduce_ad_budget", "ads_content", "finance", "ad_spend"),
+        ("crm_mutation", "human_handoff"): ("crm_mutation", "sales", "sales", "human_review_capacity"),
+        ("customer_message", "draft_review"): ("send_sales_outreach", "sales", "sales", "sales_outreach_capacity"),
+        ("customer_message", "follow_up_review"): ("send_sales_outreach", "sales", "sales", "sales_outreach_capacity"),
+    }
+    route = routes.get((request_type, action_name))
+    if route is None:
+        raise ReviewUnavailable("review_governor_action_invalid")
+    action_type, domain, department, resource = route
     governor = evaluate_execution_request(ExecutionDecisionRequest(
-        request_id=review_id, action_type="scale_ad_budget" if is_ad else "send_sales_outreach",
-        domain="ads_content" if is_ad else "sales", owner_department="finance" if is_ad else "sales",
-        workspace_id=access.workspace_id, resource_type="ad_spend" if is_ad else "sales_outreach_capacity",
+        request_id=review_id, action_type=action_type, domain=domain, owner_department=department,
+        workspace_id=access.workspace_id, resource_type=resource,
         requested_amount=0.0, approval_state="not_requested", trustos_decision="blocked",
     ), budgets=())
     event = Event(
@@ -263,7 +273,9 @@ def prepare_sales_review(
     row = matching[0]
     if expected_review_id is not None and row["review_id"] != expected_review_id:
         raise ReviewUnavailable("sales_review_superseded")
-    if row["follow_up_blocker"] in {"opted_out", "outside_review_window", "superseded_conversation"}:
+    if (row["follow_up_blocker"] in {"opted_out", "outside_review_window", "superseded_conversation",
+                                     "ambiguous_latest_message"}
+            or (row["follow_up_blocker"] == "human_handoff" and not row["handoff"])):
         raise ReviewUnavailable("sales_review_not_actionable")
     if row["handoff"]:
         name, typ, content = "human_handoff", "crm_mutation", row["handoff"]
@@ -306,6 +318,13 @@ class RecordedReviewEvent:
 def _local_repository(repository: EventRepository) -> None:
     if type(repository) not in (InMemoryEventRepository, JsonlEventRepository):
         raise ReviewUnavailable("review_repository_not_local")
+    if type(repository) is JsonlEventRepository:
+        try:
+            repository._local_path(repository.path)
+        except (OSError, ValueError, TypeError):
+            raise ReviewUnavailable("review_repository_not_local") from None
+        if repository._unusable:
+            raise ReviewUnavailable("review_receipt_unverified")
 
 
 def _exact_persisted(event: Event, repository: EventRepository) -> None:

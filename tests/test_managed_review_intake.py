@@ -74,6 +74,58 @@ def test_reused_id_with_conflicting_body_fails_closed():
         _fixture_projection(repo)
 
 
+def test_failed_jsonl_write_cannot_become_an_idempotent_review(tmp_path, monkeypatch):
+    import os
+    from backend.events.repository import JsonlEventRepository
+
+    path = tmp_path / "review.jsonl"
+    repo = JsonlEventRepository(path)
+    fsync = os.fsync
+    calls = 0
+
+    def fail_once(fd):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise OSError("fixture sync failure")
+        return fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", fail_once)
+    event = _fixture_projection().event
+    with pytest.raises(OSError, match="fixture sync failure"):
+        _fixture_projection(repo)
+    assert repo.get(event.event_id) is None
+    retry = _fixture_projection(repo)
+    assert retry.receipt.appended and not retry.receipt.idempotent
+    assert _fixture_projection(JsonlEventRepository(path)).receipt.idempotent
+
+
+def test_review_rechecks_jsonl_path_and_rejects_unknown_action(tmp_path):
+    from pathlib import Path
+    from backend.events.repository import JsonlEventRepository
+
+    repo = JsonlEventRepository(tmp_path / "review.jsonl")
+    repo.path = Path(r"\\server\share\review.jsonl")
+    with pytest.raises(intake.ReviewUnavailable, match="review_repository_not_local"):
+        _fixture_projection(repo)
+    with pytest.raises(intake.ReviewUnavailable, match="review_governor_action_invalid"):
+        _fixture_projection(action_name="unknown")
+
+
+@pytest.mark.parametrize("action", ["reduce_ad_budget", "crm_mutation"])
+def test_new_governor_actions_require_approval(action):
+    from evaluation.companyos.resource_execution_governor import (
+        ExecutionDecisionRequest, evaluate_execution_request,
+    )
+
+    result = evaluate_execution_request(ExecutionDecisionRequest(
+        "fixture", action, "sales" if action == "crm_mutation" else "ads_content",
+        "sales" if action == "crm_mutation" else "finance", "ws-a",
+    ))
+    assert result.outcome == "requires_approval"
+    assert result.approvals[0].linked_action == action
+
+
 def test_nonlocal_repository_and_expired_intent_are_rejected():
     with pytest.raises(intake.ReviewUnavailable, match="review_repository_not_local"):
         _fixture_projection(object())
@@ -138,6 +190,7 @@ def test_actual_campaign_review_intake_composed(request):
         intake.prepare_campaign_budget_review(replace(campaign, policy=replace(campaign.policy,
                                                     max_cohort_age_hours=6)), access=access)
     assert outcome.governor.outcome == "hard_block" and outcome.receipt.appended
+    assert outcome.governor.action_type == "scale_ad_budget"
     assert intake.prepare_campaign_budget_review(campaign, access=access, repository=repo).receipt.idempotent
     # A short-lived independently reviewed coverage proof must also bound
     # the receipt's lifetime, not merely the budget snapshot commitment.
@@ -155,6 +208,7 @@ def test_actual_campaign_review_intake_composed(request):
                                                     campaign_products=(), coverage_reference=None)), access=access)
     reduction = intake.prepare_campaign_budget_review(build(supplier_cost=75), access=access)
     assert reduction.event.payload["action"] == "scale_down"
+    assert reduction.governor.action_type == "reduce_ad_budget"
     assert reduction.event.payload["details"]["proposed"] == "80.0"
     with pytest.raises(intake.ReviewUnavailable, match="campaign_review_not_actionable"):
         intake.prepare_campaign_budget_review(build(min_orders=7), access=access)
@@ -196,6 +250,7 @@ def test_actual_supervised_sales_intake_replays_new_optout_and_handoff():
     repo = InMemoryEventRepository()
     review = intake.prepare_sales_review([first, consent], repository=repo, **kwargs)
     assert review.event.payload["action"] == "follow_up_review"
+    assert review.governor.action_type == "send_sales_outreach"
     assert "Private fixture answer" not in review.event.canonical_json()
     assert "fixture-contact" not in review.event.canonical_json()
     assert review.request.status == "blocked_by_policy"
@@ -208,7 +263,24 @@ def test_actual_supervised_sales_intake_replays_new_optout_and_handoff():
     handoff = intake.prepare_sales_review([event("price", 100, "What is the price?")], **kwargs)
     assert handoff.event.payload["action"] == "human_handoff"
     assert handoff.request.request_type == "crm_mutation"
+    assert handoff.governor.action_type == "crm_mutation"
     assert handoff.event.payload["execution_authorized"] is False
+    # A different conversation for the same lead now requires a human. The
+    # earlier conversation still has a draft in the replay, but cannot stage it.
+    other = event("other-price", 500, "What is your price?")
+    other_conversation = inbox.conversation_id("fixture-contact", "other-conversation")
+    other = replace(other, aggregate_id=other_conversation,
+                    payload={**other.payload, "conversation_id": "other-conversation"})
+    from services.sales_automation.pilot import replay_supervised_inbox
+    rows = replay_supervised_inbox([first, consent, other], access=ACCESS, inbox=inbox,
+        approved_faq_context=faq, as_of=as_of.timestamp())["reviews"]
+    old = next(row for row in rows if row["conversation_id"] == conversation)
+    assert old["draft"] and old["follow_up_blocker"] == "human_handoff" and not old["handoff"]
+    with pytest.raises(intake.ReviewUnavailable, match="sales_review_not_actionable"):
+        intake.prepare_sales_review([first, consent, other], repository=repo, **kwargs)
+    current = intake.prepare_sales_review([first, consent, other],
+        **{**kwargs, "conversation_id": other_conversation})
+    assert current.governor.action_type == "crm_mutation"
 
 
 def _manual_campaign(request):

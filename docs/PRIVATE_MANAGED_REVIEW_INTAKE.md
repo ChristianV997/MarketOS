@@ -37,6 +37,15 @@ MARKETOS_REQUIRE_CAMPAIGN_ECONOMICS_TEST=1; dependency tests must not skip in
 that composition. Provider authorization, transactional compare-and-set and
 account-binding resolvers remain prerequisites for future supervised execution.
 
+JSONL paths must be local regular files: URI, UNC/device, remote drive,
+symlink/junction and unverified mount paths are rejected. JSONL appends publish
+their in-memory receipt only after flush and sync; failed writes are rolled back
+or the instance is disabled if the outcome is uncertain. An incomplete tail
+must be repaired separately before appending. This adapter assumes one writer
+and a trusted local directory, not hostile concurrent path replacement.
+Budget increases and reductions and CRM handoffs have distinct offline
+governor actions. A lead-level human handoff blocks older conversation drafts.
+
 ## Local campaign disposition and observed-state receipts
 
 The typed local campaign entrypoints also support a terminal human checklist
