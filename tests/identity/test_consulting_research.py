@@ -1,6 +1,8 @@
 import json
 import shutil
+import sqlite3
 import subprocess
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -10,10 +12,9 @@ from fastapi.testclient import TestClient
 from api.routes import consulting_research as route
 from api.routes.research import router as research_router
 from backend.identity.http import get_token_verifier, get_workspace_repository
-from backend.identity.principal import VerifiedPrincipal
+from backend.identity.principal import ClerkSessionTokenVerifier
 from backend.identity.repository import OWNER_TYPE
 from backend.identity.roles import CLIENT_VIEWER, INTERNAL_OPERATOR
-from backend.identity.workspaces import WorkspaceAccess
 
 URL = "/api/consulting-research/report"
 BODY = {"request_version": "consulting-live-research-request-v1", "query": "portable blender",
@@ -21,23 +22,30 @@ BODY = {"request_version": "consulting-live-research-request-v1", "query": "port
 AUTH = {"Authorization": "Bearer operator"}
 
 
-class Verifier:
-    def verify(self, token):
-        return VerifiedPrincipal("https://identity.test", token)
+ISSUER = "https://identity.test"
+PARTY = "https://marketos.test"
 
 
-class Repository:
-    def memberships_for(self, principal):
-        role = INTERNAL_OPERATOR if principal.subject == "operator" else CLIENT_VIEWER
-        return [WorkspaceAccess(principal.issuer, principal.subject, "workspace-operator-1", OWNER_TYPE, "Owner", role)]
+def fixture_claims(token):
+    """Synthetic claim source only; no real signing keys or session tokens."""
+    return {"iss": ISSUER, "sub": token, "exp": 10 if token == "expired" else 200,
+            "azp": "https://other.test" if token == "wrong-party" else PARTY}
 
 
 @pytest.fixture
-def setup(tmp_path, monkeypatch):
+def setup(tmp_path, monkeypatch, repo):
     app = FastAPI()
     app.include_router(research_router)
-    app.dependency_overrides[get_token_verifier] = Verifier
-    app.dependency_overrides[get_workspace_repository] = Repository
+    verifier = ClerkSessionTokenVerifier(
+        fixture_claims, issuer=ISSUER, authorized_parties=[PARTY], clock=lambda: 100,
+    )
+    repo.create_workspace("workspace-operator-1", OWNER_TYPE, "Owner")
+    repo.create_workspace("workspace-operator-2", OWNER_TYPE, "Other")
+    repo.add_member("workspace-operator-1", ISSUER, "operator", INTERNAL_OPERATOR)
+    repo.add_member("workspace-operator-1", ISSUER, "viewer", CLIENT_VIEWER)
+    repo.add_member("workspace-operator-2", ISSUER, "other", INTERNAL_OPERATOR)
+    app.dependency_overrides[get_token_verifier] = lambda: verifier
+    app.dependency_overrides[get_workspace_repository] = lambda: repo
     monkeypatch.setattr(route, "ARTIFACTS", tmp_path)
     path = tmp_path / "snapshot.json"
     fixture = Path(__file__).parents[1] / "fixtures/market_research/manifest_inline.json"
@@ -123,6 +131,28 @@ def test_denied_before_lookup(setup, monkeypatch):
     assert client.post(URL + "?workspace_id=x", headers=AUTH, json=BODY).status_code == 422
     client.app.dependency_overrides.clear()
     assert client.post(URL, headers=AUTH, json=BODY).status_code == 503
+
+
+def test_membership_rechecked_between_requests(setup, db_path):
+    client, _ = setup
+    assert client.post(URL, headers=AUTH, json=BODY).status_code == 200
+    with closing(sqlite3.connect(db_path)) as conn:
+        conn.execute("UPDATE workspace_members SET role = ? WHERE subject = ?", (CLIENT_VIEWER, "operator"))
+        conn.commit()
+        assert client.post(URL, headers=AUTH, json=BODY).status_code == 403
+        conn.execute("DELETE FROM workspace_members WHERE subject = ?", ("operator",))
+        conn.commit()
+        assert client.post(URL, headers=AUTH, json=BODY).status_code == 403
+
+
+@pytest.mark.parametrize("subject,status", [
+    ("other", 404), ("unregistered", 403), ("expired", 401), ("wrong-party", 401),
+])
+def test_workspace_and_claim_boundaries(setup, subject, status):
+    client, _ = setup
+    response = client.post(URL, headers={"Authorization": f"Bearer {subject}"}, json=BODY)
+    assert response.status_code == status
+    assert "workspace-operator-1" not in response.text
 
 
 @pytest.mark.parametrize("mode,status", [
