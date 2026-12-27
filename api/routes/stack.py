@@ -62,5 +62,5 @@ def recommend(
         result = recommend_stack(request)
         return json_safe({"result": result.to_dict()})
     except Exception:  # noqa: BLE001
-        _log.warning("recommend_failed", exc_info=True)
+        _log.warning("recommend_failed")
         return {"error": "internal_error"}

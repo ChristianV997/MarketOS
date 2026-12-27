@@ -32,7 +32,7 @@ def create_plan(payload: dict[str, Any] = Body(default={} )):
             create_review_cadence=bool(payload.get("create_review_cadence", True)),
         )
     except Exception:
-        _log.warning("create_plan_failed", exc_info=True)
+        _log.warning("create_plan_failed")
         return {"status": "failed", "errors": ["internal_error"]}
 
 
