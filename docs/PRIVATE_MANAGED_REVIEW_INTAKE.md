@@ -7,7 +7,8 @@ sales entrypoint replays all server-supplied bounded inbox history using #530.
 An optional expected review ID prevents a stale selected review from silently
 becoming a different draft after new incoming events. Campaign receipt expiry
 is capped by budget freshness, reviewed period age, and every evidence expiry,
-including the independently reviewed campaign coverage proof. Actionable
+including the independently reviewed campaign coverage proof and every
+event row's evidence reference. Actionable
 campaigns also require reviewed mature capture-cohort coverage; the receipt
 records the exclusive UTC cutoff and measurement basis and expires no later
 than that cutoff plus its policy freshness limit.
@@ -51,7 +52,11 @@ by changing policy or proposed amount. Selection also checks the local replay
 for newer reviewed budget snapshots or observed-state receipts for the same
 campaign. Capture time, not review time, determines freshness; conflicting
 equal-time commitments fail closed. A later review of old evidence cannot
-revive it. Exact historical retries use the prefix before the existing
+revive it. A selection is also refused when another recorded review of the
+campaign has a later cohort cutoff, or has different source evidence at the
+same budget capture and cutoff (corrected costs or late refunds do not change
+the budget snapshot). Neither such proposal can be selected; capture and review
+a newer budget snapshot with the current evidence. Exact historical retries use the prefix before the existing
 disposition and are idempotent; competing
 choices, actor, review or other content are conflicts. This is a local single
 writer, not a provider lock, multi-writer CAS, or an external execution queue.

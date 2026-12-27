@@ -581,6 +581,65 @@ def test_campaign_budget_observation_denies_unverified_stale_mismatched_or_decli
     assert len(spoofed_repo.replay()) == 2
 
 
+def test_review_lifetime_is_capped_by_the_earliest_row_evidence_expiry(request):
+    campaign, access = _manual_campaign(request)
+    from services.ecommerce_operator.reviewed_events import source_review_hash
+
+    expiry = campaign.as_of + timedelta(minutes=30)
+    events = list(campaign.events)
+    original = next(event for event in events if event.event_type == "PaymentCaptured")
+    changed = replace(original, payload={**original.payload, "evidence_ref": {
+        **original.payload["evidence_ref"], "valid_until": expiry.isoformat()}})
+    events[events.index(original)] = changed
+    review = campaign.source_reviews["payments"]
+    review = replace(review, event_hashes=tuple(
+        (event_id, changed.replay_hash() if event_id == original.event_id else digest)
+        for event_id, digest in review.event_hashes))
+    review = replace(review, review_reference=replace(
+        review.review_reference, snapshot_hash=source_review_hash("payments", review)))
+    shortened = replace(campaign, events=tuple(events),
+                        source_reviews={**campaign.source_reviews, "payments": review})
+    projection = intake.prepare_campaign_budget_review(shortened, access=access)
+    assert projection.event.payload["expires_at"] == expiry.astimezone(timezone.utc).isoformat()
+
+
+@pytest.mark.parametrize("first", ["older_evidence", "newer_evidence"])
+def test_newer_economics_on_one_budget_snapshot_blocks_the_old_increase(request, tmp_path, first):
+    from backend.events.repository import JsonlEventRepository
+
+    increase, access = _manual_campaign(request)
+    build = request.getfixturevalue("campaign_review_fixture")
+    # Same budget snapshot; corrected supplier costs turn the increase into a cut.
+    cut = build(cap=110, supplier_cost=75)
+    assert cut.budget.reference.snapshot_hash == increase.budget.reference.snapshot_hash
+    path = tmp_path / "reviews.jsonl"
+    repo = JsonlEventRepository(path)
+    ordered = [increase, cut] if first == "older_evidence" else [cut, increase]
+    reviews = {id(item): intake.prepare_campaign_budget_review(item, access=access, repository=repo)
+               for item in ordered}
+    assert reviews[id(increase)].event.payload["action"] == "scale_up"
+    assert reviews[id(cut)].event.payload["action"] == "scale_down"
+    # Neither order says which is current, so neither proposal may be selected.
+    for target in (repo, JsonlEventRepository(path)):
+        for item in (increase, cut):
+            with pytest.raises(intake.ReviewUnavailable, match="review_disposition_superseded"):
+                intake.record_campaign_review_disposition(
+                    item, access=access, expected_review_id=reviews[id(item)].event.event_id,
+                    disposition="selected_for_manual_review",
+                    decided_at=item.as_of + timedelta(minutes=1), repository=target,
+                )
+    # A newer budget capture, reviewed with the current evidence, recovers.
+    captured = cut.as_of + timedelta(minutes=5)
+    fresh = replace(cut, budget=_post_budget(cut, captured, amount=100), as_of=captured)
+    review = intake.prepare_campaign_budget_review(fresh, access=access, repository=repo)
+    chosen = intake.record_campaign_review_disposition(
+        fresh, access=access, expected_review_id=review.event.event_id,
+        disposition="selected_for_manual_review",
+        decided_at=captured + timedelta(minutes=1), repository=repo,
+    )
+    assert chosen.receipt.appended and chosen.event.payload["execution_authorized"] is False
+
+
 def test_manual_review_receipt_contract_never_accepts_unconfigured_repository():
     with pytest.raises(intake.ReviewUnavailable, match="review_repository_not_local"):
         intake.record_campaign_review_disposition(object(), access=ACCESS,

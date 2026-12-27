@@ -190,7 +190,9 @@ def prepare_campaign_budget_review(
     expiry = min(as_of + timedelta(hours=24), cutoff_expiry,
                  budget_captured_at + timedelta(hours=request.policy.max_budget_age_hours),
                  request.scope.period_close + timedelta(days=request.policy.max_period_age_days),
-                 *(_moment(datetime.fromisoformat(ref.valid_until.replace("Z", "+00:00"))) for ref in refs))
+                 *(_moment(datetime.fromisoformat(ref.valid_until.replace("Z", "+00:00"))) for ref in refs),
+                 *(_receipt_time(event.payload["evidence_ref"]["valid_until"].replace("Z", "+00:00"))
+                   for event in request.events))
     source_hash = _digest({
         "events": _manifest(request.events),
         "budget_reference": request.budget.reference.to_dict(),
@@ -329,8 +331,10 @@ def _require_latest_campaign_budget(
 
     Capture time, not review creation time, orders evidence. A later review
     of an old snapshot cannot revive it. Equal-time distinct commitments are
-    ambiguous and fail closed. Only an exact historical retry uses the prefix
-    before its existing receipt; every new receipt checks the current history.
+    ambiguous and fail closed. A proposal is also superseded by a review with
+    a later cohort cutoff, or by different source evidence that neither time
+    orders. Only an exact historical retry uses the prefix before its existing
+    receipt; every new receipt checks the current history.
     """
     details = original.payload["details"]
     keys = ("platform", "ad_account_ref", "campaign_id")
@@ -376,6 +380,17 @@ def _require_latest_campaign_budget(
         observed = _receipt_time(at)
         if observed > captured or (observed == captured and commitment != snapshot_hash):
             raise ReviewUnavailable("review_observation_superseded" if observation else "review_disposition_superseded")
+        if observation or event.event_type != "operator.review_requested":
+            continue
+        # A proposal rests on the source evidence too, not only on the budget:
+        # corrected costs or late refunds leave the budget snapshot unchanged.
+        cutoff_text, source_hash = evidence.get("cohort_cutoff_at"), event.payload.get("source_hash")
+        if not isinstance(cutoff_text, str) or not isinstance(source_hash, str) or len(source_hash) != 64:
+            raise ReviewUnavailable("review_disposition_evidence_unverifiable")
+        cutoff, own_cutoff = _receipt_time(cutoff_text), _receipt_time(details["cohort_cutoff_at"])
+        if cutoff > own_cutoff or (observed == captured and cutoff == own_cutoff
+                                   and source_hash != original.payload["source_hash"]):
+            raise ReviewUnavailable("review_disposition_superseded")
     if retry:
         # A get() without a matching replay entry cannot establish history.
         raise ReviewUnavailable("review_disposition_evidence_unverifiable")
