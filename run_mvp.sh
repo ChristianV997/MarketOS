@@ -58,7 +58,7 @@ if result['status'] == 'ok':
     print('📊 Next steps:')
     print('  1. View campaign details: cat state/dropship.json | python -m json.tool')
     print('  2. Check costs: curl http://localhost:8000/api/dropship/costs/summary')
-    print('  3. Monitor dashboard: streamlit run backend/monitoring/streamlit_dashboard.py')
+    print('  3. Monitor dashboard: python scripts/run_operator_dashboard.py')
     print('  4. Run orchestrator: python -m orchestrator.main')
 "
 
