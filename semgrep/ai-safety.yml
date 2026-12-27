@@ -44,7 +44,7 @@ rules:
   - id: marketos-fastapi-raw-exception-detail
     languages: [python]
     message: Do not expose exception text in a FastAPI response; return a stable error code and log the exception server-side.
-    severity: WARNING
+    severity: ERROR
     metadata:
       category: security
       confidence: HIGH
@@ -79,4 +79,5 @@ rules:
           - pattern: 'JSONResponse(..., content={"detail": str($EXCEPTION), ...}, ...)'
           - pattern: 'JSONResponse(..., content={"message": str($EXCEPTION), ...}, ...)'
     paths:
-      include: ["api/**", "backend/api.py", "backend/sidecars/**", "semgrep/ai-safety.py"]
+      # semgrep/ai-safety.py holds intentional positives; `semgrep --test` checks it.
+      include: ["api/**", "backend/api.py", "backend/sidecars/**"]

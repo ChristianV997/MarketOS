@@ -20,7 +20,11 @@ def test_semgrep_policy_contains_narrow_exception_disclosure_rule() -> None:
     policy = RULE_PATH.read_text(encoding="utf-8")
 
     assert policy.count(f"id: {RULE_ID}") == 1
-    assert "severity: WARNING" in policy
+    rule = policy.split(f"  - id: {RULE_ID}", 1)[1].split("\n  - id:", 1)[0]
+    assert "severity: ERROR" in rule
+    # The annotated fixture is checked with ``semgrep --test``; scanning it as
+    # production code would fail the blocking job on its intentional positives.
+    assert '"semgrep/ai-safety.py"' not in rule
     assert "detail=$DETAIL" in policy
     assert "str($EXCEPTION)" in policy
     assert "repr($EXCEPTION)" in policy
@@ -80,3 +84,7 @@ def test_semgrep_cli_executes_fixture_when_available() -> None:
     assert result.returncode == 0, json.dumps(
         {"stdout": result.stdout[-4000:], "stderr": result.stderr[-4000:]}
     )
+
+
+def test_policy_regression_does_not_add_a_scanner_workflow() -> None:
+    assert not (ROOT / ".github" / "workflows" / "fastapi-policy-regression.yml").exists()
