@@ -10,6 +10,7 @@ interface WsState {
   lastWorker: string | null;
   taskInventory: AnyData | null;
   handleMessage: (msg: AnyData) => void;
+  reset: () => void;
 }
 
 export const useWsStore = create<WsState>((set) => ({
@@ -18,6 +19,15 @@ export const useWsStore = create<WsState>((set) => ({
   roasHistory: [],
   lastWorker: null,
   taskInventory: null,
+
+  reset: () =>
+    set({
+      snapshot: null,
+      capitalHistory: [],
+      roasHistory: [],
+      lastWorker: null,
+      taskInventory: null,
+    }),
 
   handleMessage: (msg) =>
     set((s) => {

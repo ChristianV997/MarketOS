@@ -1,4 +1,5 @@
 import { useDeferredValue, useEffect, useMemo, useState, useTransition } from "react";
+import { onAuthTokenProviderChange } from "@/lib/authToken";
 import { CandidateDetailPanel } from "@/features/first-phase-cockpit/components/CandidateDetailPanel";
 import { CockpitStatusBanner } from "@/features/first-phase-cockpit/components/CockpitStatusBanner";
 import { CockpitToolbar } from "@/features/first-phase-cockpit/components/CockpitToolbar";
@@ -51,6 +52,15 @@ export default function FirstPhaseEvidenceCockpitPage() {
   useEffect(() => {
     setWindowStart(0);
   }, [deferredFilter.query, deferredFilter.risk, deferredFilter.decision, deferredFilter.topOnly, deferredFilter.topN]);
+
+  useEffect(() => {
+    return onAuthTokenProviderChange(() => {
+      setSelectedId(null);
+      setSupplierCsvPreview(null);
+      setExportMessage(null);
+      setWindowStart(0);
+    });
+  }, []);
 
   useEffect(() => {
     writeStoredFilter(deferredFilter);

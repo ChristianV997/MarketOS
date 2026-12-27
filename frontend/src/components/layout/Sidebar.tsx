@@ -13,6 +13,9 @@ import {
   ClipboardList,
   ListOrdered,
   Telescope,
+  FileSearch,
+  TrendingUp,
+  ShieldCheck,
   UserCheck,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -28,10 +31,13 @@ const NAV = [
   { to: "/risk",      icon: ShieldAlert,      label: "Risk"       },
   { to: "/replay",    icon: History,          label: "Replay"     },
   { to: "/services",  icon: Wrench,           label: "Services"   },
+  { to: "/operator/consulting-research", icon: FileSearch, label: "Consulting Research" },
   { to: "/operator/events", icon: ListChecks, label: "Operator Events" },
-  { to: "/operator/services", icon: ClipboardList, label: "Service Workbench" },
   { to: "/operator/first-phase", icon: Telescope, label: "First-phase cockpit" },
   { to: "/operator/research", icon: ListOrdered, label: "Research Portfolio" },
+  { to: "/operator/performance", icon: TrendingUp, label: "Owner Performance" },
+  { to: "/operator/approval-ledger", icon: ShieldCheck, label: "Approval Ledger" },
+  { to: "/operator/services", icon: ClipboardList, label: "Service Workbench" },
   { to: "/client/profile", icon: UserCheck, label: "Client CRM" },
 ];
 
@@ -90,7 +96,7 @@ export default function Sidebar({
       </nav>
 
       <div className="p-3 border-t border-white/[0.06]">
-        <p className="text-[10px] text-zinc-600 text-center">v2.0 — autonomous</p>
+        <p className="text-[10px] text-zinc-500 text-center">v2.0 — supervised · dry-run</p>
       </div>
     </aside>
   );

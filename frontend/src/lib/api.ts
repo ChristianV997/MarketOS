@@ -2,7 +2,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 
 import { apiJson } from "./apiRequest.ts";
 
-const get = <T>(path: string) => apiJson<T>(path);
+const get = <T>(path: string, signal?: AbortSignal) => apiJson<T>(path, signal ? { signal } : undefined);
 
 const post = <T>(path: string, body?: unknown) =>
   apiJson<T>(path, {
@@ -35,29 +35,29 @@ const SLOW = 60_000;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyData = any;
 
-export const useMetricsData       = () => useQuery<AnyData>({ queryKey: ["metrics"],            queryFn: () => get("/metrics"),                         refetchInterval: FAST });
-export const useSnapshot          = () => useQuery<AnyData>({ queryKey: ["snapshot"],           queryFn: () => get("/snapshot"),                        refetchInterval: FAST });
-export const useOpportunities     = () => useQuery<AnyData>({ queryKey: ["opportunities"],      queryFn: () => get("/opportunities?limit=30"),           refetchInterval: MED  });
-export const useCampaigns         = () => useQuery<AnyData>({ queryKey: ["campaigns"],          queryFn: () => get("/campaigns"),                       refetchInterval: MED  });
-export const useCreatives         = () => useQuery<AnyData>({ queryKey: ["creatives"],          queryFn: () => get("/creatives"),                       refetchInterval: MED  });
-export const useGeo               = () => useQuery<AnyData>({ queryKey: ["geo"],                queryFn: () => get("/geo"),                             refetchInterval: MED  });
-export const useAlerts            = () => useQuery<AnyData>({ queryKey: ["alerts"],             queryFn: () => get("/alerts"),                          refetchInterval: FAST });
-export const useRisk              = () => useQuery<AnyData>({ queryKey: ["risk"],               queryFn: () => get("/risk"),                            refetchInterval: MED  });
-export const useRiskStatus        = () => useQuery<AnyData>({ queryKey: ["risk_status"],        queryFn: () => get("/risk/status"),                     refetchInterval: FAST });
-export const useAgents            = () => useQuery<AnyData>({ queryKey: ["agents"],             queryFn: () => get("/agents"),                          refetchInterval: MED  });
-export const useRuntimeTasks      = () => useQuery<AnyData>({ queryKey: ["runtime_tasks"],      queryFn: () => get("/runtime/tasks"),                   refetchInterval: FAST });
-export const useEvents            = (limit = 200) => useQuery<AnyData>({ queryKey: ["events", limit], queryFn: () => get(`/events?limit=${limit}`),    refetchInterval: FAST });
-export const usePredictionErrors  = () => useQuery<AnyData>({ queryKey: ["pred_errors"],        queryFn: () => get("/prediction_errors?limit=100"),     refetchInterval: MED  });
-export const useCalibration       = () => useQuery<AnyData>({ queryKey: ["calibration"],        queryFn: () => get("/simulation/calibration"),          refetchInterval: SLOW });
-export const useSimulationScores  = () => useQuery<AnyData>({ queryKey: ["sim_scores"],         queryFn: () => get("/simulation/scores?limit=20"),      refetchInterval: MED  });
-export const usePlaybook          = () => useQuery<AnyData>({ queryKey: ["playbook"],           queryFn: () => get("/playbook"),                        refetchInterval: MED  });
-export const usePortfolio         = () => useQuery<AnyData>({ queryKey: ["portfolio"],          queryFn: () => get("/portfolio"),                       refetchInterval: MED  });
-export const useCapitalAllocation = () => useQuery<AnyData>({ queryKey: ["capital_allocation"], queryFn: () => get("/capital_allocation"),              refetchInterval: MED  });
-export const useMacro             = () => useQuery<AnyData>({ queryKey: ["macro"],              queryFn: () => get("/macro"),                           refetchInterval: SLOW });
-export const useCausal            = () => useQuery<AnyData>({ queryKey: ["causal"],             queryFn: () => get("/causal"),                          refetchInterval: SLOW });
-export const useAccounts          = () => useQuery<AnyData>({ queryKey: ["accounts"],           queryFn: () => get("/accounts"),                        refetchInterval: MED  });
-export const usePhase             = () => useQuery<AnyData>({ queryKey: ["phase"],              queryFn: () => get("/phase"),                           refetchInterval: MED  });
-export const useBandit            = () => useQuery<AnyData>({ queryKey: ["bandit"],             queryFn: () => get("/bandit"),                          refetchInterval: SLOW });
+export const useMetricsData       = () => useQuery<AnyData>({ queryKey: ["metrics"],            queryFn: ({ signal }) => get("/metrics", signal),                         refetchInterval: FAST });
+export const useSnapshot          = (opts?: { enabled?: boolean }) => useQuery<AnyData>({ queryKey: ["snapshot"], queryFn: ({ signal }) => get("/snapshot", signal), refetchInterval: FAST, ...opts });
+export const useOpportunities     = () => useQuery<AnyData>({ queryKey: ["opportunities"],      queryFn: ({ signal }) => get("/opportunities?limit=30", signal),           refetchInterval: MED  });
+export const useCampaigns         = () => useQuery<AnyData>({ queryKey: ["campaigns"],          queryFn: ({ signal }) => get("/campaigns", signal),                       refetchInterval: MED  });
+export const useCreatives         = () => useQuery<AnyData>({ queryKey: ["creatives"],          queryFn: ({ signal }) => get("/creatives", signal),                       refetchInterval: MED  });
+export const useGeo               = () => useQuery<AnyData>({ queryKey: ["geo"],                queryFn: ({ signal }) => get("/geo", signal),                             refetchInterval: MED  });
+export const useAlerts            = () => useQuery<AnyData>({ queryKey: ["alerts"],             queryFn: ({ signal }) => get("/alerts", signal),                          refetchInterval: FAST });
+export const useRisk              = () => useQuery<AnyData>({ queryKey: ["risk"],               queryFn: ({ signal }) => get("/risk", signal),                            refetchInterval: MED  });
+export const useRiskStatus        = () => useQuery<AnyData>({ queryKey: ["risk_status"],        queryFn: ({ signal }) => get("/risk/status", signal),                     refetchInterval: FAST });
+export const useAgents            = () => useQuery<AnyData>({ queryKey: ["agents"],             queryFn: ({ signal }) => get("/agents", signal),                          refetchInterval: MED  });
+export const useRuntimeTasks      = () => useQuery<AnyData>({ queryKey: ["runtime_tasks"],      queryFn: ({ signal }) => get("/runtime/tasks", signal),                   refetchInterval: FAST });
+export const useEvents            = (limit = 200) => useQuery<AnyData>({ queryKey: ["events", limit], queryFn: ({ signal }) => get(`/events?limit=${limit}`, signal),    refetchInterval: FAST });
+export const usePredictionErrors  = () => useQuery<AnyData>({ queryKey: ["pred_errors"],        queryFn: ({ signal }) => get("/prediction_errors?limit=100", signal),     refetchInterval: MED  });
+export const useCalibration       = () => useQuery<AnyData>({ queryKey: ["calibration"],        queryFn: ({ signal }) => get("/simulation/calibration", signal),          refetchInterval: SLOW });
+export const useSimulationScores  = () => useQuery<AnyData>({ queryKey: ["sim_scores"],         queryFn: ({ signal }) => get("/simulation/scores?limit=20", signal),      refetchInterval: MED  });
+export const usePlaybook          = () => useQuery<AnyData>({ queryKey: ["playbook"],           queryFn: ({ signal }) => get("/playbook", signal),                        refetchInterval: MED  });
+export const usePortfolio         = () => useQuery<AnyData>({ queryKey: ["portfolio"],          queryFn: ({ signal }) => get("/portfolio", signal),                       refetchInterval: MED  });
+export const useCapitalAllocation = () => useQuery<AnyData>({ queryKey: ["capital_allocation"], queryFn: ({ signal }) => get("/capital_allocation", signal),              refetchInterval: MED  });
+export const useMacro             = () => useQuery<AnyData>({ queryKey: ["macro"],              queryFn: ({ signal }) => get("/macro", signal),                           refetchInterval: SLOW });
+export const useCausal            = () => useQuery<AnyData>({ queryKey: ["causal"],             queryFn: ({ signal }) => get("/causal", signal),                          refetchInterval: SLOW });
+export const useAccounts          = () => useQuery<AnyData>({ queryKey: ["accounts"],           queryFn: ({ signal }) => get("/accounts", signal),                        refetchInterval: MED  });
+export const usePhase             = () => useQuery<AnyData>({ queryKey: ["phase"],              queryFn: ({ signal }) => get("/phase", signal),                           refetchInterval: MED  });
+export const useBandit            = () => useQuery<AnyData>({ queryKey: ["bandit"],             queryFn: ({ signal }) => get("/bandit", signal),                          refetchInterval: SLOW });
 
 export function useTriggerCycle() {
   const qc = useQueryClient();

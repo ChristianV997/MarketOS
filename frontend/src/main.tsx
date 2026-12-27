@@ -1,22 +1,10 @@
 import "./index.css";
-import React from "react";
+import React, { Suspense, lazy } from "react";
 import ReactDOM from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createBrowserRouter, RouterProvider } from "react-router-dom";
 import Shell from "./components/layout/Shell";
 import ClientShell from "./components/layout/ClientShell";
-import Dashboard from "./pages/Dashboard";
-import Campaigns from "./pages/Campaigns";
-import Products from "./pages/Products";
-import Creatives from "./pages/Creatives";
-import Signals from "./pages/Signals";
-import Runtime from "./pages/Runtime";
-import Risk from "./pages/Risk";
-import Replay from "./pages/Replay";
-import Services from "./pages/Services";
-import OperatorEventDashboard from "./pages/OperatorEventDashboard";
-import ServiceDeliveryWorkbench from "./pages/ServiceDeliveryWorkbench";
-import FirstPhaseEvidenceCockpitPage from "./pages/FirstPhaseEvidenceCockpit";
 import OwnerResearchPortfolioPage from "./features/owner-research-portfolio/OwnerResearchPortfolioPage";
 import ClientProfileOnboardingPage from "./features/client-crm-profile/ClientProfileOnboardingPage";
 import { ApprovalLedgerReviewPage } from "./features/companyos-approval-ledger-review";
@@ -24,6 +12,36 @@ import { ConsultingResearchSurfacePage } from "./features/consulting-research-su
 import { isAccessRefusal } from "./lib/apiRequest";
 import { onAuthTokenProviderChange } from "./lib/authToken";
 import { initPosthog } from "./lib/posthog";
+import { useRuntimeStore } from "./runtimeStore";
+import { useWsStore } from "./store/ws";
+
+const Dashboard = lazy(() => import("./pages/Dashboard"));
+const Campaigns = lazy(() => import("./pages/Campaigns"));
+const Products = lazy(() => import("./pages/Products"));
+const Creatives = lazy(() => import("./pages/Creatives"));
+const Signals = lazy(() => import("./pages/Signals"));
+const Runtime = lazy(() => import("./pages/Runtime"));
+const Risk = lazy(() => import("./pages/Risk"));
+const Replay = lazy(() => import("./pages/Replay"));
+const Services = lazy(() => import("./pages/Services"));
+const OperatorEventDashboard = lazy(() => import("./pages/OperatorEventDashboard"));
+const ServiceDeliveryWorkbench = lazy(() => import("./pages/ServiceDeliveryWorkbench"));
+const FirstPhaseEvidenceCockpitPage = lazy(() => import("./pages/FirstPhaseEvidenceCockpit"));
+const OwnerPerformancePage = lazy(() => import("./pages/OwnerPerformance"));
+
+function LazyPage({ children }: { children: React.ReactNode }) {
+  return (
+    <Suspense
+      fallback={
+        <div className="p-6 text-sm text-zinc-400" role="status" aria-live="polite">
+          Loading workspace surface…
+        </div>
+      }
+    >
+      {children}
+    </Suspense>
+  );
+}
 
 initPosthog(); // no-op unless VITE_POSTHOG_KEY is set — see lib/posthog.ts
 
@@ -35,25 +53,31 @@ const queryClient = new QueryClient({
     mutations: { networkMode: "always" },
   },
 });
-// Signing in or out drops every cached response and asks again as the new caller.
-onAuthTokenProviderChange(() => { void queryClient.resetQueries(); });
+
+// Signing in, switching session, or signing out drops every cached response and runtime buffer.
+onAuthTokenProviderChange(() => {
+  useWsStore.getState().reset();
+  useRuntimeStore.getState().clear();
+  void queryClient.resetQueries();
+});
 
 const router = createBrowserRouter([
   {
     element: <Shell />,
     children: [
-      { path: "/", element: <Dashboard /> },
-      { path: "/campaigns", element: <Campaigns /> },
-      { path: "/products", element: <Products /> },
-      { path: "/creatives", element: <Creatives /> },
-      { path: "/signals", element: <Signals /> },
-      { path: "/runtime", element: <Runtime /> },
-      { path: "/risk", element: <Risk /> },
-      { path: "/replay", element: <Replay /> },
-      { path: "/services", element: <Services /> },
-      { path: "/operator/events", element: <OperatorEventDashboard /> },
-      { path: "/operator/services", element: <ServiceDeliveryWorkbench /> },
-      { path: "/operator/first-phase", element: <FirstPhaseEvidenceCockpitPage /> },
+      { path: "/", element: <LazyPage><Dashboard /></LazyPage> },
+      { path: "/campaigns", element: <LazyPage><Campaigns /></LazyPage> },
+      { path: "/products", element: <LazyPage><Products /></LazyPage> },
+      { path: "/creatives", element: <LazyPage><Creatives /></LazyPage> },
+      { path: "/signals", element: <LazyPage><Signals /></LazyPage> },
+      { path: "/runtime", element: <LazyPage><Runtime /></LazyPage> },
+      { path: "/risk", element: <LazyPage><Risk /></LazyPage> },
+      { path: "/replay", element: <LazyPage><Replay /></LazyPage> },
+      { path: "/services", element: <LazyPage><Services /></LazyPage> },
+      { path: "/operator/events", element: <LazyPage><OperatorEventDashboard /></LazyPage> },
+      { path: "/operator/services", element: <LazyPage><ServiceDeliveryWorkbench /></LazyPage> },
+      { path: "/operator/first-phase", element: <LazyPage><FirstPhaseEvidenceCockpitPage /></LazyPage> },
+      { path: "/operator/performance", element: <LazyPage><OwnerPerformancePage /></LazyPage> },
       { path: "/operator/research", element: <OwnerResearchPortfolioPage /> },
       { path: "/research", element: <OwnerResearchPortfolioPage /> },
       { path: "/operator/approval-ledger", element: <ApprovalLedgerReviewPage /> },
@@ -69,11 +93,6 @@ const router = createBrowserRouter([
     ],
   },
 ]);
-// Note: the previous tab-based App.tsx (and its exclusive-use components —
-// CommandCenter, MobileCommandCenter, DesktopWorkspace, etc.) is no longer
-// mounted anywhere (was reachable at /legacy during the Stratum 2
-// migration, now retired). The files themselves are left in place rather
-// than deleted, in case they're still wanted for reference.
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
