@@ -423,3 +423,53 @@ def test_live_transport_with_fixture_config_runs_no_network(monkeypatch):
     assert result.status == "network_gate_required"  # the transport is live whatever the config says
     assert result.listings == ()
     assert calls == []
+
+
+def test_live_transport_does_not_forward_the_token_through_a_redirect(monkeypatch):
+    """urllib copies Authorization onto a redirected request; the token must stay on the official host."""
+    import http.server
+    import threading
+
+    from backend.adapters.research import ebay_browse as module
+
+    seen: list[str | None] = []
+
+    class Elsewhere(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            seen.append(self.headers.get("Authorization"))
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"itemSummaries": []}')
+
+        def log_message(self, *args):
+            pass
+
+    def serve(handler):
+        server = http.server.HTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server, f"http://127.0.0.1:{server.server_address[1]}"
+
+    other, other_url = serve(Elsewhere)
+
+    class Official(Elsewhere):
+        def do_GET(self):  # noqa: N802
+            self.send_response(302)
+            self.send_header("Location", other_url + "/elsewhere")
+            self.end_headers()
+
+    official, official_url = serve(Official)
+    for name in ("HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(module, "DEFAULT_API_BASE", official_url)
+    allowed = module.EbayBrowseAuthorizationDecision(True, "provider_call", "approved", True, (), ())
+    monkeypatch.setattr(module, "evaluate_ebay_browse_authorization", lambda: allowed)
+    transport = LiveEbayBrowseTransport(credential_ref="ref", token_resolver=lambda _ref: "SYNTHETIC-TOKEN")
+    request = module.EbayBrowseRequest(module.BROWSE_PATH, "EBAY_US", "lamp", {"q": "lamp"})
+    try:
+        with pytest.raises(RuntimeError, match="provider_http_error"):
+            transport(request, timeout_s=5)
+    finally:
+        for server in (official, other):
+            server.shutdown()
+            server.server_close()
+    assert seen == []
