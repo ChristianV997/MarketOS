@@ -167,6 +167,8 @@ export default function OperatorEventDashboard() {
   useEffect(() => { trackSafeEvent("operator_event_dashboard_viewed", { source: params.source ?? "jsonl", read_only: true, advisory: true }); }, []);
   useEffect(() => {
     return onAuthTokenProviderChange(() => {
+      // Detach a run still in flight, or its result would appear under the new session.
+      publicRun.reset();
       setPublicResult(null);
       setAcknowledged(false);
       setDraft({ source: "jsonl", limit: 50 });

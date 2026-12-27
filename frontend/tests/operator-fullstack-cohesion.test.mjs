@@ -204,3 +204,21 @@ test("main router lazy-loads route chunks and clears ws + runtime + query caches
   assert.match(main, /useRuntimeStore\.getState\(\)\.clear\(\)/);
   assert.match(main, /queryClient\.resetQueries\(\)/);
 });
+
+test("a public run still in flight at a session switch never reports into the new session", async () => {
+  const { MutationObserver, QueryClient } = await import("@tanstack/react-query");
+  let finish;
+  const observer = new MutationObserver(new QueryClient(), { mutationFn: () => new Promise((resolve) => { finish = resolve; }) });
+  const unsubscribe = observer.subscribe(() => {});
+  const shown = [];
+  const run = observer.mutate(undefined, { onSuccess: (result) => shown.push(result) });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  observer.reset();
+  finish("previous workspace result");
+  await run;
+  assert.deepEqual(shown, []);
+  unsubscribe();
+
+  const eventDashboard = await readFile(new URL("../src/pages/OperatorEventDashboard.tsx", import.meta.url), "utf8");
+  assert.match(eventDashboard, /onAuthTokenProviderChange\(\(\) => \{[^}]*publicRun\.reset\(\)/);
+});
