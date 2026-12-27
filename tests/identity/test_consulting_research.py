@@ -3,18 +3,21 @@ import shutil
 import sqlite3
 import subprocess
 from contextlib import closing
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from api.routes import consulting_research as route
 from api.routes.research import router as research_router
 from backend.identity.http import get_token_verifier, get_workspace_repository
 from backend.identity.principal import ClerkSessionTokenVerifier
 from backend.identity.repository import OWNER_TYPE
 from backend.identity.roles import CLIENT_VIEWER, INTERNAL_OPERATOR
+from services.market_research.evidence_store import MarketEvidenceStore, get_market_evidence_store
+from services.market_research.snapshot import parse_manifest
+from tests.identity.conftest import RESEARCH_UP_SQL, sqlite_connect
 
 URL = "/api/consulting-research/report"
 BODY = {"request_version": "consulting-live-research-request-v1", "query": "portable blender",
@@ -33,7 +36,7 @@ def fixture_claims(token):
 
 
 @pytest.fixture
-def setup(tmp_path, monkeypatch, repo):
+def setup(db_path, repo):
     app = FastAPI()
     app.include_router(research_router)
     verifier = ClerkSessionTokenVerifier(
@@ -46,15 +49,26 @@ def setup(tmp_path, monkeypatch, repo):
     repo.add_member("workspace-operator-2", ISSUER, "other", INTERNAL_OPERATOR)
     app.dependency_overrides[get_token_verifier] = lambda: verifier
     app.dependency_overrides[get_workspace_repository] = lambda: repo
-    monkeypatch.setattr(route, "ARTIFACTS", tmp_path)
-    path = tmp_path / "snapshot.json"
+    with closing(sqlite3.connect(db_path)) as conn:
+        for path in RESEARCH_UP_SQL:
+            conn.executescript(path.read_text())
+    store = MarketEvidenceStore(sqlite_connect(db_path), paramstyle="qmark")
+    app.dependency_overrides[get_market_evidence_store] = lambda: store
+    store_manifest(store, manifest())
+    return TestClient(app), store
+
+
+def manifest():
     fixture = Path(__file__).parents[1] / "fixtures/market_research/manifest_inline.json"
     data = json.loads(fixture.read_bytes())
     data["as_of"] = "2000-01-02"
     data["marketplace_report"]["candidates"][0]["observed_at"] = "2000-01-01"
-    path.write_text(json.dumps(data))
-    monkeypatch.setenv("MARKETOS_CONSULTING_RESEARCH_MANIFEST", str(path))
-    return TestClient(app), path
+    return data
+
+
+def store_manifest(store, data, workspace_id="workspace-operator-1"):
+    subject, pillars = parse_manifest(json.dumps(data).encode(), workspace_id=data["workspace_id"])
+    return store.record(workspace_id, subject, pillars, now=datetime.now(timezone.utc))
 
 
 def test_owner_rebuilds_canonical_report(setup):
@@ -133,7 +147,7 @@ def test_exact_lookup_only(setup, patch, status):
 
 def test_denied_before_lookup(setup, monkeypatch):
     client, _ = setup
-    monkeypatch.setattr(route, "resolve_snapshot", lambda *args, **kw: pytest.fail("unexpected read"))
+    monkeypatch.setattr(MarketEvidenceStore, "resolve", lambda *args, **kw: pytest.fail("unexpected read"))
     assert client.post(URL, json=BODY).status_code == 401
     assert client.post(URL, headers={"Authorization": "Bearer viewer"}, json=BODY).status_code == 403
     assert client.post(URL + "?workspace_id=x", headers=AUTH, json=BODY).status_code == 422
@@ -163,30 +177,70 @@ def test_workspace_and_claim_boundaries(setup, subject, status):
     assert "workspace-operator-1" not in response.text
 
 
-@pytest.mark.parametrize("mode,status", [
-    ("foreign", 404), ("fixture", 503), ("missing", 503), ("duplicate", 503),
-    ("oversize", 503), ("nested_live", 503), ("outside", 503), ("ambiguous", 503),
+@pytest.mark.parametrize("change", [
+    lambda d: d.update(workspace_id="other"),
+    lambda d: d["supplier_report"].update(evidence_mode="fixture"),
+    lambda d: d["supplier_report"].update(evidence_mode="live_readonly"),
+    lambda d: d["supplier_report"]["candidates"][0].update(is_live=True),
+    lambda d: d["supplier_report"].update(candidates=d["supplier_report"]["candidates"] * 2),
+    lambda d: d["supplier_report"]["candidates"][0].update(query="another product"),
+    lambda d: d["supplier_report"].update(authorization={"x": 1}),
+    lambda d: d.update(surprise=1),
+    lambda d: (d.pop("supplier_report"), d.pop("marketplace_report")),
 ])
-def test_bad_manifest_never_substitutes_demo(setup, mode, status, monkeypatch):
-    client, path = setup
-    data = json.loads(path.read_text())
-    if mode == "foreign":
-        data["workspace_id"] = "other"
-    if mode == "fixture":
-        data["supplier_report"]["evidence_mode"] = "fixture"
-    if mode == "nested_live":
-        data["supplier_report"]["candidates"][0]["is_live"] = True
-    if mode == "ambiguous":
-        data["supplier_report"]["candidates"] *= 2
-    path.write_text(json.dumps(data))
-    if mode == "oversize":
-        path.write_bytes(b" " * route.MAX_BYTES + path.read_bytes())
-    if mode == "outside":
-        monkeypatch.setattr(route, "ARTIFACTS", path.parent / "other")
-    if mode == "missing":
-        path.unlink()
-    if mode == "duplicate":
-        path.write_text('{"query":"hidden","query":"second"}')
+def test_unacceptable_manifest_is_never_stored(change):
+    data = manifest()
+    change(data)
+    with pytest.raises(ValueError):
+        parse_manifest(json.dumps(data).encode(), workspace_id="workspace-operator-1")
+
+
+def test_duplicate_fields_and_oversize_manifests_are_refused():
+    for raw in (b'{"query":"hidden","query":"second"}', b" " * (512 * 1024 + 1)):
+        with pytest.raises(ValueError):
+            parse_manifest(raw, workspace_id="workspace-operator-1")
+
+
+@pytest.mark.parametrize("sql", [
+    "UPDATE market_evidence SET body = replace(body, '0.7', '0.9')",
+    "UPDATE market_evidence SET evidence_mode = 'live_readonly', grant_id = 'g', expires_at = '9999'",
+    "DROP TABLE market_evidence",
+])
+def test_corrupt_or_missing_storage_is_503_without_detail(setup, db_path, sql):
+    client, _ = setup
+    with closing(sqlite3.connect(db_path)) as conn:
+        conn.execute(sql)
+        conn.commit()
+    app = client.app
+    from backend.identity.http import install_identity_error_handlers
+
+    install_identity_error_handlers(app)
     response = client.post(URL, headers=AUTH, json=BODY)
-    assert response.status_code == status
-    assert response.json() == {"detail": "report_unavailable"}
+    assert response.status_code == 503
+    assert response.json() in ({"detail": "report_unavailable"}, {"detail": {"code": "storage_unavailable"}})
+
+
+def test_two_candidates_for_one_query_need_an_explicit_choice(setup):
+    client, store = setup
+    second = json.loads(json.dumps(manifest()).replace("cand-1", "cand-2"))
+    store_manifest(store, second)
+    assert client.post(URL, headers=AUTH, json=BODY).status_code == 404
+    response = client.post(URL, headers=AUTH, json={**BODY, "candidate_id": "cand-2"})
+    assert response.status_code == 200 and response.json()["candidate_id"] == "cand-2"
+
+
+def test_new_version_replaces_one_pillar_and_retention_hides_it(setup):
+    client, store = setup
+    data = manifest()
+    subject, pillars = parse_manifest(json.dumps(data).encode(), workspace_id="workspace-operator-1")
+    now = datetime.now(timezone.utc)
+    fresh = pillars["marketplace_report"]
+    fresh["candidates"][0]["observed_at"] = now.date().isoformat()
+    (version,) = store.record("workspace-operator-1", subject, {"marketplace_report": fresh}, now=now,
+                              expires_at=now + timedelta(seconds=1))
+    assert version.version == 2
+    rows = {r["pillar"]: r for r in client.post(URL, headers=AUTH, json=BODY).json()["evidence_matrix"]}
+    assert rows["marketplace"]["status"] == "supplied" and rows["supplier"]["status"] == "supplied"
+    assert store.purge_expired(now=now + timedelta(seconds=2)) == 1
+    rows = {r["pillar"]: r for r in client.post(URL, headers=AUTH, json=BODY).json()["evidence_matrix"]}
+    assert rows["marketplace"]["status"] == "stale"

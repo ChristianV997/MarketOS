@@ -2,8 +2,7 @@
 from __future__ import annotations
 
 import json
-import os
-from pathlib import Path
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
@@ -11,16 +10,21 @@ from backend.identity.http import require_workspace_permission
 from backend.identity.repository import OWNER_TYPE
 from backend.identity.roles import INTELLIGENCE_RUN
 from backend.identity.workspaces import WorkspaceAccess
-from services.market_research.snapshot import MAX_BYTES, resolve_snapshot
+from services.market_research.evidence_store import MAX_BYTES, MarketEvidenceStore, get_market_evidence_store
+from services.market_research.snapshot import report_from_evidence
 
 router = APIRouter()
-ARTIFACTS = (Path(__file__).resolve().parents[2] / "artifacts").resolve()
 _access = require_workspace_permission(OWNER_TYPE, INTELLIGENCE_RUN)
 _FIELDS = {"query", "candidate_id", "geography", "language", "category", "buyer_context"}
 
 
 @router.post("/api/consulting-research/report")
-def consulting_report(request: Request, payload: dict, access: WorkspaceAccess = Depends(_access)):
+def consulting_report(
+    request: Request,
+    payload: dict,
+    access: WorkspaceAccess = Depends(_access),
+    store: MarketEvidenceStore = Depends(get_market_evidence_store),
+):
     if (request.query_params or "x-marketos-workspace" in request.headers
             or payload.pop("request_version", None) != "consulting-live-research-request-v1"
             or payload.keys() - _FIELDS):
@@ -35,10 +39,8 @@ def consulting_report(request: Request, payload: dict, access: WorkspaceAccess =
     if "query" not in selectors:
         raise HTTPException(422, "invalid_research_request")
     try:
-        path = Path(os.environ.get("MARKETOS_CONSULTING_RESEARCH_MANIFEST", "")).resolve()
-        if ARTIFACTS not in path.parents:
-            raise ValueError("not configured")
-        report = resolve_snapshot(path, workspace_id=access.workspace_id, selectors=selectors)
+        now = datetime.now(timezone.utc)
+        report = report_from_evidence(access.workspace_id, store.resolve(access, selectors, now=now), now=now)
         body = json.dumps(report, allow_nan=False).encode()
         if len(body) > MAX_BYTES:
             raise ValueError("oversize result")

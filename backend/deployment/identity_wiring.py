@@ -36,6 +36,7 @@ from backend.identity.errors import IdentityError, IdentityProviderUnavailable
 from backend.identity.http import get_token_verifier, get_workspace_repository, install_identity_error_handlers
 from backend.identity.principal import ClerkSessionTokenVerifier
 from backend.identity.repository import PostgresWorkspaceRepository
+from services.market_research.evidence_store import MarketEvidenceStore, get_market_evidence_store
 
 ISSUER_VAR = "MARKETOS_IDENTITY_ISSUER"
 PARTIES_VAR = "MARKETOS_IDENTITY_AUTHORIZED_PARTIES"
@@ -251,7 +252,7 @@ def read_identity_deployment(environ: Mapping[str, str] | None = None) -> Identi
 
 
 def configure_identity(app: FastAPI, environ: Mapping[str, str] | None = None) -> IdentityDeployment:
-    """Install both providers, or neither. Connects to nothing, so a down database is a 503 per request."""
+    """Install every provider, or none. Connects to nothing, so a down database is a 503 per request."""
     install_identity_error_handlers(app)
     deployment = read_identity_deployment(environ)
     if deployment.status != "ready":
@@ -264,8 +265,11 @@ def configure_identity(app: FastAPI, environ: Mapping[str, str] | None = None) -
         issuer=deployment.issuer,
         authorized_parties=deployment.authorized_parties,
     )
-    repository = PostgresWorkspaceRepository(postgres_connector(deployment.database_url))
+    connect = postgres_connector(deployment.database_url)
+    repository = PostgresWorkspaceRepository(connect)
+    evidence = MarketEvidenceStore(connect)
     app.dependency_overrides[get_token_verifier] = lambda: verifier
     app.dependency_overrides[get_workspace_repository] = lambda: repository
+    app.dependency_overrides[get_market_evidence_store] = lambda: evidence
     _log.info("identity providers configured")
     return deployment
