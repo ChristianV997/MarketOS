@@ -58,10 +58,10 @@ def save(state, path=STATE_PATH):
     print(f"State saved → {path} ({os.path.getsize(path):,} bytes)")
 
 
-def load(path=STATE_PATH):
+def load(path=STATE_PATH, read_only=False):
     if path.endswith(".db"):
         from backend.core.db_serializer import load as db_load
-        return db_load(path)
+        return db_load(path, read_only=read_only)
 
     # --- legacy JSON ---
     if not os.path.exists(path):

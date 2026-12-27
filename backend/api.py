@@ -244,6 +244,29 @@ _last_research_at: float = 0.0
 _api_log = logging.getLogger(__name__)
 
 
+_checkpoint_seen: float | None = None  # mtime of the last orchestrator checkpoint read
+
+
+def _follow_checkpoint() -> Any:
+    """Adopt the orchestrator's latest checkpoint, keeping the current state if it cannot be read."""
+    global _state, _checkpoint_seen
+    try:
+        written = os.path.getmtime(STATE_PATH)
+        if written != _checkpoint_seen:
+            from backend.core.serializer import load
+            loaded = load(STATE_PATH, read_only=True)
+            if loaded:
+                with _lock:
+                    _state = loaded
+                _checkpoint_seen = written
+    except FileNotFoundError:
+        pass  # no checkpoint written yet
+    except Exception as exc:  # e.g. the orchestrator holds the file while saving
+        _api_log.warning("checkpoint_read_failed error=%s", type(exc).__name__)
+    with _lock:
+        return _state
+
+
 def _background_runner():
     global _state, _last_cycle_at
     from backend.execution.loop import run_cycle
@@ -260,9 +283,8 @@ def _background_runner():
                         _state = new_state
                         _last_cycle_at = time.time()
             else:
-                # orchestrator is the cycle driver; just read current state
-                with _lock:
-                    new_state = _state
+                # orchestrator is the cycle driver; publish what it last checkpointed
+                new_state = _follow_checkpoint()
 
             # Prometheus instrumentation
             if _PROMETHEUS_OK and not _ORCHESTRATOR_HANDLES_CYCLES:
@@ -364,11 +386,13 @@ def _start_runtime_services() -> None:
     except Exception:
         pass
 
-    try:
-        from backend.runtime.sleep.replay_scheduler import get_scheduler
-        get_scheduler().start()
-    except Exception:
-        pass
+    # An orchestrator that drives the cycles also runs sleep consolidation.
+    if not _ORCHESTRATOR_HANDLES_CYCLES:
+        try:
+            from backend.runtime.sleep.replay_scheduler import get_scheduler
+            get_scheduler().start()
+        except Exception:
+            pass
 
 
 def _stop_runtime_services() -> None:

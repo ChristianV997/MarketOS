@@ -108,3 +108,80 @@ def test_the_research_loop_survives_a_pause(monkeypatch):
     api._research_runner(Stop())
 
     assert len(ticks) == 1
+
+
+def _run_orchestrated_runner(monkeypatch, tmp_path, between_passes):
+    """Two passes of the API's runner over a real checkpoint file written as the orchestrator does."""
+    import backend.learning.bandit_update as bandit
+    import backend.learning.calibration as calibration
+    import backend.learning.calibration_log as calibration_log
+    import backend.regime.confidence as confidence
+    from backend.core.serializer import save
+    from backend.core.state import SystemState
+
+    for holder, name in (  # loading a checkpoint replaces these process-wide stores
+        (bandit.bandit_memory, "history"), (calibration.calibration_model, "errors"),
+        (calibration_log.calibration_log, "history"), (confidence.regime_confidence, "history"),
+    ):
+        monkeypatch.setattr(holder, name, getattr(holder, name))
+    path = str(tmp_path / "state.db")
+
+    def checkpoint(total_cycles):
+        state = SystemState()
+        state.total_cycles = total_cycles
+        save(state, path)
+
+    checkpoint(1)
+    seen: list = []
+    passes: list = []
+
+    def sleep(_seconds):
+        passes.append(1)
+        seen.append(api._state.total_cycles)
+        if len(passes) == 1:
+            between_passes(checkpoint, path)
+        else:
+            api._bg_running = False
+
+    monkeypatch.setattr(api, "STATE_PATH", path)
+    monkeypatch.setattr(api, "_ORCHESTRATOR_HANDLES_CYCLES", True)
+    monkeypatch.setattr(api, "_checkpoint_seen", None, raising=False)
+    monkeypatch.setattr(api, "_state", SystemState())
+    monkeypatch.setattr(api, "time", SimpleNamespace(time=time.time, sleep=sleep))
+    monkeypatch.setattr("backend.runtime.state.build_snapshot", lambda _state: None)
+    monkeypatch.setattr("backend.events.emitter.emit_snapshot", lambda *a, **k: None)
+
+    api._background_runner()
+    return seen
+
+
+def test_api_follows_the_orchestrators_checkpoints(monkeypatch, tmp_path):
+    seen = _run_orchestrated_runner(monkeypatch, tmp_path, lambda checkpoint, _path: checkpoint(7))
+    assert seen == [1, 7]
+
+
+def test_an_unreadable_checkpoint_keeps_the_last_good_state(monkeypatch, tmp_path):
+    def corrupt(_checkpoint, path):
+        with open(path, "wb") as handle:
+            handle.write(b"half written")
+
+    assert _run_orchestrated_runner(monkeypatch, tmp_path, corrupt) == [1, 1]
+
+
+@pytest.mark.parametrize("orchestrated, expected", [(False, ["start"]), (True, [])])
+def test_sleep_consolidation_runs_in_the_api_only_when_it_drives_cycles(monkeypatch, orchestrated, expected):
+    started: list = []
+    monkeypatch.setattr(api, "_ORCHESTRATOR_HANDLES_CYCLES", orchestrated)
+    monkeypatch.setattr(
+        "backend.runtime.sleep.replay_scheduler.get_scheduler",
+        lambda: SimpleNamespace(start=lambda: started.append("start")),
+    )
+    monkeypatch.setattr("backend.runtime.task_inventory.start_heartbeat_broadcaster", lambda **_: None)
+    monkeypatch.setattr(
+        "backend.contracts.registry.get_registry",
+        lambda: SimpleNamespace(hydrate_from_replay=lambda: None),
+    )
+
+    api._start_runtime_services()
+
+    assert started == expected
