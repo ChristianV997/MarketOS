@@ -111,8 +111,9 @@ async def _lifespan(_: FastAPI):
 
     _bg_running = True
     _runtime_services_ready = False
+    research_stop = threading.Event()
     threading.Thread(target=_background_runner, daemon=True).start()
-    threading.Thread(target=_research_runner, daemon=True).start()
+    threading.Thread(target=_research_runner, args=(research_stop,), daemon=True).start()
     _start_runtime_services()
     _runtime_services_ready = True
     try:
@@ -120,11 +121,15 @@ async def _lifespan(_: FastAPI):
     finally:
         _bg_running = False
         _runtime_services_ready = False
+        research_stop.set()
         _stop_runtime_services()
-        try:
-            save(_state, STATE_PATH)
-        except Exception:
-            pass
+        # An orchestrator that drives the cycles owns the state file. Saving the copy
+        # loaded at startup here would roll back its checkpoints.
+        if not _ORCHESTRATOR_HANDLES_CYCLES:
+            try:
+                save(_state, STATE_PATH)
+            except Exception:
+                pass
 
 
 app = FastAPI(title="MarketOS v4", version="4.0.0", lifespan=_lifespan)
@@ -224,6 +229,8 @@ app.add_middleware(RequestContextMiddleware)
 _state = SystemState()
 _lock = threading.Lock()
 _bg_running = False
+_runner_generation = 0  # bumped by resume, so a runner that was still sleeping when paused exits
+_cycle_lock = threading.Lock()  # its replacement waits for a cycle already in progress
 _runtime_services_ready = False
 _started_at = time.time()
 _last_cycle_at: float | None = None
@@ -241,15 +248,17 @@ def _background_runner():
     global _state, _last_cycle_at
     from backend.execution.loop import run_cycle
     sleep_s = 60.0 / _CYCLES_PER_MINUTE
-    while _bg_running:
+    generation = _runner_generation
+    while _bg_running and generation == _runner_generation:
         t0 = time.time()
         try:
             if not _ORCHESTRATOR_HANDLES_CYCLES:
                 # sole runner: execute the full cycle and update shared state
-                new_state = run_cycle(_state)   # compute outside lock
-                with _lock:
-                    _state = new_state
-                    _last_cycle_at = time.time()
+                with _cycle_lock:
+                    new_state = run_cycle(_state)   # compute outside the state lock
+                    with _lock:
+                        _state = new_state
+                        _last_cycle_at = time.time()
             else:
                 # orchestrator is the cycle driver; just read current state
                 with _lock:
@@ -311,14 +320,17 @@ def _research_intelligence_keywords(trend_store: Any) -> list[str]:
     ]
 
 
-def _research_runner():
+def _research_runner(stop: threading.Event):
     from backend.jobs.research_trend_v1 import build_research_registry
     from backend.jobs.scheduler import IngestionScheduler
     from backend.research import TrendRecordStore
     registry = build_research_registry()
     scheduler = IngestionScheduler(registry)
     trend_store = TrendRecordStore(path=os.getenv("RESEARCH_DB_PATH", "backend/state/research.db"))
-    while _bg_running:
+    while not stop.is_set():
+        if not _bg_running:  # paused: idle rather than exit, so resume needs no new thread
+            stop.wait(300)
+            continue
         try:
             scheduler.tick()
             # Feed fresh, cross-source-deduplicated topics into the intelligence loop.
@@ -336,7 +348,7 @@ def _research_runner():
             _tr.heartbeat("research_runner", status="ok")
         except Exception:
             pass
-        time.sleep(300)  # check every 5 minutes
+        stop.wait(300)  # check every 5 minutes
 
 
 def _start_runtime_services() -> None:
