@@ -90,7 +90,7 @@ def _order_profit() -> tuple[float, float, float, int]:
                 # Unknown cost: count the order as zero profit, never as pure profit.
                 continue
             paid = float(order.amount or 0.0)
-            amount = max(0.0, paid - refunded.get(str(order.order_id), 0.0))
+            amount = max(0.0, paid - float(order.tax or 0.0) - refunded.get(str(order.order_id), 0.0))
             # A refund of unknown size may be all of it: no revenue, but the goods and fee stay.
             if order.source == "shopify" and order_repository.shopify_refunds(
                     str(order.order_id), order.currency)[1]:
