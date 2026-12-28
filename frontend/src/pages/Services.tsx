@@ -1,14 +1,16 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   useUnitEconomics, useEcommerceOperator, useProductAudit,
   useCreativeGrowth, useCustomerIntelligence, useDigitalProduct, useSalesAutomation,
   useProfitStackAdvisor,
 } from "@/lib/api";
-import { cn } from "@/lib/utils";
+import { describeActionFailure } from "@/lib/apiRequest";
+import { onAuthTokenProviderChange } from "@/lib/authToken";
+import { Card } from "@/components/OperatorUi";
 import { captureEvent } from "@/lib/posthog";
 
-function Card({ children, className }: { children: React.ReactNode; className?: string }) {
-  return <div className={cn("bg-[#111113] border border-white/[0.07] rounded-xl p-4", className)}>{children}</div>;
+function ServiceCard({ children }: { children: React.ReactNode }) {
+  return <Card className="p-4">{children}</Card>;
 }
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
@@ -24,10 +26,25 @@ const inputCls = "w-full bg-[#0a0a0b] border border-white/[0.08] rounded-lg px-2
 
 function ResultPanel({ result }: { result: unknown }) {
   if (result == null) return null;
+  const record = typeof result === "object" ? (result as Record<string, unknown>) : null;
+  const dryRun = record?.dry_run === true || (typeof record?.result === "object" && (record.result as Record<string, unknown> | null)?.dry_run === true);
+  const status = typeof record?.status === "string" ? record.status : null;
   return (
-    <pre className="mt-3 bg-black/40 border border-white/[0.06] rounded-lg p-3 text-[11px] text-zinc-300 overflow-x-auto max-h-96">
-      {JSON.stringify(result, null, 2)}
-    </pre>
+    <div className="mt-3 space-y-1.5">
+      <div className="flex flex-wrap items-center gap-2 text-[10px]">
+        <span className="rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-sky-300">
+          {dryRun ? "dry-run · no external action" : "server response"}
+        </span>
+        {status && (
+          <span className="rounded border border-white/10 bg-white/[0.04] px-1.5 py-0.5 font-mono text-zinc-300">
+            status: {status}
+          </span>
+        )}
+      </div>
+      <pre className="bg-black/40 border border-white/[0.06] rounded-lg p-3 text-[11px] text-zinc-300 overflow-x-auto max-h-96">
+        {JSON.stringify(result, null, 2)}
+      </pre>
+    </div>
   );
 }
 
@@ -50,7 +67,7 @@ function UnitEconomicsForm() {
   const mutation = useUnitEconomics();
 
   return (
-    <Card>
+    <ServiceCard>
       <p className="text-sm font-semibold text-zinc-200 mb-3">Unit Economics</p>
       <div className="grid grid-cols-3 gap-3">
         <Field label="Product">
@@ -70,9 +87,9 @@ function UnitEconomicsForm() {
       >
         {mutation.isPending ? "Running…" : "Run diagnostic"}
       </button>
-      {mutation.isError && <p className="text-xs text-red-400 mt-2">{(mutation.error as Error).message}</p>}
+      {mutation.isError && <p role="alert" className="text-xs text-red-400 mt-2">{describeActionFailure(mutation.error)}</p>}
       <ResultPanel result={mutation.data} />
-    </Card>
+    </ServiceCard>
   );
 }
 
@@ -81,7 +98,7 @@ function EcommerceOperatorForm() {
   const mutation = useEcommerceOperator();
 
   return (
-    <Card>
+    <ServiceCard>
       <p className="text-sm font-semibold text-zinc-200 mb-3">E-commerce Operator</p>
       <Field label="Product">
         <input className={inputCls} value={product} onChange={(e) => setProduct(e.target.value)} />
@@ -93,9 +110,9 @@ function EcommerceOperatorForm() {
       >
         {mutation.isPending ? "Running…" : "Evaluate readiness + decision"}
       </button>
-      {mutation.isError && <p className="text-xs text-red-400 mt-2">{(mutation.error as Error).message}</p>}
+      {mutation.isError && <p role="alert" className="text-xs text-red-400 mt-2">{describeActionFailure(mutation.error)}</p>}
       <ResultPanel result={mutation.data} />
-    </Card>
+    </ServiceCard>
   );
 }
 
@@ -105,7 +122,7 @@ function ProductAuditForm() {
   const mutation = useProductAudit();
 
   return (
-    <Card>
+    <ServiceCard>
       <p className="text-sm font-semibold text-zinc-200 mb-3">Product Research</p>
       <div className="grid grid-cols-2 gap-3">
         <Field label="Product">
@@ -122,10 +139,10 @@ function ProductAuditForm() {
       >
         {mutation.isPending ? "Running…" : "Run audit"}
       </button>
-      {mutation.isError && <p className="text-xs text-red-400 mt-2">{(mutation.error as Error).message}</p>}
+      {mutation.isError && <p role="alert" className="text-xs text-red-400 mt-2">{describeActionFailure(mutation.error)}</p>}
       <AuditWarnings response={mutation.data} />
       <ResultPanel result={mutation.data} />
-    </Card>
+    </ServiceCard>
   );
 }
 
@@ -134,7 +151,7 @@ function CreativeGrowthForm() {
   const mutation = useCreativeGrowth();
 
   return (
-    <Card>
+    <ServiceCard>
       <p className="text-sm font-semibold text-zinc-200 mb-3">Creative Growth</p>
       <Field label="Product">
         <input className={inputCls} value={product} onChange={(e) => setProduct(e.target.value)} />
@@ -146,9 +163,9 @@ function CreativeGrowthForm() {
       >
         {mutation.isPending ? "Running…" : "Build creative plan"}
       </button>
-      {mutation.isError && <p className="text-xs text-red-400 mt-2">{(mutation.error as Error).message}</p>}
+      {mutation.isError && <p role="alert" className="text-xs text-red-400 mt-2">{describeActionFailure(mutation.error)}</p>}
       <ResultPanel result={mutation.data} />
-    </Card>
+    </ServiceCard>
   );
 }
 
@@ -158,7 +175,7 @@ function CustomerIntelligenceForm() {
   const mutation = useCustomerIntelligence();
 
   return (
-    <Card>
+    <ServiceCard>
       <p className="text-sm font-semibold text-zinc-200 mb-3">Customer Intelligence</p>
       <div className="grid grid-cols-2 gap-3">
         <Field label="Business type">
@@ -175,9 +192,9 @@ function CustomerIntelligenceForm() {
       >
         {mutation.isPending ? "Running…" : "Build sprint"}
       </button>
-      {mutation.isError && <p className="text-xs text-red-400 mt-2">{(mutation.error as Error).message}</p>}
+      {mutation.isError && <p role="alert" className="text-xs text-red-400 mt-2">{describeActionFailure(mutation.error)}</p>}
       <ResultPanel result={mutation.data} />
-    </Card>
+    </ServiceCard>
   );
 }
 
@@ -187,7 +204,7 @@ function DigitalProductForm() {
   const mutation = useDigitalProduct();
 
   return (
-    <Card>
+    <ServiceCard>
       <p className="text-sm font-semibold text-zinc-200 mb-3">Digital Products</p>
       <div className="grid grid-cols-2 gap-3">
         <Field label="Offer name">
@@ -204,9 +221,9 @@ function DigitalProductForm() {
       >
         {mutation.isPending ? "Running…" : "Build plan"}
       </button>
-      {mutation.isError && <p className="text-xs text-red-400 mt-2">{(mutation.error as Error).message}</p>}
+      {mutation.isError && <p role="alert" className="text-xs text-red-400 mt-2">{describeActionFailure(mutation.error)}</p>}
       <ResultPanel result={mutation.data} />
-    </Card>
+    </ServiceCard>
   );
 }
 
@@ -215,7 +232,7 @@ function SalesAutomationForm() {
   const mutation = useSalesAutomation();
 
   return (
-    <Card>
+    <ServiceCard>
       <p className="text-sm font-semibold text-zinc-200 mb-3">Sales Automation</p>
       <Field label="Vertical">
         <input className={inputCls} value={vertical} onChange={(e) => setVertical(e.target.value)} />
@@ -227,9 +244,9 @@ function SalesAutomationForm() {
       >
         {mutation.isPending ? "Running…" : "Simulate lead conversation"}
       </button>
-      {mutation.isError && <p className="text-xs text-red-400 mt-2">{(mutation.error as Error).message}</p>}
+      {mutation.isError && <p role="alert" className="text-xs text-red-400 mt-2">{describeActionFailure(mutation.error)}</p>}
       <ResultPanel result={mutation.data} />
-    </Card>
+    </ServiceCard>
   );
 }
 
@@ -240,7 +257,7 @@ function ProfitStackAdvisorForm() {
   const mutation = useProfitStackAdvisor();
 
   return (
-    <Card>
+    <ServiceCard>
       <p className="text-sm font-semibold text-zinc-200 mb-3">Profit Stack Advisor</p>
       <div className="grid grid-cols-3 gap-3">
         <Field label="Business name">
@@ -263,13 +280,16 @@ function ProfitStackAdvisorForm() {
       >
         {mutation.isPending ? "Running…" : "Recommend stack"}
       </button>
-      {mutation.isError && <p className="text-xs text-red-400 mt-2">{(mutation.error as Error).message}</p>}
+      {mutation.isError && <p role="alert" className="text-xs text-red-400 mt-2">{describeActionFailure(mutation.error)}</p>}
       <ResultPanel result={mutation.data} />
-    </Card>
+    </ServiceCard>
   );
 }
 
 export default function Services() {
+  const [sessionEpoch, setSessionEpoch] = useState(0);
+  useEffect(() => onAuthTokenProviderChange(() => setSessionEpoch((epoch) => epoch + 1)), []);
+
   return (
     <div className="max-w-3xl mx-auto p-6 space-y-4">
       <div>
@@ -278,14 +298,16 @@ export default function Services() {
           Run a MarketOS service module directly against api/routes/services.py.
         </p>
       </div>
-      <ProductAuditForm />
-      <UnitEconomicsForm />
-      <EcommerceOperatorForm />
-      <CreativeGrowthForm />
-      <CustomerIntelligenceForm />
-      <DigitalProductForm />
-      <SalesAutomationForm />
-      <ProfitStackAdvisorForm />
+      <div key={sessionEpoch} className="space-y-4">
+        <ProductAuditForm />
+        <UnitEconomicsForm />
+        <EcommerceOperatorForm />
+        <CreativeGrowthForm />
+        <CustomerIntelligenceForm />
+        <DigitalProductForm />
+        <SalesAutomationForm />
+        <ProfitStackAdvisorForm />
+      </div>
     </div>
   );
 }
