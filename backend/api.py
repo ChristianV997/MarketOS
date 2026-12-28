@@ -29,7 +29,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import Body, Depends, FastAPI, Header
+from fastapi import Body, Depends, FastAPI, Header, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from backend.deployment.identity_wiring import configure_identity
@@ -867,21 +867,24 @@ def commerce_provider_cycle(payload: dict[str, Any] | None = Body(default=None),
         return {"launchable": False, "reasons": ["invalid_provider_cycle_request"]}
 
 
-def _verify_integration_webhook(source: str, payload: dict[str, Any], signature: str | None) -> bool:
+def _verify_integration_webhook(source: str, raw_body: bytes, signature: str | None) -> bool:
     secret = os.getenv(f"{source.upper()}_WEBHOOK_SECRET", "")
     if not secret:
         # Fail closed: an unset secret never admits a payload (the route answers 503 before this is reached).
         return False
     if not signature:
         return False
-    body = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    expected = hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
+    expected = hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
     provided = signature.removeprefix("sha256=")
     return hmac.compare_digest(expected, provided)
 
 
+async def _raw_request_body(request: Request) -> bytes:
+    return await request.body()
+
+
 @app.post("/integrations/webhooks/{source}")
-def integration_webhook(source: str, payload: dict[str, Any] = Body(...), x_webhook_signature: str | None = Header(default=None)):
+def integration_webhook(source: str, payload: dict[str, Any] = Body(...), x_webhook_signature: str | None = Header(default=None), raw_body: bytes = Depends(_raw_request_body)):
     """Receive deduplicated Medusa/Postiz events into the canonical broker."""
     if source not in {"medusa", "postiz"}:
         if _prom_webhook_events is not None:
@@ -891,7 +894,7 @@ def integration_webhook(source: str, payload: dict[str, Any] = Body(...), x_webh
         if _prom_webhook_events is not None:
             _prom_webhook_events.labels(source=source, outcome="secret_unconfigured").inc()
         return JSONResponse({"accepted": False, "reason": "webhook_secret_unconfigured"}, status_code=503)
-    if not _verify_integration_webhook(source, payload, x_webhook_signature):
+    if not _verify_integration_webhook(source, raw_body, x_webhook_signature):
         if _prom_webhook_events is not None:
             _prom_webhook_events.labels(source=source, outcome="invalid_signature").inc()
         return JSONResponse({"accepted": False, "reason": "invalid_webhook_signature"}, status_code=401)
