@@ -22,8 +22,8 @@ try:
 except ImportError:  # pragma: no cover
     _stripe_sdk = None
 
-_FEE_PCT = float(os.getenv("PROVIDER_STRIPE_MX_FEE_PCT", "0.036"))
-_FEE_FIXED_MXN = float(os.getenv("PROVIDER_STRIPE_MX_FEE_FIXED_MXN", "3.0"))
+_FEE_PCT = float(os.getenv("PROVIDER_STRIPE_MX_FEE_PCT") or "0.036")
+_FEE_FIXED_MXN = float(os.getenv("PROVIDER_STRIPE_MX_FEE_FIXED_MXN") or "3.0")
 
 
 class StripeMxPaymentAdapter:
