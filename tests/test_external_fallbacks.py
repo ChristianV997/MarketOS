@@ -47,7 +47,7 @@ def test_failed_shopify_call_never_becomes_a_real_roas(monkeypatch):
     from orchestrator.main import _run_metrics_ingestion
 
     _broken_shopify(monkeypatch, None)
-    spend = {"total_spend": 100.0, "campaigns": []}
+    spend = {"total_spend": 100.0, "campaigns": [], "source": "live"}
     monkeypatch.setattr(meta_ads_client, "get_ad_spend", lambda **k: spend)
     monkeypatch.setattr(loop, "get_ad_spend", lambda **k: spend)
     monkeypatch.setattr(loop, "_real_roas_cache", None)
