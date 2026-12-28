@@ -3,6 +3,7 @@ DuckDB-backed state persistence.
 
 Schema:
   system_meta      — scalar state (one row, replaced each save)
+  capital_peak     — highest capital seen (one row, replaced each save)
   event_log        — append-only event history (never deleted, grows across runs)
   memory_rows      — latest learning memory, 500-row snapshot
   graph_edges      — causal graph snapshot
@@ -21,7 +22,7 @@ import backend.learning.calibration as cal
 import backend.learning.calibration_log as cal_log
 import backend.regime.confidence as rc
 from backend.execution.loop import ENV
-from backend.core.state import SystemState
+from backend.core.state import SystemState, peak_capital
 
 # DDL — executed one statement at a time (DuckDB has no executescript)
 _DDL = [
@@ -37,6 +38,8 @@ _DDL = [
         env_regime      TEXT,
         saved_at        TIMESTAMP DEFAULT current_timestamp
     )""",
+    # Its own table: readers of system_meta rely on that table's column order.
+    "CREATE TABLE IF NOT EXISTS capital_peak (peak_capital DOUBLE)",
     """CREATE TABLE IF NOT EXISTS event_log (
         id             BIGINT DEFAULT nextval('event_log_seq'),
         roas           REAL,
@@ -152,6 +155,10 @@ def save(state: SystemState, path: str) -> None:
     con = _connect(path)
     con.begin()
     try:
+        # capital_peak — snapshot
+        con.execute("DELETE FROM capital_peak")
+        con.execute("INSERT INTO capital_peak VALUES (?)", (peak_capital(state),))
+
         # system_meta — snapshot
         con.execute("DELETE FROM system_meta")
         con.execute(
@@ -281,6 +288,11 @@ def load(path: str, read_only: bool = False) -> SystemState | None:
         _saved_at,
     ) = row
     state.energy = {"fatigue": energy_fatigue, "load": energy_load}
+    try:
+        peak = con.execute("SELECT max(peak_capital) FROM capital_peak").fetchone()[0]
+    except duckdb.CatalogException:
+        peak = None  # read-only open of a file saved before the peak was kept
+    state._peak_capital = max(state.capital, peak or 0.0)
     ENV["trend"] = env_trend
     ENV["regime"] = env_regime
 
