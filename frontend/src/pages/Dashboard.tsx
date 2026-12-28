@@ -9,6 +9,15 @@ import { useMetricsData, usePlaybook, useSnapshot, useTriggerCycle, usePauseRunn
 import { resolveApiBaseUrl } from "@/lib/apiBase";
 import { describeActionFailure } from "@/lib/apiRequest";
 import { cn, fmt, fmtK, fmtTs } from "@/lib/utils";
+import {
+  AgentsApprovalsPanel,
+  BrandPomelliPanel,
+  IntelRankingsPanel,
+  InventoryEconomicsPanel,
+  OpsDeckTabBar,
+  SalesCampaignsPanel,
+  type OpsDeckTab,
+} from "@/components/ConsolidatedOpsDeck";
 import { TrendingUp, Zap, Target, Activity, Play, Pause, RefreshCw, type LucideIcon } from "lucide-react";
 
 const TIMEFRAMES = ["24H", "7D", "30D"] as const;
@@ -83,6 +92,7 @@ const CUSTOM_TOOLTIP = ({ active, payload }: { active?: boolean; payload?: { val
 
 export default function Dashboard() {
   const [timeframe, setTimeframe] = useState<Timeframe>("24H");
+  const [activeTab, setActiveTab] = useState<OpsDeckTab>("overview");
 
   const liveSnap       = useWsStore((s) => s.snapshot);
   const capitalHistory = useWsStore((s) => s.capitalHistory);
@@ -282,6 +292,17 @@ export default function Dashboard() {
         </Panel>
       </section>
 
+      {/* Consolidated Multi-Domain Command Views */}
+      <OpsDeckTabBar activeTab={activeTab} onChange={setActiveTab} />
+
+      {activeTab === "intel" && <IntelRankingsPanel />}
+      {activeTab === "sales" && <SalesCampaignsPanel />}
+      {activeTab === "inventory" && <InventoryEconomicsPanel />}
+      {activeTab === "approvals" && <AgentsApprovalsPanel />}
+      {activeTab === "brand" && <BrandPomelliPanel />}
+
+      {activeTab === "overview" && (
+      <>
       {/* Performance Curves Row */}
       <section aria-label="Performance curves" className="grid grid-cols-1 lg:grid-cols-2 gap-gutter-md items-stretch">
         <Panel className="p-gutter-lg flex flex-col gap-gutter-md">
@@ -544,6 +565,8 @@ export default function Dashboard() {
           )}
         </Panel>
       </section>
+      </>
+      )}
     </div>
   );
 }
