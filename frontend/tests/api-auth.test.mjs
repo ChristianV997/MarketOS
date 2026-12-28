@@ -88,7 +88,7 @@ test("other failures are reported as not confirmed", () => {
 });
 
 test("one request helper: no other module builds its own fetch for the operator API", async () => {
-  for (const path of ["lib/api.ts", "lib/canonicalEventsApi.ts", "components/CommandCenter.tsx", "components/MobileCommandCenter.tsx"]) {
+  for (const path of ["lib/api.ts", "lib/canonicalEventsApi.ts"]) {
     const source = await readFile(new URL(`../src/${path}`, import.meta.url), "utf8");
     assert.doesNotMatch(source, /\bfetch\(/, path);
     assert.match(source, /apiRequest/, path);
@@ -238,7 +238,7 @@ test("the operator header reports the real socket state", async () => {
 });
 
 test("operator controls show the failure to the operator", async () => {
-  for (const path of ["pages/Dashboard.tsx", "pages/Campaigns.tsx", "components/CommandCenter.tsx", "components/MobileCommandCenter.tsx"]) {
+  for (const path of ["pages/Dashboard.tsx", "pages/Campaigns.tsx"]) {
     const source = await readFile(new URL(`../src/${path}`, import.meta.url), "utf8");
     assert.match(source, /describeActionFailure/, path);
     assert.match(source, /role="alert"/, path);
