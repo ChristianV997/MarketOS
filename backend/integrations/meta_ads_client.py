@@ -19,10 +19,9 @@ try:
     from facebook_business.api import FacebookAdsApi
     from facebook_business.adobjects.campaign import Campaign
     from facebook_business.adobjects.adset import AdSet
-    from facebook_business.adobjects.ad import Ad
     from facebook_business.adobjects.adaccount import AdAccount
 except ImportError:  # pragma: no cover
-    FacebookAdsApi = Campaign = AdSet = Ad = AdAccount = None
+    FacebookAdsApi = Campaign = AdSet = AdAccount = None
 
 _log = logging.getLogger(__name__)
 
@@ -40,6 +39,9 @@ def _cfg(key: str) -> str | None:
 ACCESS_TOKEN = _cfg("META_ACCESS_TOKEN")
 AD_ACCOUNT_ID = _cfg("META_AD_ACCOUNT_ID")
 GRAPH_API_VERSION = os.getenv("META_GRAPH_API_VERSION", "v20.0")
+
+# Without one the SDK waits forever, and a hung pause would never report back.
+_TIMEOUT_S = 30.0
 
 
 def _is_dry_run() -> bool:
@@ -75,15 +77,23 @@ def _ensure_api() -> None:
     the SDK's network layer."""
     global _api_initialized
     if not _api_initialized:
-        FacebookAdsApi.init(access_token=ACCESS_TOKEN, api_version=GRAPH_API_VERSION)
+        FacebookAdsApi.init(access_token=ACCESS_TOKEN, api_version=GRAPH_API_VERSION, timeout=_TIMEOUT_S)
         _api_initialized = True
 
 
-def _call_with_guards(label: str, fn, cost_usd: float = 0.001):
+def _account() -> "AdAccount":
+    """The ad account, whether its id was configured as "123" or "act_123"."""
+    return AdAccount("act_" + str(AD_ACCOUNT_ID).strip().removeprefix("act_"))
+
+
+def _call_with_guards(label: str, fn, cost_usd: float = 0.001, attempts: int = 3):
     """Run *fn* (a zero-arg live-path SDK call) through the same
     rate-limit / retry / cost-tracking guard chain the old raw-REST
     ``_graph_post`` used. Each guard degrades independently on ImportError
     so a missing helper never blocks a call.
+
+    Pass ``attempts=1`` for anything that creates an object: after a timeout
+    Meta may already have made it, and asking again would make a second one.
     """
     try:
         from backend.integrations.rate_limiter import rate_limiter
@@ -94,7 +104,7 @@ def _call_with_guards(label: str, fn, cost_usd: float = 0.001):
     def _with_retry():
         try:
             from backend.integrations.retry_middleware import retry_call
-            return retry_call(fn, attempts=3, label=f"meta:{label}")
+            return retry_call(fn, attempts=attempts, label=f"meta:{label}")
         except ImportError:
             return fn()
 
@@ -116,14 +126,14 @@ def create_campaign(name: str, objective: str = "OUTCOME_SALES",
     else:
         require_live_approval()
         _ensure_api()
-        obj = _call_with_guards("campaigns", lambda: Campaign(parent_id=f"act_{AD_ACCOUNT_ID}").api_create(
+        obj = _call_with_guards("campaigns", lambda: _account().create_campaign(
             params={
                 "name": name,
                 "objective": objective,
                 "status": "PAUSED",   # launched paused; budget flips it live
                 "special_ad_categories": [],
             },
-        ))
+        ), attempts=1)
         cid = str(obj["id"])
     _log.info("meta_campaign_created id=%s", cid)
     return cid
@@ -220,20 +230,37 @@ def create_ad_set(campaign_id: str, name: str, daily_budget: float = 50.0,
     else:
         require_live_approval()
         _ensure_api()
-        obj = _call_with_guards("adsets", lambda: AdSet(parent_id=f"act_{AD_ACCOUNT_ID}").api_create(
+        obj = _call_with_guards("adsets", lambda: _account().create_ad_set(
             params={
                 "name": name,
                 "campaign_id": campaign_id,
-                "daily_budget": int(daily_budget * 100),  # Meta wants cents
+                "daily_budget": int(round(daily_budget * 100)),  # Meta wants cents
                 "billing_event": "IMPRESSIONS",
                 "optimization_goal": "OFFSITE_CONVERSIONS",
                 "targeting": targeting or {"geo_locations": {"countries": ["US"]}},
                 "status": "PAUSED",
             },
-        ))
+        ), attempts=1)
         asid = str(obj["id"])
     _log.info("meta_adset_created id=%s", asid)
     return asid
+
+
+def _creative_params(ad: dict) -> dict:
+    return {
+        "title": ad.get("headline", "")[:40],
+        "body": ad.get("body", "")[:280],
+        "object_url": ad.get("link_url", ""),
+    }
+
+
+def _ad_params(ad_set_id: str, name: str, creative_id: str) -> dict:
+    return {
+        "name": name,
+        "adset_id": ad_set_id,
+        "creative": {"creative_id": creative_id},
+        "status": "PAUSED",
+    }
 
 
 @safe_call(default="")
@@ -246,18 +273,12 @@ def create_ad(ad_set_id: str, name: str, headline: str = "",
     else:
         require_live_approval()
         _ensure_api()
-        obj = _call_with_guards("ads", lambda: Ad(parent_id=f"act_{AD_ACCOUNT_ID}").api_create(
-            params={
-                "name": name,
-                "adset_id": ad_set_id,
-                "creative": {
-                    "title": headline[:40],
-                    "body": body[:280],
-                    "object_url": link_url,
-                },
-                "status": "PAUSED",
-            },
-        ))
+        creative = _call_with_guards("adcreatives", lambda: _account().create_ad_creative(
+            params=_creative_params({"headline": headline, "body": body, "link_url": link_url}),
+        ), attempts=1)
+        obj = _call_with_guards("ads", lambda: _account().create_ad(
+            params=_ad_params(ad_set_id, name, str(creative["id"])),
+        ), attempts=1)
         ad_id = str(obj["id"])
     _log.info("meta_ad_created id=%s", ad_id)
     return ad_id
@@ -265,7 +286,7 @@ def create_ad(ad_set_id: str, name: str, headline: str = "",
 
 @safe_call(default=list)
 def create_ads_batch(ad_set_id: str, ads: list[dict]) -> list[str]:
-    """Create multiple ads in one Graph API batch request.
+    """Create multiple ads in two Graph API batch requests: creatives, then ads.
 
     Each item in ``ads`` is {"name", "headline", "body", "link_url"}.
     Returns ad_ids in the same order as ``ads``; a failed sub-request
@@ -273,8 +294,8 @@ def create_ads_batch(ad_set_id: str, ads: list[dict]) -> list[str]:
     against ``ads`` by index).
 
     Uses the SDK's batch support (``FacebookAdsApi.new_batch()`` +
-    per-request success/failure callbacks) instead of N separate requests
-    — one round trip for the whole ad set. Falls back to sequential
+    per-request success callbacks) instead of separate requests per ad.
+    An ad whose creative failed is not attempted. Falls back to sequential
     create_ad() calls in dry-run mode, where there's no network cost to
     save.
     """
@@ -287,41 +308,24 @@ def create_ads_batch(ad_set_id: str, ads: list[dict]) -> list[str]:
 
     require_live_approval()
     _ensure_api()
-    api = FacebookAdsApi.get_default_api()
-    batch = api.new_batch()
-    results: list[str] = [""] * len(ads)
+    def run_batch(label: str, queue: dict[int, tuple]) -> dict[int, str]:
+        """Send {position: (create method, params)} as one request; {position: new id}."""
+        ids: dict[int, str] = {}
+        batch = FacebookAdsApi.get_default_api().new_batch()
+        for i, (create, params) in queue.items():
+            create(params=params, batch=batch,
+                   success=lambda response, i=i: ids.update({i: str(response.json().get("id", ""))}))
+        if queue:
+            _call_with_guards(label, batch.execute, cost_usd=0.001 * len(queue), attempts=1)
+        return {i: new_id for i, new_id in ids.items() if new_id}
 
-    def _mk_success(i):
-        def _cb(response):
-            try:
-                results[i] = str(response.json()["id"])
-            except Exception:
-                results[i] = ""
-        return _cb
-
-    def _mk_failure(i):
-        def _cb(response):
-            results[i] = ""
-        return _cb
-
-    for i, ad in enumerate(ads):
-        Ad(parent_id=f"act_{AD_ACCOUNT_ID}").api_create(
-            params={
-                "name": ad.get("name", ""),
-                "adset_id": ad_set_id,
-                "creative": {
-                    "title": ad.get("headline", "")[:40],
-                    "body": ad.get("body", "")[:280],
-                    "object_url": ad.get("link_url", ""),
-                },
-                "status": "PAUSED",
-            },
-            batch=batch,
-            success=_mk_success(i),
-            failure=_mk_failure(i),
-        )
-
-    _call_with_guards("batch_ads", batch.execute, cost_usd=0.001 * len(ads))
+    account = _account()
+    creatives = run_batch("batch_adcreatives", {
+        i: (account.create_ad_creative, _creative_params(ad)) for i, ad in enumerate(ads)})
+    created = run_batch("batch_ads", {
+        i: (account.create_ad, _ad_params(ad_set_id, ads[i].get("name", ""), creative_id))
+        for i, creative_id in creatives.items()})
+    results = [created.get(i, "") for i in range(len(ads))]
     _log.info("meta_ads_batch_created count=%d", sum(1 for a in results if a))
     return results
 
@@ -342,7 +346,7 @@ def get_ad_spend(last_n_minutes=60):
     if ACCESS_TOKEN and AD_ACCOUNT_ID and FacebookAdsApi is not None:
         try:
             _ensure_api()
-            insights = _call_with_guards("insights", lambda: AdAccount(f"act_{AD_ACCOUNT_ID}").get_insights(
+            insights = _call_with_guards("insights", lambda: _account().get_insights(
                 fields=["campaign_id", "spend"],
                 params={
                     "level": "campaign",
@@ -390,7 +394,7 @@ def get_campaign_lifetime_insights(campaign_ids: list[str]) -> dict[str, dict] |
         return None
     try:
         _ensure_api()
-        insights = _call_with_guards("insights_lifetime", lambda: AdAccount(f"act_{AD_ACCOUNT_ID}").get_insights(
+        insights = _call_with_guards("insights_lifetime", lambda: _account().get_insights(
             fields=["campaign_id", "spend", "clicks", "impressions"],
             params={
                 "level": "campaign",
