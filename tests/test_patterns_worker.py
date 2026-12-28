@@ -115,6 +115,22 @@ class TestWorkerSafe:
         _tick(clock, fn, 3)
         assert len(runs) == 3
 
+    def test_an_off_kill_switch_does_not_delay_the_pause_when_it_turns_on(self, monkeypatch):
+        clock = _clock(monkeypatch)
+        halted, pauses = [], []
+
+        @worker_safe(rate_limiter=RateLimiter(interval_s=60))
+        def fn():
+            if not halted:
+                return {"status": "skipped", "reason": "kill_switch_off"}
+            pauses.append(1)
+            return {"status": "ok"}
+
+        _tick(clock, fn, 1)
+        halted.append(1)
+        _tick(clock, fn, 1)
+        assert len(pauses) == 1
+
     def test_crashing_worker_backs_off_up_to_its_interval(self, monkeypatch):
         clock = _clock(monkeypatch)
         runs = []

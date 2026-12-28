@@ -37,6 +37,10 @@ except ImportError:
 # worker's own interval, so orders and budget cuts recover quickly from a blip.
 _CRASH_RETRY_S = 60.0
 
+# Skips that only checked a flag and did no work, so the next tick checks again.
+# "kill_switch_off": running ads must be paused as soon as the switch turns on.
+_WAITING_REASONS = frozenset({"waiting_for_input", "kill_switch_off"})
+
 
 class RateLimiter:
     """Minimal 'don't run more than every N seconds' gate.
@@ -74,8 +78,8 @@ def worker_safe(rate_limiter: RateLimiter | None = None) -> Callable:
 
     Every run uses up the interval, including one that found nothing to do,
     and a crash backs off (see ``_CRASH_RETRY_S``). The exception is a cheap
-    ``{"status": "skipped", "reason": "waiting_for_input"}``: the worker has
-    not done its work yet and is tried again on the next tick.
+    ``{"status": "skipped"}`` whose reason is in ``_WAITING_REASONS``: the worker
+    has not done its work yet and is tried again on the next tick.
 
     Usage:
         _dropship_limiter = RateLimiter(interval_s=900)
@@ -98,7 +102,7 @@ def worker_safe(rate_limiter: RateLimiter | None = None) -> Callable:
                     rate_limiter.mark_crashed()
                 return {"status": "error", "error": str(exc)}
             waiting = (result.get("status") == "skipped"
-                       and result.get("reason") == "waiting_for_input")
+                       and result.get("reason") in _WAITING_REASONS)
             if rate_limiter is not None and not waiting:
                 rate_limiter.mark()
             return result
