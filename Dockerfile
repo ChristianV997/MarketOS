@@ -24,11 +24,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && groupadd --system --gid 10001 marketos \
     && useradd --system --uid 10001 --gid marketos --home-dir /app --shell /usr/sbin/nologin marketos
 
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY requirements.txt constraints-py312.txt ./
+RUN pip install --no-cache-dir -r requirements.txt -c constraints-py312.txt
 
 COPY . .
-RUN mkdir -p /app/artifacts \
+# The writable directories exist before chown so a new volume mounted on one starts
+# out owned by the app. The order database lives in persist/ because a volume on
+# data/ would also freeze the reference files the image ships there.
+RUN mkdir -p /app/artifacts /app/state /app/backend/state /app/persist \
+    && ln -s ../persist/marketos.db /app/data/marketos.db \
     && chown -R marketos:marketos /app
 
 USER marketos

@@ -42,7 +42,10 @@ def ready():
                 {"ready": False, "reason": "required_medusa_unavailable", "detail": medusa_health.detail, "mvp": _mvp_deployment_status()},
                 status_code=503,
             )
-    return {"ready": True, "mvp": _mvp_deployment_status()}
+    body = {"ready": True, "mvp": _mvp_deployment_status()}
+    if _core.UNAVAILABLE_ROUTES:
+        body["unavailable_routes"] = list(_core.UNAVAILABLE_ROUTES)
+    return body
 
 
 @router.get("/status", dependencies=[Depends(event_read_gate)])

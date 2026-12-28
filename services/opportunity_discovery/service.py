@@ -536,8 +536,10 @@ def _money(value: Any, *, currency: str, candidate: OpportunityCandidate, area: 
         tax_inclusion_state = "unknown"
     if amount is None:
         raise OpportunityDiscoveryError(f"missing_{field_name}")
+    # An assumed amount was not read from the evidence, so it must not cite it.
+    evidence_ref = None if evidence_state == "assumed" else _evidence_ref(candidate, area)
     try:
-        return Money(amount, str(money_currency), source=str(source), provenance=str(provenance), evidence_state=evidence_state, evidence_ref=_evidence_ref(candidate, area), tax_inclusion_state=str(tax_inclusion_state))
+        return Money(amount, str(money_currency), source=str(source), provenance=str(provenance), evidence_state=evidence_state, evidence_ref=evidence_ref, tax_inclusion_state=str(tax_inclusion_state))
     except EconomicsError as exc:
         raise OpportunityDiscoveryError(f"invalid_{field_name}") from exc
 
@@ -563,9 +565,22 @@ def _lane(candidate: OpportunityCandidate, currency: str) -> MarketLane | None:
         raise OpportunityDiscoveryError("invalid_market_lane") from exc
 
 
+def _scenario_overrides(raw: Any) -> dict[str, dict[str, Any]]:
+    """Scenario factors by scenario name. The economics kernel expects this shape and checks only some of it."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping) or any(not isinstance(factors, Mapping) for factors in raw.values()):
+        raise OpportunityDiscoveryError("invalid_scenario_overrides")
+    return {
+        name: {key: _decimal(value, "scenario_overrides") for key, value in factors.items()}
+        for name, factors in raw.items()
+    }
+
+
 def _unit_scenarios(candidate: OpportunityCandidate) -> tuple[dict[str, Any], dict[str, Any], list[str]]:
     raw = candidate.economics
     currency = str(raw.get("currency", candidate.geography.get("currency", "USD"))).upper()
+    overrides = _scenario_overrides(raw.get("scenario_overrides"))
     missing: list[str] = []
     price_value = raw.get("price")
     cost_value = raw.get("product_cost")
@@ -599,7 +614,7 @@ def _unit_scenarios(candidate: OpportunityCandidate) -> tuple[dict[str, Any], di
             elif key in UnitEconomicsAssumptions.__dataclass_fields__:
                 assumption_values[key] = _decimal(value, key)
         assumptions = UnitEconomicsAssumptions(**assumption_values, evidence_refs=tuple(ref for ref in (_evidence_ref(candidate, "economics"),) if ref))
-        results = calculate_scenarios(price, product_cost, lane=lane, assumptions=assumptions, overrides=raw.get("scenario_overrides"))
+        results = calculate_scenarios(price, product_cost, lane=lane, assumptions=assumptions, overrides=overrides)
     except CurrencyMismatchError:
         malformed = {"status": "malformed", "error": "currency_mismatch"}
         return {"best": malformed, "base": malformed, "worst": malformed}, malformed, ["currency_mismatch"]

@@ -1,0 +1,23 @@
+name: Production stack persistence
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - docker-compose.prod.yml
+      - Dockerfile
+      - .dockerignore
+      - scripts/ci/check_prod_persistence.sh
+      - .github/workflows/prod-persistence.yml
+
+permissions:
+  contents: read
+
+jobs:
+  prod-persistence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rebuild and check what survives
+        run: bash scripts/ci/check_prod_persistence.sh

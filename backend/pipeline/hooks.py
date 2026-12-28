@@ -6,14 +6,14 @@ _BASE_TEMPLATES = [
     "Stop what you're doing — {text}",
     "The secret nobody tells you: {text}",
     "Here's why this matters: {text}",
-    "Everyone is switching because: {text}",
+    "A closer look: {text}",
     "This changes everything: {text}",
 ]
 
 _VARIANT_PREFIXES = {
     1: "You won't believe this: {base}",
     2: "{base} — here's how.",
-    3: "Everyone is talking about: {base}",
+    3: "Take a look: {base}",
 }
 
 
