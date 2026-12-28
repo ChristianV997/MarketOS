@@ -175,3 +175,18 @@ class TestReverseOrder:
         conn.close()
         assert row is not None
         assert row[0] == -25.0
+
+    @pytest.mark.parametrize("entry", ["order_1", "refund_order_1"])
+    def test_writing_an_entry_again_keeps_its_duplicate_mark(self, repo, entry):
+        import sqlite3
+        from backend.commerce.orders import _get_roas_repo, _mirror_to_attribution, ingest_order, reverse_order
+
+        ingest_order("stripe", _payload())
+        reverse_order("order_1", reason="charge.refunded")
+        with sqlite3.connect(_get_roas_repo().db_path) as conn:
+            conn.execute("UPDATE orders SET is_duplicate = 1, duplicate_of = 'x' WHERE id = ?", (entry,))
+        reverse_order("order_1", reason="charge.dispute.created")
+        _mirror_to_attribution(repo.get_order("order_1"), "c")
+        with sqlite3.connect(_get_roas_repo().db_path) as conn:
+            row = conn.execute("SELECT is_duplicate, duplicate_of FROM orders WHERE id = ?", (entry,)).fetchone()
+        assert row == (1, "x")
