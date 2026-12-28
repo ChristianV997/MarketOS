@@ -220,6 +220,9 @@ def record_partial_refund(order_id: str, refunded_amount: float) -> dict[str, An
         source=order.source,
         platform=order.utm.get("utm_source", "organic") if order.utm else "organic",
     ))
+    if order.fulfillment_status in ("RECEIVED", "FAILED"):
+        _log.warning("partly_refunded_order_will_still_ship order=%s refunded=%.2f of=%.2f",
+                     order_id, refunded_amount, order.amount)
     return {"status": "ok", "order_id": order_id, "refunded_amount": refunded_amount,
             "fulfillment_status": order.fulfillment_status}
 

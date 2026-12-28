@@ -263,6 +263,53 @@ class TestStripeWebhook:
         assert commerce.get_order("cs_test_1").fulfillment_status == "REFUNDED"
         assert self._ledger()["refund_cs_test_1"] == -amount
 
+    @pytest.mark.parametrize("event_type", ["charge.refunded", "charge.dispute.created"])
+    def test_a_refund_that_arrives_before_its_order_still_stops_it(self, commerce, client, event_type):
+        """Stripe doesn't promise an order: the order's own event may have failed once and come back later."""
+        result = self._send(client, {
+            "id": "evt_early", "object": "event", "type": event_type,
+            "data": {"object": {"id": "x_1", "payment_intent": "pi_123"}},
+        })
+        assert result["ignored"] == f"{event_type}_no_matching_order"
+        self._paid_order(client)
+        order = commerce.get_order("cs_test_1")
+        assert order.fulfillment_status == "REFUNDED"
+        assert self._ledger()["refund_cs_test_1"] == -order.amount
+
+    def test_an_order_recorded_while_its_refund_is_handled_is_still_stopped(self, commerce, client, monkeypatch):
+        find, looked = commerce.get_order_by_payment_intent, []
+
+        def slow_find(payment_intent_id):
+            found = find(payment_intent_id)
+            if not looked:
+                looked.append(1)
+                self._paid_order(client)
+            return found
+
+        monkeypatch.setattr(commerce, "get_order_by_payment_intent", slow_find)
+        self._refund(client, "evt_full", 1999, True)
+        assert commerce.get_order("cs_test_1").fulfillment_status == "REFUNDED"
+
+    def test_an_early_decline_or_partial_refund_does_not_stop_the_order(self, commerce, client):
+        self._send(client, {  # the first card was declined, the second one paid
+            "id": "evt_declined", "object": "event", "type": "payment_intent.payment_failed",
+            "data": {"object": {"id": "pi_123"}},
+        })
+        self._refund(client, "evt_p1", 300, False)
+        self._paid_order(client)
+        assert commerce.get_order("cs_test_1").fulfillment_status == "RECEIVED"
+
+    def test_a_refund_without_a_payment_intent_touches_no_order(self, commerce, client):
+        event = _stripe_event()
+        event["data"]["object"]["payment_intent"] = None
+        self._send(client, event)
+        result = self._send(client, {
+            "id": "evt_null", "object": "event", "type": "charge.refunded",
+            "data": {"object": {"id": "ch_9", "payment_intent": None, "refunded": True}},
+        })
+        assert result["ignored"] == "charge.refunded_no_payment_intent"
+        assert commerce.get_order("cs_test_1").fulfillment_status == "RECEIVED"
+
     def test_a_failed_ledger_write_is_retried(self, commerce, client, monkeypatch):
         import backend.commerce.orders as orders_mod
         self._paid_order(client)

@@ -410,6 +410,31 @@ class TestRefundDuringABatch:
         assert order_repo.get_order("order_1").fulfillment_status == "REFUNDED"
         # The order row can't hold the supplier's id any more, so a person needs it from here.
         assert "so_order_1" in caplog.text
-        events = [e for e in self.journal if e[1]["order_id"] == "order_1"]
-        assert events[-2][1]["supplier_order_id"] == "so_order_1"
-        assert (events[-1][0], events[-1][1]["reason"]) == ("workflow_failed", "order_changed_while_placing")
+        assert "REFUNDED" in caplog.text
+        event, data = [e for e in self.journal if e[1]["order_id"] == "order_1"][-1]
+        assert (event, data["reason"], data["supplier_order_id"]) == (
+            "step_failed", "order_changed_while_placing", "so_order_1")
+
+    def test_an_order_another_process_placed_meanwhile_is_not_reported(self, setup, supplier, monkeypatch, caplog):
+        from backend.commerce.fulfillment import process_new_orders
+        _, _, order_repo = setup
+        place = supplier.place_order
+
+        def place_twice(order):
+            order_repo.update_fulfillment(order["order_id"], "PLACED", supplier_order_id="so_same")
+            return place(order)
+
+        supplier.refund_when_placing = ("none", "none")
+        monkeypatch.setattr(supplier, "place_order", place_twice)
+        assert [r["status"] for r in process_new_orders()["results"]] == ["placed", "placed"]
+        assert "changed_order" not in caplog.text
+
+    def test_a_state_that_cannot_be_saved_leaves_no_stuck_workflow(self, setup, supplier, monkeypatch):
+        from backend.commerce.fulfillment import process_new_orders
+        _, _, order_repo = setup
+        supplier.refund_when_placing = ("none", "none")
+        monkeypatch.setattr(order_repo, "update_fulfillment",
+                            lambda *a, **k: (_ for _ in ()).throw(OSError("database is locked")))
+        with pytest.raises(OSError):
+            process_new_orders()
+        assert "workflow_completed" in [event for event, _ in self.journal]
