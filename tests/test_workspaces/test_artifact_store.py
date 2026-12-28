@@ -15,6 +15,7 @@ from backend.workspaces.registry import WorkspaceRegistry
 
 _EXPECTED_PRODUCTION_CALLERS = frozenset(
     {
+        "api/routes/consulting_research.py",
         "services/creative_growth/plan.py",
         "services/customer_intelligence/sprint.py",
         "services/digital_products/plan.py",
@@ -122,6 +123,8 @@ def test_production_artifact_callers_use_registered_workspace_contract():
     def is_approved_binding_call(node: ast.AST) -> bool:
         if is_registry_access(node):
             return True
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "service_workspace":
+            return True  # looks up or registers the verified workspace (api/routes/_workspace_binding.py)
         return (
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Name)

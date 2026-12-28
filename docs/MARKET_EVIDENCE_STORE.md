@@ -37,7 +37,7 @@ Nothing here can reach a provider yet. The application never issues a grant or i
 
 ## Using the evidence elsewhere
 
-* `services/market_research/opportunity.py` passes stored evidence to `run_discovery`, which owns synthesis, Decimal economics and the TrustOS export. Costs come only from the operator; a missing one stays a named missing input. It has no HTTP route yet.
+* `services/market_research/opportunity.py` passes stored evidence to `run_discovery`, which owns synthesis, Decimal economics and the TrustOS export. Costs come only from the operator; a missing one stays a named missing input. `POST /api/consulting-research/opportunity` serves it with the client-safe projection; `POST /api/consulting-research/proposal-draft` can cite the same review by subject. Both always answer `requires_review` and store nothing.
 * The collector appends one `research_evidence_collected` event per run, after the database commit, holding versions and hashes but no evidence. A crash between the two loses the event, not the evidence.
 
 ## Measuring

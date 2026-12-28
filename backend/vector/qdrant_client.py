@@ -179,14 +179,14 @@ class QdrantVectorStore(VectorStore):
         return total
 
     def search(self, query: SearchQuery) -> list[SimilarityResult]:
-        hits = self._client.search(
+        hits = self._client.query_points(
             collection_name=query.collection,
-            query_vector=query.vector,
+            query=query.vector,
             limit=query.top_k,
             score_threshold=query.score_threshold if query.score_threshold > 0 else None,
             with_payload=query.include_payload,
             query_filter=query.filter or None,
-        )
+        ).points
         return [
             SimilarityResult(
                 record_id=str(h.id),

@@ -4,8 +4,8 @@ import json
 import os
 import threading
 from pathlib import Path
-from typing import Any
 
+from backend.core.persistence import save_snapshot
 from .decision import GovernanceDecision
 from .proposal import Proposal
 
@@ -33,10 +33,7 @@ class GovernanceRegistry:
             self.decisions = {k: GovernanceDecision.from_dict(v) for k, v in raw.get("decisions", {}).items() if isinstance(v, dict)}
         except Exception: self.proposals, self.decisions = {}, {}
     def save(self) -> None:
-        try:
-            self.path.parent.mkdir(parents=True, exist_ok=True); tmp = self.path.with_suffix(self.path.suffix + ".tmp")
-            tmp.write_text(json.dumps({"proposals": {k: p.to_dict() for k, p in self.proposals.items()}, "decisions": {k: d.to_dict() for k, d in self.decisions.items()}}, indent=2), encoding="utf-8"); tmp.replace(self.path)
-        except Exception: pass
+        save_snapshot(self.path, lambda: {"proposals": {k: p.to_dict() for k, p in self.proposals.items()}, "decisions": {k: d.to_dict() for k, d in self.decisions.items()}})
 
 
 _singleton: GovernanceRegistry | None = None; _lock = threading.Lock()

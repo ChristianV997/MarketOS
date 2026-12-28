@@ -21,10 +21,10 @@ import os
 from .registry import provider_registry
 from .schemas import Provider, ProviderCostComponent, ProviderPlan, ProviderRisk
 
-_STRIPE_MX_PCT = float(os.getenv("PROVIDER_STRIPE_MX_FEE_PCT", "0.036"))
-_STRIPE_MX_FIXED_MXN = float(os.getenv("PROVIDER_STRIPE_MX_FEE_FIXED_MXN", "3.0"))
-_MERCADOPAGO_MX_PCT = float(os.getenv("PROVIDER_MERCADOPAGO_MX_FEE_PCT", "0.0349"))
-_MERCADOPAGO_MX_FIXED_MXN = float(os.getenv("PROVIDER_MERCADOPAGO_MX_FEE_FIXED_MXN", "0.0"))
+_STRIPE_MX_PCT = float(os.getenv("PROVIDER_STRIPE_MX_FEE_PCT") or "0.036")
+_STRIPE_MX_FIXED_MXN = float(os.getenv("PROVIDER_STRIPE_MX_FEE_FIXED_MXN") or "3.0")
+_MERCADOPAGO_MX_PCT = float(os.getenv("PROVIDER_MERCADOPAGO_MX_FEE_PCT") or "0.0349")
+_MERCADOPAGO_MX_FIXED_MXN = float(os.getenv("PROVIDER_MERCADOPAGO_MX_FEE_FIXED_MXN") or "0.0")
 _SHOPIFY_PAYMENTS_PCT = float(os.getenv("PROVIDER_SHOPIFY_PAYMENTS_PCT", "0.029"))
 _SHOPIFY_PAYMENTS_FIXED_USD = float(os.getenv("PROVIDER_SHOPIFY_PAYMENTS_FIXED_USD", "0.30"))
 

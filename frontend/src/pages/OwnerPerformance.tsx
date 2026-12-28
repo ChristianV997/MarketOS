@@ -6,9 +6,8 @@ import { onAuthTokenProviderChange } from "@/lib/authToken";
 /**
  * Operator route wrapper for `/operator/performance`.
  *
- * - Keeps live route probing opt-in by default (`probeServer = false`) so an
- *   unmounted `GET /api/owner/performance` is never polled automatically, while
- *   letting signed-in operators explicitly verify the server contract (401/403
+ * - Keeps live route probing opt-in by default (`probeServer = false`) so
+ *   `GET /api/owner/performance` is never polled automatically, while letting signed-in operators explicitly verify the server contract (401/403
  *   auth refusal, 404/503 unavailable, or `owner-performance-report-v1` data).
  * - Resets local state and remounts the view on sign-out or identity switch so
  *   no cached or demo view carries across workspace changes.

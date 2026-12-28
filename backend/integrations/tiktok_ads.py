@@ -42,14 +42,14 @@ from backend.patterns.safe_call import safe_call
 _log = logging.getLogger(__name__)
 
 _DRY_RUN = os.getenv("TIKTOK_DRY_RUN", "true").lower() != "false"
-_BUDGET_DAILY = float(os.getenv("TIKTOK_BUDGET_DAILY", "50"))
+_BUDGET_DAILY = float(os.getenv("TIKTOK_BUDGET_DAILY") or "50")
 
 # Consecutive-win threshold before budget scale-up
-_SCALE_WIN_STREAK = int(os.getenv("TIKTOK_SCALE_WIN_STREAK", "3"))
-_SCALE_MULTIPLIER = float(os.getenv("TIKTOK_SCALE_MULTIPLIER", "1.5"))
+_SCALE_WIN_STREAK = int(os.getenv("TIKTOK_SCALE_WIN_STREAK") or "3")
+_SCALE_MULTIPLIER = float(os.getenv("TIKTOK_SCALE_MULTIPLIER") or "1.5")
 # Kill if spend > budget * X and ROAS < Y
-_KILL_SPEND_RATIO = float(os.getenv("TIKTOK_KILL_SPEND_RATIO", "1.2"))
-_KILL_ROAS_FLOOR  = float(os.getenv("TIKTOK_KILL_ROAS_FLOOR", "0.8"))
+_KILL_SPEND_RATIO = float(os.getenv("TIKTOK_KILL_SPEND_RATIO") or "1.2")
+_KILL_ROAS_FLOOR  = float(os.getenv("TIKTOK_KILL_ROAS_FLOOR") or "0.8")
 
 # In-process ROAS streak tracker: {campaign_id → [float, ...]}
 _roas_streaks: dict[str, list[float]] = {}

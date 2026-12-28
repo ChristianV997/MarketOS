@@ -2,8 +2,9 @@
 Every route is pure/stateless, or (ecommerce_operator, sales_automation)
 produces a decision/readiness verdict or a local simulation without
 executing anything live itself (see docs/LIVE_MODE_SAFETY.md,
-docs/SALES_AUTOMATION_MODULE.md). Real auth/billing/multi-tenant
-onboarding is still future SaaS-lite work — see docs/SERVICE_MODULES.md.
+docs/SALES_AUTOMATION_MODULE.md). Each run is recorded for the workspace the
+caller signed in to; ``workspace`` may only repeat it. Billing and multi-tenant
+onboarding are still future SaaS-lite work — see docs/SERVICE_MODULES.md.
 """
 from __future__ import annotations
 
@@ -14,7 +15,9 @@ from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 
 from services.reporting import json_safe
+from api.routes._workspace_binding import service_workspace, verified_workspace
 from backend.identity.operator_gates import intelligence_run_gate
+from backend.identity.workspaces import WorkspaceAccess
 
 _log = logging.getLogger(__name__)
 
@@ -27,29 +30,16 @@ def _service_failure_response(operation: str, exc: BaseException) -> JSONRespons
     return JSONResponse(status_code=500, content={"error": "service_unavailable"})
 
 
-def _resolve_workspace(name: str | None):
-    from backend.workspaces.client_workspace import ClientWorkspace
-    from backend.workspaces.registry import get_workspace_registry
-
-    if not name:
-        return ClientWorkspace(name="api-default", workspace_type="internal")
-    registry = get_workspace_registry()
-    ws = registry.by_name(name)
-    if ws is None:
-        ws = ClientWorkspace(name=name, workspace_type="internal")
-        registry.register(ws)
-    return ws
-
-
 @router.post("/product-audit")
-def product_audit(product: str, category: str = "general", price: float | None = None, workspace: str | None = None):
+def product_audit(product: str, category: str = "general", price: float | None = None, workspace: str | None = None, access: WorkspaceAccess = Depends(intelligence_run_gate)):
     """Product & category opportunity audit. Never raises — the underlying
     service function is itself never-raise; any unexpected failure here
     surfaces as a stable 500 response without exception details."""
+    verified_workspace(workspace, access)
     from services.product_research.audit import run_product_audit
     try:
         result, envelope = run_product_audit(
-            product, category=category, retail_price=price, workspace=_resolve_workspace(workspace),
+            product, category=category, retail_price=price, workspace=service_workspace(access),
         )
         return json_safe({"result": result.to_dict(), "experiment_id": envelope.experiment_id})
     except Exception as exc:  # noqa: BLE001
@@ -70,6 +60,7 @@ def ecommerce_operator(
     proposed_scale_amount: float = 0.0,
     live_action: bool = False,
     workspace: str | None = None,
+    access: WorkspaceAccess = Depends(intelligence_run_gate),
 ):
     """Launch readiness + ledger-derived contribution profit + kill/scale
     decision for one product, delegating to the same functions
@@ -78,13 +69,14 @@ def ecommerce_operator(
     response as the routes above: this only produces a decision/readiness
     verdict (see
     docs/LIVE_MODE_SAFETY.md) and doesn't execute anything live itself."""
+    verified_workspace(workspace, access)
     from services.ecommerce_operator.experiment import create_commerce_experiment
     from services.ecommerce_operator.launch_guard import evaluate_launch_readiness
     from services.ecommerce_operator.contribution_profit import from_ledger
     from services.ecommerce_operator.scale_decision import make_kill_scale_decision
 
     try:
-        ws = _resolve_workspace(workspace)
+        ws = service_workspace(access)
         envelope = create_commerce_experiment(
             product, validation=validation, unit_economics=unit_economics,
             supplier_assumptions=supplier_assumptions, budget_ceiling=budget_ceiling,
@@ -115,13 +107,15 @@ def ecommerce_operator(
 def unit_economics(
     product: str, cost: float, price: float, shipping: float = 0.0,
     category: str = "general", geo: str | None = None, workspace: str | None = None,
+    access: WorkspaceAccess = Depends(intelligence_run_gate),
 ):
     """Unit economics diagnostic with a stable unexpected-failure response."""
+    verified_workspace(workspace, access)
     from services.unit_economics.analyzer import run_unit_economics
     try:
         result, envelope = run_unit_economics(
             product, supplier_cost=cost, retail_price=price, shipping_cost=shipping,
-            category=category, geo=geo, workspace=_resolve_workspace(workspace),
+            category=category, geo=geo, workspace=service_workspace(access),
         )
         return json_safe({"result": result.to_dict(), "experiment_id": envelope.experiment_id})
     except Exception as exc:  # noqa: BLE001
@@ -129,13 +123,14 @@ def unit_economics(
 
 
 @router.post("/creative-growth")
-def creative_growth(product: str, category: str = "general", workspace: str | None = None):
+def creative_growth(product: str, category: str = "general", workspace: str | None = None, access: WorkspaceAccess = Depends(intelligence_run_gate)):
     """Ad angles/hooks + fatigue analysis + next-batch recommendation. Never
     raises for the same reason as the routes above."""
+    verified_workspace(workspace, access)
     from services.creative_growth.plan import build_creative_growth_plan
     try:
         result, envelope = build_creative_growth_plan(
-            product, category=category, workspace=_resolve_workspace(workspace),
+            product, category=category, workspace=service_workspace(access),
         )
         return json_safe({"result": result.to_dict(), "experiment_id": envelope.experiment_id})
     except Exception as exc:  # noqa: BLE001
@@ -146,14 +141,16 @@ def creative_growth(product: str, category: str = "general", workspace: str | No
 def customer_intelligence(
     business_type: str, vertical: str | None = None, target_geo: str = "MX",
     category: str = "general", workspace: str | None = None,
+    access: WorkspaceAccess = Depends(intelligence_run_gate),
 ):
     """ICP, segments, lead strategy, publicity plan, vertical playbook. Never
     raises for the same reason as the routes above."""
+    verified_workspace(workspace, access)
     from services.customer_intelligence.sprint import build_customer_intelligence_sprint
     try:
         result, envelope = build_customer_intelligence_sprint(
             business_type, vertical=vertical, target_geo=target_geo,
-            category=category, workspace=_resolve_workspace(workspace),
+            category=category, workspace=service_workspace(access),
         )
         return json_safe({"result": result.to_dict(), "experiment_id": envelope.experiment_id})
     except Exception as exc:  # noqa: BLE001
@@ -165,16 +162,18 @@ def digital_product(
     offer_name: str, product_type: str = "playbook", target_customer: str = "",
     transformation_promised: str = "", price: float = 0.0, target_buyers: int = 10,
     has_existing_audience: bool = False, workspace: str | None = None,
+    access: WorkspaceAccess = Depends(intelligence_run_gate),
 ):
     """Offer/funnel/content-plan/validation/margin/launch checklist for a
     digital product. Never raises for the same reason as the routes above."""
+    verified_workspace(workspace, access)
     from services.digital_products.plan import build_digital_product_plan
     try:
         result, envelope = build_digital_product_plan(
             offer_name, product_type=product_type, target_customer=target_customer,
             transformation_promised=transformation_promised, price=price,
             target_buyers=target_buyers, has_existing_audience=has_existing_audience,
-            workspace=_resolve_workspace(workspace),
+            workspace=service_workspace(access),
         )
         return json_safe({"result": result.to_dict(), "experiment_id": envelope.experiment_id})
     except Exception as exc:  # noqa: BLE001
@@ -185,8 +184,10 @@ def digital_product(
 def sales_automation(
     vertical: str, messages: list[str] | None = None, workspace: str | None = None,
     attempt_real_handoff: bool = False,
+    access: WorkspaceAccess = Depends(intelligence_run_gate),
 ):
-    """Run qualification locally. This unauthenticated route never writes to Chatwoot."""
+    """Run qualification locally. This route never writes to Chatwoot."""
+    verified_workspace(workspace, access)
     if attempt_real_handoff:
         return JSONResponse(status_code=403, content={"error": "live_action_not_approved"})
     from services.sales_automation.simulate import run_sales_bot_simulation
@@ -196,7 +197,7 @@ def sales_automation(
             "My budget is around $2,000 and I'm located nearby",
         ]
         session, handoff, flow, envelope = run_sales_bot_simulation(
-            vertical, scripted, workspace=_resolve_workspace(workspace),
+            vertical, scripted, workspace=service_workspace(access),
         )
         return json_safe({
             "session": session.to_dict(), "handoff": handoff.to_dict(),
@@ -222,10 +223,12 @@ def profit_stack_advisor(
     supplier_cost: float = 0.0,
     retail_price: float = 0.0,
     workspace: str | None = None,
+    access: WorkspaceAccess = Depends(intelligence_run_gate),
 ):
     """Cost-aware commerce/payment stack recommendation + margin/break-even
     report (backend.stack_planner + backend.costs). Never raises for the
     same reason as the routes above."""
+    verified_workspace(workspace, access)
     from services.profit_stack_advisor.advisor import run_profit_stack_advisor
     try:
         result, envelope = run_profit_stack_advisor(
@@ -233,7 +236,7 @@ def profit_stack_advisor(
             expected_monthly_revenue=expected_monthly_revenue, expected_monthly_orders=expected_monthly_orders,
             margin_sensitivity=margin_sensitivity, is_white_labeled_client_facing=is_white_labeled_client_facing,
             postiz_legal_approval=postiz_legal_approval, category=category,
-            supplier_cost=supplier_cost, retail_price=retail_price, workspace=_resolve_workspace(workspace),
+            supplier_cost=supplier_cost, retail_price=retail_price, workspace=service_workspace(access),
         )
         return json_safe({"result": result.to_dict(), "experiment_id": envelope.experiment_id})
     except Exception as exc:  # noqa: BLE001

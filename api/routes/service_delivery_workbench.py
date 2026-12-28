@@ -6,10 +6,10 @@ import os
 from pathlib import Path
 from typing import Any, Mapping
 
-from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Depends
 
-from backend.security.rate_limit import check_rate_limit, event_read_policy
+from api.routes.event_access import admit_event_read, event_read_gate
+from backend.identity.workspaces import WorkspaceAccess
 from evaluation.trustos.client_workspace_isolation import check_workspace_leakage
 
 router = APIRouter(prefix="/api/service-delivery", tags=["service-delivery"])
@@ -150,28 +150,10 @@ def _load_projection(path: Path | None, *, authenticated_workspace_id: str | Non
     return payload
 
 
-def _authenticated_workspace_id(request: Request | None) -> str | None:
-    """Read the workspace principal bound by trusted auth middleware.
-
-    A client-controlled header or artifact field is not authentication. The
-    upstream authentication boundary must attach this value to
-    ``request.state`` before this read-only route can serve a projection.
-    """
-    state = getattr(request, "state", None)
-    value = getattr(state, "marketos_authenticated_workspace_id", None)
-    return value if isinstance(value, str) and value.strip() else None
-
-
-@router.get("/workbench")
-def workbench(request: Request = None):
-    workspace_id = _authenticated_workspace_id(request)
-    if workspace_id is None:
-        return _unavailable("service_delivery_workspace_identity_unavailable")
-    key = getattr(getattr(request, "client", None), "host", None) or "direct"
-    decision = check_rate_limit(event_read_policy(), key)
-    if not decision.allowed:
-        return JSONResponse({"status": "rate_limited", "read_only": True, "mutated": False}, status_code=429)
-    return _load_projection(_safe_projection_path(), authenticated_workspace_id=workspace_id)
+@router.get("/workbench", dependencies=[Depends(admit_event_read)])
+def workbench(access: WorkspaceAccess = Depends(event_read_gate)):
+    """The configured projection, only when it belongs to the operator's verified workspace."""
+    return _load_projection(_safe_projection_path(), authenticated_workspace_id=access.workspace_id)
 
 
 __all__ = ["router", "workbench", "MAX_ENGAGEMENTS", "MAX_PROJECTION_BYTES"]

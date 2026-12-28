@@ -6,11 +6,16 @@
   python scripts/identity_admin.py create-workspace --type internal --name "My portfolio" --apply
   python scripts/identity_admin.py add-member --workspace ws_... --subject user_... --role internal_operator --apply
   python scripts/identity_admin.py remove-member --workspace ws_... --subject user_... --apply
+  python scripts/identity_admin.py adopt-settings --workspace ws_... --from "old workspace name" --apply
 
 Nothing is written without --apply. Output never contains the connection string
 or a driver message. The issuer of a member always comes from
 MARKETOS_IDENTITY_ISSUER, so a membership cannot be added for another issuer by
 a typing mistake.
+
+adopt-settings copies budget ceilings and allowed integrations saved under an old
+workspace name (state/workspaces.json) to a workspace of this database. Live mode
+is never copied, and the old entry is kept.
 """
 from __future__ import annotations
 
@@ -52,7 +57,48 @@ def _parser() -> argparse.ArgumentParser:
         if name == "add-member":
             member.add_argument("--role", required=True, choices=ROLES)
         member.add_argument("--apply", action="store_true")
+    adopt = commands.add_parser("adopt-settings")
+    adopt.add_argument("--workspace", required=True)
+    adopt.add_argument("--from", dest="source", required=True, help="old workspace name or id")
+    adopt.add_argument("--apply", action="store_true")
     return parser
+
+
+_ADOPTED = ("owner_label", "allowed_integrations", "budget_ceiling_monthly", "budget_ceiling_per_experiment")
+
+
+def _adopt_settings(repository: PostgresWorkspaceRepository, workspace_id: str, source: str, *, apply: bool) -> tuple[int, dict]:
+    from backend.workspaces.client_workspace import ClientWorkspace
+    from backend.workspaces.registry import get_workspace_registry
+
+    workspace_type = repository.workspace_type(workspace_id)
+    if workspace_type is None:
+        return 1, {"error": "unknown_workspace"}
+    registry = get_workspace_registry()
+    old = registry.get(source) or registry.by_name(source)
+    if old is None or old.workspace_id == workspace_id:
+        return 1, {"error": "unknown_legacy_settings"}
+    if repository.workspace_type(old.workspace_id) is not None:
+        return 1, {"error": "source_is_a_current_workspace"}
+    default = ClientWorkspace(
+        workspace_id=workspace_id, name=workspace_id, workspace_type=workspace_type,
+        mode="client_service" if workspace_type == "client_service" else "internal_own_store")
+    current = registry.get(workspace_id) or default
+    if current.live_mode_enabled:  # a new ceiling could complete its live checklist
+        return 1, {"error": "workspace_is_live"}
+    settings = {name: getattr(old, name) for name in _ADOPTED}
+    if any(getattr(current, name) not in (getattr(default, name), value) for name, value in settings.items()):
+        return 1, {"error": "workspace_already_has_settings"}
+    report = {"workspace_id": workspace_id, "from": old.workspace_id, "settings": settings,
+              "live_mode_copied": False, "legacy_live_mode_enabled": old.live_mode_enabled}
+    if not apply:
+        return 0, {"dry_run": True, **report}
+    for name, value in settings.items():
+        setattr(current, name, value)
+    registry.update(current)
+    if registry.get(workspace_id) != current:
+        return 1, {"error": "settings_not_saved"}
+    return 0, {"adopted": True, **report}
 
 
 def run(argv: list[str] | None = None) -> tuple[int, dict]:
@@ -77,6 +123,9 @@ def run(argv: list[str] | None = None) -> tuple[int, dict]:
 
     if args.command == "rollback":
         return 0, {"dry_run": not args.apply, "step": rollback_last(connect, apply=args.apply)}
+
+    if args.command == "adopt-settings":
+        return _adopt_settings(PostgresWorkspaceRepository(connect), args.workspace, args.source, apply=args.apply)
 
     issuer = os.environ.get(ISSUER_VAR, "").strip()
     if args.command.endswith("-member") and not issuer:

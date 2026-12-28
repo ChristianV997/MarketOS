@@ -160,6 +160,25 @@ class RoasRepository:
             conn.close()
         return inserted
 
+    def record_refund_total(self, refund: Order) -> None:
+        """Record an order's refunds so far as one negative entry. Only ever grows the
+        refund, so notifications that arrive late or twice change nothing."""
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute(
+                """
+                INSERT INTO orders
+                (id, customer_id, product_id, created_at, total_price, source, platform)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET total_price = MIN(total_price, excluded.total_price)
+                """,
+                (refund.id, refund.customer_id, refund.product_id, refund.created_at.isoformat(),
+                 refund.total_price, refund.source, refund.platform or "unknown"),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
     def ingest_platform_insights(self, insights: list[PlatformInsight]) -> int:
         """Ingest campaign performance data. Returns count inserted."""
         conn = sqlite3.connect(self.db_path)

@@ -70,11 +70,12 @@ _SECRET_KEY = re.compile(
 _FORBIDDEN_KEY = re.compile(r"(?:raw[_-]?payload|html|prompt|formula|source[_-]?code|stack[_-]?trace)", re.IGNORECASE)
 _PATH_KEY = re.compile(r"(?:^|[_-])(?:path|filename|file[_-]?name)$", re.IGNORECASE)
 _FORBIDDEN_VALUE = re.compile(
-    r"(?:BEGIN [A-Z ]+PRIVATE KEY|</?[A-Z][^>]*>|ignore (?:all|previous)|system prompt|"
+    r"(?:BEGIN [A-Z ]+PRIVATE KEY|ignore (?:all|previous)|system prompt|"
     r"(?:authorization|api[_-]?key|access[_-]?token|client[_-]?secret|password|private[_-]?key)\s*[:=]\s*\S+|"
     r"\b(?:bearer|basic)\s+[A-Z0-9._~+/=-]{8,})",
     re.IGNORECASE,
 )
+_TAG_START = re.compile(r"</?[A-Z]", re.IGNORECASE)
 _PATH_ESCAPE = re.compile(r"(?:^|[\\/])\.\.(?:[\\/]|$)|^(?:[\\/]|[A-Za-z]:)")
 _NONFINITE_TEXT = re.compile(r"^[+-]?(?:nan|infinity|inf)$", re.IGNORECASE)
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}$")
@@ -131,6 +132,12 @@ def _finite_report_number(value: Any, field_name: str) -> Decimal:
     return result
 
 
+def _forbidden_value(value: str) -> bool:
+    # Same as searching for "</?[A-Z][^>]*>", but linear: any ">" after the first tag start completes a tag.
+    tag = _TAG_START.search(value)
+    return bool(_FORBIDDEN_VALUE.search(value)) or (tag is not None and ">" in value[tag.end():])
+
+
 def _json_safe(value: Any, *, depth: int = 0, nodes: list[int] | None = None) -> Any:
     """Copy a bounded JSON-like value while rejecting secret-shaped content."""
     nodes = nodes if nodes is not None else [0]
@@ -151,7 +158,7 @@ def _json_safe(value: Any, *, depth: int = 0, nodes: list[int] | None = None) ->
     if isinstance(value, (list, tuple)):
         return [_json_safe(child, depth=depth + 1, nodes=nodes) for child in value]
     if isinstance(value, str):
-        if len(value.encode("utf-8")) > 4_096 or _FORBIDDEN_VALUE.search(value):
+        if len(value.encode("utf-8")) > 4_096 or _forbidden_value(value):
             raise OpportunityDiscoveryError("sensitive_value_rejected")
         if _NONFINITE_TEXT.fullmatch(value.strip()):
             raise OpportunityDiscoveryError("invalid_numeric_value")

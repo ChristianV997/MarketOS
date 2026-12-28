@@ -1186,8 +1186,9 @@ def test_cleanup_kills_a_sigterm_ignoring_descendant_when_the_launcher_dies_firs
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
             s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             s.bind(("127.0.0.1", int(sys.argv[1]))); s.listen(8)
-            with open(sys.argv[2], "w") as handle:
+            with open(sys.argv[2] + ".tmp", "w") as handle:
                 handle.write(str(os.getpid()))
+            os.replace(sys.argv[2] + ".tmp", sys.argv[2])  # never visible while still empty
             while True:
                 connection, _ = s.accept()
                 connection.close()

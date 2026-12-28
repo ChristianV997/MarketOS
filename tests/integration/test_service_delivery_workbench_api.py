@@ -2,13 +2,17 @@ from __future__ import annotations
 
 import json
 from decimal import Decimal
-from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
+from api.routes import event_access
 from api.routes import service_delivery_workbench as module
+from api.routes.event_access import event_read_gate
+from backend.identity.http import get_token_verifier, get_workspace_repository
+from backend.identity.principal import VerifiedPrincipal
+from backend.identity.workspaces import WorkspaceAccess
 try:
     from backend.deliverables.registry import DeliverableRegistry
     from backend.economics import EvidenceRef, Money
@@ -37,21 +41,13 @@ def _adequate_intake() -> dict:
 
 
 def _authenticated_request(workspace_id: str = "workspace-test"):
-    return SimpleNamespace(
-        client=SimpleNamespace(host="test-client"),
-        state=SimpleNamespace(marketos_authenticated_workspace_id=workspace_id),
-    )
+    return WorkspaceAccess("https://issuer.test", "operator", workspace_id, "internal", "fixture", "internal_operator")
 
 
 def _app_with_workspace(workspace_id: str = "workspace-test") -> FastAPI:
     app = FastAPI()
-
-    @app.middleware("http")
-    async def bind_workspace(request, call_next):
-        request.state.marketos_authenticated_workspace_id = workspace_id
-        return await call_next(request)
-
     app.include_router(module.router)
+    app.dependency_overrides[event_read_gate] = lambda: _authenticated_request(workspace_id)
     return app
 
 
@@ -117,7 +113,8 @@ def test_workbench_is_safe_and_unavailable_without_projection(monkeypatch):
     assert report["engagements"] == []
 
 
-def test_workbench_requires_authenticated_workspace_identity(monkeypatch, tmp_path):
+@pytest.mark.anyio
+async def test_workbench_answers_only_a_verified_operator(monkeypatch, tmp_path):
     artifacts = tmp_path / "artifacts"
     artifacts.mkdir()
     path = artifacts / "service_projection.json"
@@ -125,10 +122,31 @@ def test_workbench_requires_authenticated_workspace_identity(monkeypatch, tmp_pa
     monkeypatch.setattr(module, "ARTIFACTS", artifacts.resolve())
     monkeypatch.setenv("MARKETOS_SERVICE_DELIVERY_PROJECTION", str(path))
 
-    report = module.workbench()
+    class Verifier:
+        def verify(self, token):
+            return VerifiedPrincipal("https://issuer.test", token)
 
-    assert report["live_endpoint_status"] == "unavailable"
-    assert report["diagnostics"] == ["service_delivery_workspace_identity_unavailable"]
+    class Repository:
+        rows = {"operator": ("workspace-test", "internal_operator"), "viewer": ("workspace-test", "client_viewer"),
+                "other": ("workspace-other", "internal_operator")}
+
+        def memberships_for(self, principal):
+            workspace_id, role = self.rows[principal.subject]
+            return [WorkspaceAccess(principal.issuer, principal.subject, workspace_id, "internal", "n", role)]
+
+    app = FastAPI()
+    app.include_router(module.router)
+    url = "/api/service-delivery/workbench"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+        assert (await client.get(url)).status_code == 503  # sign-in is not configured
+        app.dependency_overrides[get_token_verifier] = Verifier
+        app.dependency_overrides[get_workspace_repository] = Repository
+        assert (await client.get(url)).status_code == 401
+        assert (await client.get(url, headers={"Authorization": "Bearer viewer"})).status_code == 403
+        mine = (await client.get(url, headers={"Authorization": "Bearer operator"})).json()
+        other = (await client.get(url, headers={"Authorization": "Bearer other"})).json()
+    assert mine["live_endpoint_status"] == "available_read_only"
+    assert other["diagnostics"] == ["service_delivery_workspace_identity_mismatch"]
 
 
 def test_workbench_rejects_projection_outside_artifacts(monkeypatch, tmp_path):
@@ -255,12 +273,13 @@ async def test_workbench_end_to_end_real_producer_all_priority_packages(monkeypa
 async def test_workbench_enforces_rate_limiting_429(monkeypatch):
     class Denied:
         allowed = False
+        retry_after_seconds = 1
 
-    monkeypatch.setattr(module, "check_rate_limit", lambda policy, key: Denied())
+    monkeypatch.setattr(event_access, "check_rate_limit", lambda policy, key: Denied())
     app = _app_with_workspace()
     response = await _http_request(app, "GET", "/api/service-delivery/workbench")
     assert response.status_code == 429
-    data = response.json()
+    data = response.json()["detail"]
     assert data["status"] == "rate_limited"
     assert data["read_only"] is True
     assert data["mutated"] is False

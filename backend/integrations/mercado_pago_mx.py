@@ -19,8 +19,8 @@ try:
 except ImportError:  # pragma: no cover
     _mp_sdk = None
 
-_FEE_PCT = float(os.getenv("PROVIDER_MERCADOPAGO_MX_FEE_PCT", "0.0349"))
-_FEE_FIXED_MXN = float(os.getenv("PROVIDER_MERCADOPAGO_MX_FEE_FIXED_MXN", "0.0"))
+_FEE_PCT = float(os.getenv("PROVIDER_MERCADOPAGO_MX_FEE_PCT") or "0.0349")
+_FEE_FIXED_MXN = float(os.getenv("PROVIDER_MERCADOPAGO_MX_FEE_FIXED_MXN") or "0.0")
 
 
 class MercadoPagoMxPaymentAdapter:

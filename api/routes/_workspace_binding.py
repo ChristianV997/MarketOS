@@ -16,11 +16,14 @@ Call these before any ``try`` block: a refusal must not be turned into a partial
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from backend.identity.errors import WorkspaceAccessDenied
 from backend.identity.http import http_exception
 from backend.identity.workspaces import WorkspaceAccess
+
+if TYPE_CHECKING:
+    from backend.workspaces.client_workspace import ClientWorkspace
 
 
 def _blank(value: Any) -> bool:
@@ -39,6 +42,24 @@ def verified_workspace(requested: Any, access: WorkspaceAccess) -> str:
 def bound_workspace(payload: Mapping[str, Any], access: WorkspaceAccess) -> str:
     """The verified workspace for a request body."""
     return verified_workspace(payload.get("workspace_id"), access)
+
+
+def service_workspace(access: WorkspaceAccess) -> ClientWorkspace:
+    """The service-layer settings (live mode, budget ceilings) of the verified workspace.
+
+    Looked up by id, never by name: a name is not an identity, and another workspace's entry may allow live
+    actions. A workspace without an entry gets the dry-run defaults.
+    """
+    from backend.workspaces.client_workspace import ClientWorkspace
+    from backend.workspaces.registry import get_workspace_registry
+
+    registry = get_workspace_registry()
+    return registry.get(access.workspace_id) or registry.register(
+        ClientWorkspace(
+            workspace_id=access.workspace_id, name=access.workspace_id, workspace_type=access.workspace_type,
+            mode="client_service" if access.workspace_type == "client_service" else "internal_own_store",
+        )
+    )
 
 
 def owned(record: Any, workspace_id: str) -> bool:

@@ -188,9 +188,9 @@ content_calendar = ContentCalendar(gap_threshold_days=7)
 
 def _persist_calendar() -> None:
     try:
-        from backend.core.persistence import save_json_atomic, state_path
-        save_json_atomic(state_path("content_calendar.json"),
-                         {"posts": content_calendar.all_posts_as_dicts()})
+        from backend.core.persistence import save_snapshot, state_path
+        save_snapshot(state_path("content_calendar.json"),
+                      lambda: {"posts": content_calendar.all_posts_as_dicts()})
     except Exception:
         pass  # persistence is best-effort, never disturbs callers
 
