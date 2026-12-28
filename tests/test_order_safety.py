@@ -304,3 +304,31 @@ def test_a_real_supplier_order_is_recorded_even_if_fulfillment_is_not_marked_liv
     process_new_orders()
     assert len(cj.created) == 1
     assert paid.get_order("cs_1").fulfillment_status == "PLACED"
+
+
+def test_a_failed_revenue_write_at_intake_is_repaired_by_the_next_run(paid, cj, state, monkeypatch):
+    from backend.commerce import orders
+
+    write = orders._mirror_to_attribution
+
+    def broken(order, customer_id):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(orders, "_mirror_to_attribution", broken)
+    orders.ingest_order("stripe", {"order_id": "cs_2", "product_id": "roller", "brand_id": "b", "amount": 40.0})
+    assert not paid.get_order("cs_2").side_effects_done
+
+    monkeypatch.setattr(orders, "_mirror_to_attribution", write)
+    monkeypatch.setattr(orders, "_REPAIR_AFTER_S", 0)
+    process_new_orders()
+    assert paid.get_order("cs_2").side_effects_done
+    with sqlite3.connect(orders._get_roas_repo().db_path) as ledger:
+        assert ledger.execute("SELECT total_price FROM orders WHERE id = 'cs_2'").fetchall() == [(40.0,)]
+
+
+def test_a_paid_order_placed_with_a_dry_run_id_raises_an_alert(paid, cj, alerts, monkeypatch):
+    monkeypatch.setattr(suppliers, "_ORDERS_DRY_RUN", True)
+    process_new_orders()
+    assert not cj.created
+    (alert,) = alerts()
+    assert alert["key"] == "paid_order_not_sent:cs_1" and "Nothing was sent" in alert["message"]

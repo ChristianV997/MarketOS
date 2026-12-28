@@ -149,6 +149,25 @@ def _run_side_effects(order: Any, customer_id: str) -> None:
                      order.order_id, exc, exc_info=True)
 
 
+# An order younger than this may still be having its feeds written by the webhook.
+_REPAIR_AFTER_S = 60
+
+
+def repair_unfinished_orders() -> int:
+    """Write the revenue, lifetime value and journal entries that failed at intake.
+    The webhook answered 200 for these, so nothing else sends them again."""
+    from backend.data.repositories.order_repository import order_repository
+
+    repaired = 0
+    for order in order_repository.orders_missing_side_effects():
+        age = datetime.now(timezone.utc) - datetime.fromisoformat(order.created_at)
+        if age.total_seconds() < _REPAIR_AFTER_S:
+            continue
+        _run_side_effects(order, order.customer_id)
+        repaired += 1
+    return repaired
+
+
 def alert_cancel_at_supplier(order_id: str, supplier_name: str, supplier_order_id: str) -> None:
     """Tell a person that an order to be cancelled is still open at the supplier. Nothing cancels it for them."""
     if supplier_order_id.startswith("dry_so_"):

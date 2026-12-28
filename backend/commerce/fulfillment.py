@@ -158,6 +158,12 @@ def _place_one_order(order: Any) -> dict[str, Any]:
                           dry_run=result.get("dry_run", True), live=live)
         _journal_workflow(workflow_id, "workflow_completed",
                           order_id=order.order_id, live=live)
+        if live and result.get("dry_run"):
+            from backend.monitoring.alerts import raise_alert
+            raise_alert(f"paid_order_not_sent:{order.order_id}",
+                        f"Paid order {order.order_id} was recorded as placed with a dry-run id. Nothing was sent "
+                        f"to {client.name}: check SUPPLIER_ORDERS_DRY_RUN and its credentials, then order it by hand.",
+                        order_id=order.order_id, supplier=client.name)
         # Advance the state machine either way — dry-run rehearsals need the
         # transition to exercise poll_placed_orders() downstream too, and a real
         # supplier order must be recorded whatever FULFILLMENT_LIVE says, or the
@@ -211,6 +217,12 @@ def _place_one_order(order: Any) -> dict[str, Any]:
 def process_new_orders(limit: int = 50) -> dict[str, Any]:
     """Route + place every RECEIVED order. Returns a summary dict."""
     from backend.data.repositories.order_repository import order_repository
+
+    try:
+        from backend.commerce.orders import repair_unfinished_orders
+        repair_unfinished_orders()
+    except Exception as exc:
+        _log.warning("order_repair_failed error=%s", exc)
 
     orders = order_repository.orders_by_status("RECEIVED", limit=limit)
     if not orders:
