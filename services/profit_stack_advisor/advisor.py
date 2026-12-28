@@ -25,7 +25,7 @@ SERVICE_NAME = "profit_stack_advisor"
 
 
 def _default_workspace() -> ClientWorkspace:
-    return get_workspace_registry().register(ClientWorkspace(name="ephemeral", workspace_type="internal"))
+    return get_workspace_registry().register_if_absent(ClientWorkspace(name="ephemeral", workspace_type="internal"))
 
 
 def run_profit_stack_advisor(

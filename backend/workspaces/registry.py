@@ -64,6 +64,24 @@ class WorkspaceRegistry:
         self._change(change)
         return workspace if canonical is row else ClientWorkspace.from_dict(canonical)
 
+    def register_if_absent(self, workspace: ClientWorkspace) -> ClientWorkspace:
+        """Store ``workspace`` only if its id is new and return the stored entry; use the return value.
+
+        For first use: settings saved after the caller's own lookup, by any process, are kept.
+        """
+        stored = self._load().get(workspace.workspace_id)
+
+        def change(data: dict[str, dict]) -> bool:
+            nonlocal stored
+            stored = data.get(workspace.workspace_id)
+            if stored is None:
+                data[workspace.workspace_id] = workspace.to_dict()
+            return stored is None
+
+        if stored is None:  # an entry that exists needs no lock
+            self._change(change)
+        return workspace if stored is None else ClientWorkspace.from_dict(stored)
+
     def get(self, workspace_id: str) -> ClientWorkspace | None:
         data = self._load()
         row = data.get(workspace_id)
