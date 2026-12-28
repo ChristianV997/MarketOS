@@ -446,3 +446,42 @@ class TestReadinessForRealOrders:
         monkeypatch.delenv("CJ_ORDER_SANDBOX")
         problems = policy.live_readiness()
         assert "checkout_dry_run" in problems and not self.CODES & set(problems)
+
+
+# ── what a second review reproduced ──────────────────────────────────────
+
+def test_damaged_launch_records_block_launching_and_are_not_overwritten(monkeypatch, tmp_path):
+    from backend.dropship import launch_policy as policy
+
+    monkeypatch.setattr("backend.core.persistence.STATE_DIR", str(tmp_path))
+    (tmp_path / "dropship_launches.json").write_text("{not json")
+    assert policy.launch_block_reason() == "launch_records_unreadable"
+    with pytest.raises(policy.LaunchRecordsUnreadable):
+        policy.record_launch("Mug", [{"campaign_id": "c1"}], dry_run=False)
+    assert (tmp_path / "dropship_launches.json").read_text() == "{not json"
+
+
+@pytest.mark.parametrize("paused", [True, False])
+def test_a_campaign_that_got_no_ads_is_recorded(monkeypatch, tmp_path, paused):
+    from backend.dropship import launch_policy as policy
+
+    monkeypatch.setattr("backend.core.persistence.STATE_DIR", str(tmp_path))
+    policy.record_launch("Mug", [{"campaign_id": "123", "platform": "meta", "budget": 10.0,
+                                  "record_status": "killed" if paused else "active"}],
+                         dry_run=False, nothing_running=paused)
+    assert policy.launch_history()[0]["campaigns"][0]["campaign_id"] == "123"
+    assert ("Mug" in policy.launched_products()) is not paused
+    assert (policy.committed_daily_budget() == 0.0) is paused
+    assert (policy.launch_block_reason() == "") is paused
+
+
+def test_a_running_campaign_is_still_measured_after_45_days(monkeypatch, tmp_path):
+    from backend.dropship import launch_policy as policy
+    from backend.dropship.performance import live_dropship_campaigns
+
+    monkeypatch.setattr("backend.core.persistence.STATE_DIR", str(tmp_path))
+    policy.record_launch("Mug", [{"campaign_id": "1", "platform": "meta"},
+                                 {"campaign_id": "2", "platform": "meta", "record_status": "killed"}],
+                         dry_run=False)
+    later = time.time() + 60 * 86400
+    assert [c["campaign_id"] for c in live_dropship_campaigns(later)] == ["1"]

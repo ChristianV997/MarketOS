@@ -12,6 +12,8 @@ grow on numbers that are not real money:
   revenue      order amounts, less partial refunds, of orders that reached the supplier
                (PLACED, SHIPPED, DELIVERED); refunded, failed and
                not-yet-fulfilled orders count for nothing
+  - refunds    a fully refunded order is a loss: its payment fees, and its
+               goods if it had reached the supplier
   - goods      catalog landed cost x qty for those orders
   - fees       payment fees (MARGIN_PAYMENT_FEE_PCT / _FIXED)
   - ad spend   real (non-dry-run) ad spend: the sum of the campaign
@@ -85,6 +87,15 @@ def _order_profit() -> tuple[float, float, float, int]:
             goods += landed * int(order.qty or 1)
             fees += paid * fee_pct + fee_fixed
             count += 1
+    # The processor keeps its fee on a refund, and goods already ordered were paid for.
+    for order in order_repository.orders_by_status("REFUNDED", limit=100_000):
+        if str(order.order_id).startswith("dry"):
+            continue
+        fees += float(order.amount or 0.0) * fee_pct + fee_fixed
+        supplier_order = str(order.supplier_order_id or "")
+        if supplier_order and not supplier_order.startswith("dry"):
+            entry = product_catalog.get(order.product_id)
+            goods += float(getattr(entry, "landed_cost", 0.0) or 0.0) * int(order.qty or 1)
     return revenue, goods, fees, count
 
 

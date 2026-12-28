@@ -280,13 +280,19 @@ def launch_candidate(
         _log.debug("dropship_calibration_stage_failed error=%s", exc)
 
     campaigns = launch.get("campaigns", [])
-    if launch.get("status") == "ok":
-        dry = all(str(c.get("campaign_id", "")).startswith("dry") for c in campaigns
-                  if c.get("status") == "live")
-        policy.record_launch(product, campaigns, dry_run=dry,
+    # Anything created on an ad platform is recorded, even when the launch failed:
+    # it has to be watched, and approving again must not quietly make a second one.
+    created = [dict(c) for c in campaigns if c.get("campaign_id")]
+    if created:
+        dry = all(str(c.get("campaign_id", "")).startswith("dry") for c in created)
+        for c in created:
+            if c.get("status") != "live" and c.get("paused"):  # confirmed paused, no ads
+                c["record_status"] = "killed"
+        policy.record_launch(product, created, dry_run=dry,
                              rank=candidate.get("rank_score"),
                              catalog_product_id=str((build.get("page") or {}).get("product_id", "")),
-                             economics=policy.unit_economics(verdict))
+                             economics=policy.unit_economics(verdict),
+                             nothing_running=all(c.get("record_status") == "killed" for c in created))
 
     return {
         "product": product,

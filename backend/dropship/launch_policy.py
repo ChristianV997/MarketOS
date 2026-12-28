@@ -209,9 +209,20 @@ def rank_candidates(verdicts: list[dict], opportunities: list[dict],
 
 # ── launch history ───────────────────────────────────────────────────────────
 
+class LaunchRecordsUnreadable(RuntimeError):
+    """The launch records are there but can't be read, so the limits built on
+    them are unknown."""
+
+
 def _load(name: str) -> dict:
-    data = load_json(state_path(name), default=None)
-    return data if isinstance(data, dict) else {}
+    path = state_path(name)
+    data = load_json(path, default=None)
+    if isinstance(data, dict):
+        return data
+    # Never read damaged launch records as "nothing launched", and never write over them.
+    if name == _LAUNCHES and os.path.exists(path):
+        raise LaunchRecordsUnreadable(name)
+    return {}
 
 
 @contextlib.contextmanager
@@ -240,8 +251,14 @@ def _counted_launches() -> list[dict]:
     return history
 
 
+def _attempted_launches() -> list[dict]:
+    """Counted launches that left something running. One whose campaigns got
+    no ads and were all paused may be tried again."""
+    return [l for l in _counted_launches() if not l.get("nothing_running")]
+
+
 def launched_products() -> set[str]:
-    return {str(l.get("product")) for l in _counted_launches()}
+    return {str(l.get("product")) for l in _attempted_launches()}
 
 
 def unit_economics(verdict: dict) -> dict[str, float | None]:
@@ -271,7 +288,7 @@ def unit_economics(verdict: dict) -> dict[str, float | None]:
 
 def record_launch(product: str, campaigns: list[dict], dry_run: bool,
                   rank: float | None = None, *, catalog_product_id: str = "",
-                  economics: dict | None = None) -> None:
+                  economics: dict | None = None, nothing_running: bool = False) -> None:
     with _locked(_LAUNCHES):
         data = _load(_LAUNCHES)
         launches = list(data.get("launches", []))
@@ -280,6 +297,7 @@ def record_launch(product: str, campaigns: list[dict], dry_run: bool,
                          "dry_run": bool(dry_run), "rank_score": rank,
                          "catalog_product_id": catalog_product_id,
                          "economics": dict(economics or {}),
+                         "nothing_running": bool(nothing_running),
                          "campaign_ids": [str(c.get("campaign_id", "")) for c in campaigns
                                           if c.get("campaign_id")],
                          "campaigns": [{"campaign_id": str(c.get("campaign_id", "")),
@@ -287,7 +305,7 @@ def record_launch(product: str, campaigns: list[dict], dry_run: bool,
                                         "adgroup_id": str(c.get("adgroup_id", "") or ""),
                                         "hook": c.get("hook", ""), "angle": c.get("angle", ""),
                                         "budget": c.get("budget", 0.0),
-                                        "status": "active", "budget_ts": now}
+                                        "status": c.get("record_status", "active"), "budget_ts": now}
                                        for c in campaigns if c.get("campaign_id")]})
         data["launches"] = launches
         if not save_json_atomic(state_path(_LAUNCHES), data):
@@ -357,7 +375,10 @@ def set_product_status(product: str, status: str) -> None:
 def launch_block_reason(now: float | None = None) -> str:
     """Why the cycle may not launch a new product right now ("" = may)."""
     now = time.time() if now is None else now
-    history = _counted_launches()
+    try:
+        history = _attempted_launches()
+    except LaunchRecordsUnreadable:
+        return "launch_records_unreadable"
     if not history:
         return ""
     trial_s = trial_window_hours() * 3600

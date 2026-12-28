@@ -158,13 +158,18 @@ from the validated supplier quote at launch.
 5. **Watch the first 72h.** Compare the spend in Ads Manager with
    `campaign_metrics.jsonl` in the state directory.
 
-To stop all spend and hold real supplier orders, create the file `KILL_SWITCH` in the
-state directory (both processes see it). Holding supplier orders needs the order-side
-fixes.
+**To stop spending, pause the campaigns in Ads Manager.** That is the only step
+that stops them whatever state MarketOS is in.
 
-To stop a campaign, pause it in Ads Manager. MarketOS has no route or button
-for that. Its worker only pauses campaigns the kill rule catches, and only
-with `BUDGET_APPLY_LIVE=true`.
+Creating the file `KILL_SWITCH` in the state directory blocks new launches (both
+processes see it). Holding real supplier orders needs the order-side fixes. It
+pauses campaigns already running only with the ad-safety fixes (PR 592), only
+while the orchestrator is running, and only if Meta is live and accepts the
+pause; check Ads Manager afterwards. A campaign paused this way is still judged
+and still counts against the daily cap.
+
+The worker also pauses campaigns the kill rule catches, with
+`BUDGET_APPLY_LIVE=true`.
 
 ## Still open
 

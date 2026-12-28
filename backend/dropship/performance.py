@@ -31,7 +31,8 @@ _log = logging.getLogger(__name__)
 # Statuses of orders the customer paid for. REFUNDED is left out on purpose.
 _SALE_STATUSES = ("RECEIVED", "PLACED", "SHIPPED", "DELIVERED", "FAILED")
 
-# Campaigns older than this are no longer pulled (they ended long ago).
+# Killed campaigns older than this are no longer pulled. One still running is
+# pulled at any age: without fresh figures the stop-loss would kill it.
 _MAX_AGE_S = 45 * 86400
 
 
@@ -51,11 +52,12 @@ def live_dropship_campaigns(now: float | None = None) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for launch in launch_history():
         ts = float(launch.get("ts", 0) or 0)
-        if now - ts > _MAX_AGE_S or launch.get("dry_run"):
+        if launch.get("dry_run"):
             continue
+        old = now - ts > _MAX_AGE_S
         for c in launch.get("campaigns", []) or []:
             cid = str(c.get("campaign_id", "") or "")
-            if not cid or cid.startswith("dry"):
+            if not cid or cid.startswith("dry") or (old and c.get("status") == "killed"):
                 continue
             out.append({"campaign_id": cid, "platform": c.get("platform", ""),
                         "product": launch.get("product", ""),
