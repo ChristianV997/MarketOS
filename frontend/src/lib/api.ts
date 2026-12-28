@@ -1,4 +1,5 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { pollEvery } from "./apiRequest.ts";
 
 import { apiJson, readSignal } from "./apiRequest.ts";
 
@@ -28,9 +29,9 @@ async function postWithQuery<T>(
   return post<T>(`${path}${qs.toString() ? `?${qs}` : ""}`, body);
 }
 
-const FAST = 5_000;
-const MED  = 15_000;
-const SLOW = 60_000;
+const FAST = pollEvery(5_000);
+const MED  = pollEvery(15_000);
+const SLOW = pollEvery(60_000);
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyData = any;
