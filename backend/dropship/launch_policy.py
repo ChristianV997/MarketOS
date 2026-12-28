@@ -90,6 +90,18 @@ def _public_https(url: str) -> bool:
     return True
 
 
+def _real_order_problems() -> list[str]:
+    """Settings that would lose or never ship an order once checkout is live."""
+    problems = []
+    if not os.getenv("STRIPE_WEBHOOK_SECRET"):
+        problems.append("stripe_webhook_secret_missing")  # paid orders are never recorded
+    if "_test_" in os.getenv("STRIPE_SECRET_KEY", "")[:8]:
+        problems.append("stripe_test_key")  # real customers cannot pay
+    if os.getenv("CJ_ORDER_SANDBOX", "true").lower() != "false":
+        problems.append("cj_orders_sandboxed")  # CJ simulates the order and ships nothing
+    return problems
+
+
 def live_readiness(page_url: str | None = None) -> list[str]:
     """Problems that make a real-money launch unsafe. Empty list = ready.
 
@@ -108,6 +120,8 @@ def live_readiness(page_url: str | None = None) -> list[str]:
         from backend.commerce.checkout import _dry_run as checkout_dry
         if checkout_dry():
             problems.append("checkout_dry_run")
+        else:
+            problems += _real_order_problems()
     except Exception:
         problems.append("checkout_status_unknown")
     try:

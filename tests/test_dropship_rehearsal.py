@@ -412,3 +412,36 @@ class TestPickRoute:
         response = operator.post("/api/dropship/proposals", json=self.PICK)
         assert response.json()["error"] == "product_pick_failed"
         assert "secret-canary" not in response.text
+
+
+class TestReadinessForRealOrders:
+    @pytest.fixture(autouse=True)
+    def _live_checkout(self, monkeypatch):
+        monkeypatch.setenv("CHECKOUT_DRY_RUN", "false")
+        monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_live_fake")
+        monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "whsec_fake")
+        monkeypatch.setenv("CJ_ORDER_SANDBOX", "false")
+
+    CODES = {"stripe_webhook_secret_missing", "stripe_test_key", "cj_orders_sandboxed"}
+
+    def test_real_order_settings_are_complete(self):
+        assert not self.CODES & set(policy.live_readiness())
+
+    @pytest.mark.parametrize("name,value,problem", [
+        ("STRIPE_WEBHOOK_SECRET", "", "stripe_webhook_secret_missing"),
+        ("STRIPE_SECRET_KEY", "sk_test_fake", "stripe_test_key"),
+        ("CJ_ORDER_SANDBOX", "true", "cj_orders_sandboxed"),
+        ("CJ_ORDER_SANDBOX", None, "cj_orders_sandboxed")])
+    def test_each_missing_setting_is_reported(self, monkeypatch, name, value, problem):
+        if value is None:
+            monkeypatch.delenv(name)
+        else:
+            monkeypatch.setenv(name, value)
+        assert self.CODES & set(policy.live_readiness()) == {problem}
+
+    def test_dry_run_checkout_takes_no_orders(self, monkeypatch):
+        monkeypatch.setenv("CHECKOUT_DRY_RUN", "true")
+        monkeypatch.delenv("STRIPE_WEBHOOK_SECRET")
+        monkeypatch.delenv("CJ_ORDER_SANDBOX")
+        problems = policy.live_readiness()
+        assert "checkout_dry_run" in problems and not self.CODES & set(problems)
