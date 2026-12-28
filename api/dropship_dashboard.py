@@ -577,7 +577,7 @@ async def get_credentials_needed() -> dict:
     }
 
 
-# ── Launch proposals (operator approval for real-money launches) ─────────────
+# ── Launch proposals (operator approval) ─────────────────────────────────────
 
 @router.get("/proposals", dependencies=_READ)
 def list_launch_proposals(status: str = Query("pending")):
@@ -587,7 +587,7 @@ def list_launch_proposals(status: str = Query("pending")):
     from backend.risk.profit_budget import budget_status
     return {
         "proposals": [{k: p.get(k) for k in ("id", "product", "rank_score", "budget_daily",
-                                             "platforms", "status", "ts")}
+                                             "platforms", "real_money", "status", "ts")}
                       for p in policy.list_proposals(status or None)],
         "launch_block_reason": policy.launch_block_reason(),
         "live_problems": policy.live_readiness(),
@@ -597,10 +597,15 @@ def list_launch_proposals(status: str = Query("pending")):
 
 @router.post("/proposals/{proposal_id}/approve", dependencies=_EXECUTE)
 def approve_launch_proposal(proposal_id: str):
-    """Build and launch an approved proposal (commerce execution gate). The
-    live-stage checks, trial rules, the daily cap and the risk gate's
-    live-action approval all still apply, so with live actions off the
-    campaigns are created in dry-run only."""
+    """Validate the product again, then build and launch it (commerce execution
+    gate). The live-stage checks, trial rules, the daily cap and the risk
+    gate's live-action approval all still apply.
+
+    While ads are in dry-run this creates dry-run campaigns. While they are
+    live it launches nothing: the answer is ``refused`` with
+    ``live_action_not_approved``, and the proposal stays pending, until the
+    risk gate has an approval step. It never falls back to dry-run campaigns.
+    Repeating the request cannot launch a proposal twice."""
     from backend.dropship import launch_policy as policy
     return _public_approval(policy.approve_proposal(proposal_id))
 
@@ -616,6 +621,8 @@ def _public_approval(result: Mapping[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {"status": result.get("status", "error")}
     if result.get("reason"):
         out["reason"] = str(result["reason"])
+    if result.get("problems"):  # fixed codes from the launch policy
+        out["problems"] = list(result["problems"])
     launch = result.get("launch")
     if isinstance(launch, Mapping):
         out["launch"] = {
@@ -638,6 +645,8 @@ def _public_budget(status: Mapping[str, Any]) -> dict[str, Any]:
 
 @router.post("/proposals/{proposal_id}/reject", dependencies=_EXECUTE)
 def reject_launch_proposal(proposal_id: str):
+    """Reject a pending proposal, or clear one whose launch was interrupted
+    more than an hour ago. ``not_found`` also means it was already decided."""
     from backend.dropship import launch_policy as policy
     found = policy.reject_proposal(proposal_id)
     return {"status": "ok" if found else "not_found"}

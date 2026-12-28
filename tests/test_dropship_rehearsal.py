@@ -29,6 +29,11 @@ def _owner_settings(monkeypatch):
     monkeypatch.delenv("DROPSHIP_BASE_DAILY_CAP", raising=False)
     monkeypatch.delenv("DROPSHIP_REQUIRE_APPROVAL", raising=False)
     monkeypatch.setenv("DROPSHIP_PLATFORMS", "meta")
+    # A fresh spend log per test, so one test's launch never uses another's daily cap.
+    from core.risk.global_risk_engine import GlobalRiskEngine
+    engine = GlobalRiskEngine(max_daily_spend=10_000.0)
+    monkeypatch.setattr("backend.risk.gate._engine", lambda: engine)
+    monkeypatch.setattr("backend.risk.gate._capital_context", lambda: (1000.0, 1000.0))
 
 
 @pytest.fixture
@@ -136,3 +141,230 @@ class TestRehearsalDoesNotBlockTestDay:
     def test_real_launch_also_blocks_a_later_dry_run(self, research):
         policy.record_launch("Lamp", [{"campaign_id": "c1"}], dry_run=False)
         assert policy.launch_block_reason() == "trial_in_progress"
+
+
+# ── approving is refused cleanly and is safe to repeat ───────────────────────
+
+class TestLiveApprovalRefused:
+    def test_refused_live_approval_keeps_the_proposal_pending(self, monkeypatch, meta_live):
+        launched = meta_live()
+        built = []
+        monkeypatch.setattr("backend.creation.build_product", lambda v: built.append(v))
+        pid = _stage()
+        for _ in range(2):
+            assert policy.approve_proposal(pid) == {"status": "refused",
+                                                    "reason": "live_action_not_approved"}
+            assert _status(pid) == "pending"
+        assert launched == [] and built == [] and policy.launch_history() == []
+
+    @pytest.mark.parametrize("gate_reason,reason", [
+        ("live_action_not_approved", "live_action_not_approved"),
+        ("Kill switch active", "risk_gate_blocked")])
+    def test_refusal_by_the_gate_at_launch_time_also_stays_pending(
+            self, monkeypatch, meta_live, live_approved, gate_reason, reason):
+        launched = meta_live()
+        monkeypatch.setattr("backend.risk.gate.check_spend",
+                            lambda amount: {"allowed": False, "reason": gate_reason})
+        pid = _stage()
+        result = policy.approve_proposal(pid)
+        assert (result["status"], result["reason"]) == ("refused", reason)
+        assert _status(pid) == "pending"
+        assert launched == [] and policy.launch_history() == []
+
+    def test_unready_live_stage_is_refused(self, monkeypatch, meta_live, live_approved):
+        launched = meta_live()
+        pid = _stage()
+        monkeypatch.setattr(policy, "live_readiness", lambda page_url=None: ["checkout_dry_run"])
+        result = policy.approve_proposal(pid)
+        assert result == {"status": "refused", "reason": "live_stage_mismatch",
+                          "problems": ["checkout_dry_run"]}
+        assert _status(pid) == "pending" and launched == []
+
+
+class TestApprovalIsSafeToRepeat:
+    def test_second_approval_does_not_launch_again(self, meta_live, live_approved):
+        launched = meta_live()
+        pid = _stage()
+        assert policy.approve_proposal(pid)["status"] == "ok"
+        assert policy.approve_proposal(pid)["reason"] == "proposal_approved"
+        assert launched == ["Lamp"]
+
+    @pytest.mark.parametrize("same_proposal", [True, False])
+    def test_concurrent_approvals_launch_once(self, monkeypatch, meta_live, live_approved,
+                                              same_proposal):
+        launched = meta_live()
+        pids = [_stage()] * 2 if same_proposal else [_stage(), _stage("Mug")]
+        both_checked = threading.Barrier(2, timeout=10)
+        validate = policy._revalidate
+
+        def validate_together(*args):
+            result = validate(*args)
+            both_checked.wait()  # both callers passed every check before either claims
+            return result
+
+        monkeypatch.setattr(policy, "_revalidate", validate_together)
+        # Keep the winner busy while the other one claims.
+        monkeypatch.setattr(policy, "record_launch",
+                            lambda *a, _r=policy.record_launch, **kw: (time.sleep(0.3), _r(*a, **kw)))
+        results = []
+        threads = [threading.Thread(target=lambda p=p: results.append(policy.approve_proposal(p)))
+                   for p in pids]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        assert sorted(r["status"] == "ok" for r in results) == [False, True]
+        assert len(launched) == 1 and len(policy.launch_history()) == 1
+
+    def test_claim_is_exclusive_across_processes(self, meta_live, live_approved):
+        """Another process holding the lock file keeps this one from claiming."""
+        import subprocess
+        import sys
+        from backend.core.persistence import state_path
+        launched = meta_live()
+        pid = _stage()
+        lock_file = state_path("dropship_proposals.json") + ".lock"
+        holder = subprocess.Popen(
+            [sys.executable, "-c",
+             "import fcntl,sys,time; f=open(sys.argv[1],'a+'); fcntl.flock(f,fcntl.LOCK_EX);"
+             "print('held',flush=True); sys.stdin.read()", lock_file],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        try:
+            assert holder.stdout.readline().strip() == "held"
+            thread = threading.Thread(target=policy.approve_proposal, args=(pid,))
+            thread.start()
+            thread.join(0.5)
+            assert thread.is_alive() and launched == []
+        finally:
+            holder.communicate("")
+        thread.join(10)
+        assert launched == ["Lamp"] and _status(pid) == "approved"
+
+    def test_unsaved_claim_does_not_launch(self, monkeypatch, meta_live, live_approved):
+        launched = meta_live()
+        pid = _stage()
+        monkeypatch.setattr(policy, "save_json_atomic", lambda path, data: False)
+        assert policy.approve_proposal(pid)["reason"] == "proposal_state_not_saved"
+        assert launched == []
+
+    def test_interrupted_launch_needs_a_person(self, monkeypatch, meta_live, live_approved):
+        """A crash after the claim may have left a campaign on Meta: nothing
+        launches until the operator has looked and rejected the proposal."""
+        launched = meta_live()
+        stuck, other = _stage(), _stage("Mug")
+
+        def crash(*a, **kw):
+            raise KeyboardInterrupt
+
+        with monkeypatch.context() as m:
+            m.setattr("backend.dropship.launch_candidate", crash)
+            with pytest.raises(KeyboardInterrupt):
+                policy.approve_proposal(stuck)
+        assert policy.approve_proposal(stuck)["reason"] == "proposal_launching"
+        assert policy.approve_proposal(other)["reason"] == "launch_in_progress"
+        assert policy.reject_proposal(stuck) is None  # may still be running
+        policy._set_proposal(stuck, claimed_ts=time.time() - 2 * HOUR)
+        assert policy.reject_proposal(stuck)["status"] == "rejected"
+        assert policy.approve_proposal(other)["status"] == "ok"
+        assert launched == ["Mug"]
+
+    def test_unexpected_launch_error_is_not_retryable(self, monkeypatch, meta_live, live_approved):
+        meta_live()
+        pid = _stage()
+
+        def boom(*a, **kw):
+            raise RuntimeError("secret detail")
+
+        monkeypatch.setattr("backend.dropship.launch_candidate", boom)
+        result = policy.approve_proposal(pid)
+        assert result == {"status": "error", "reason": "launch_failed"}
+        assert _status(pid) == "failed"
+
+
+class TestApprovalRechecks:
+    def test_proposal_expires_after_a_day(self, research):
+        pid = _stage()
+        policy._set_proposal(pid, ts=time.time() - 25 * HOUR)
+        assert policy.list_proposals() == []
+        assert _status(pid) == "expired"
+        assert policy.approve_proposal(pid)["reason"] == "proposal_expired"
+        assert policy.launch_history() == []
+        assert _stage() != pid  # the product can be picked again
+
+    def test_product_launched_since_is_refused(self, research):
+        pid = _stage()
+        policy.record_launch("Lamp", [{"campaign_id": "dry1"}], dry_run=True)
+        policy.set_product_status("Lamp", "killed")
+        data = policy._load(policy._LAUNCHES)
+        data["launches"][0]["ts"] = time.time() - 30 * HOUR
+        policy.save_json_atomic(policy.state_path(policy._LAUNCHES), data)
+        assert policy.approve_proposal(pid) == {"status": "refused", "reason": "already_launched"}
+        assert len(policy.launch_history()) == 1
+
+    def test_product_that_no_longer_validates_is_refused(self, research):
+        pid = _stage()
+        research["green"] = False
+        assert policy.approve_proposal(pid) == {
+            "status": "refused", "reason": "no_longer_validated", "problems": ["not_green"]}
+        research["green"] = True
+        assert policy.approve_proposal(pid)["status"] == "ok"
+
+    def test_validation_error_is_refused(self, monkeypatch, research):
+        pid = _stage()
+
+        def boom(name):
+            raise RuntimeError("supplier down")
+
+        monkeypatch.setattr("backend.validation.validate_product", boom)
+        assert policy.approve_proposal(pid)["problems"] == ["validation_failed"]
+        assert _status(pid) == "pending"
+
+    def test_launch_uses_the_fresh_validation(self, monkeypatch, research):
+        pid = _stage()
+        monkeypatch.setattr("backend.validation.validate_product",
+                            lambda name: _verdict(name, price=33.0))
+        assert policy.approve_proposal(pid)["launch"]["retail_price"] == 33.0
+
+    def test_rehearsal_proposal_cannot_spend_on_test_day(self, meta_live, live_approved, research):
+        """Its trend signal was the built-in mock data; a fresh proposal replaces it."""
+        run_dropship_cycle()
+        old = policy.list_proposals()[0]["id"]
+        launched = meta_live()
+        result = policy.approve_proposal(old)
+        assert result["problems"] == ["trend_signal_is_mock"]
+        assert launched == []
+        new = run_dropship_cycle()["proposal"]["id"]
+        assert new != old and _status(old) == "superseded"
+        assert policy.approve_proposal(new)["status"] == "ok"
+
+    def test_decided_proposal_cannot_be_rejected(self, research):
+        pid = _stage()
+        policy.approve_proposal(pid)
+        assert policy.reject_proposal(pid) is None
+        assert _status(pid) == "approved"
+
+
+# ── the HTTP routes ──────────────────────────────────────────────────────────
+
+@pytest.fixture
+def client():
+    from fastapi.testclient import TestClient
+    from backend.api import app
+    return TestClient(app)
+
+
+@pytest.fixture
+def operator(monkeypatch, client):
+    """The same client, signed in with commerce execution rights."""
+    from backend.identity.operator_gates import commerce_execution_gate
+    from backend.identity.workspaces import WorkspaceAccess
+    access = WorkspaceAccess("https://issuer.test", "synthetic-operator", "ws_synthetic",
+                             "internal", "synthetic", "internal_operator")
+    monkeypatch.setitem(client.app.dependency_overrides, commerce_execution_gate, lambda: access)
+    return client
+
+
+def test_approve_route_returns_the_refusal(operator, research):
+    pid = _stage()
+    research["green"] = False
+    response = operator.post(f"/api/dropship/proposals/{pid}/approve")
+    assert response.json() == {"status": "refused", "reason": "no_longer_validated",
+                               "problems": ["not_green"]}
