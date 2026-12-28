@@ -180,6 +180,7 @@ class TestApplyScalingDecisionsLiveActuation:
         assert calls == []  # shadow mode never touches the real platform
 
     def test_live_mode_actuates_through_budget_actuator(self, isolated, monkeypatch):
+        monkeypatch.setattr("backend.integrations.tiktok_ads._DRY_RUN", False)
         monkeypatch.setenv("BUDGET_APPLY_LIVE", "true")
         calls = []
         monkeypatch.setattr("backend.integrations.tiktok_ads.pause_campaign",

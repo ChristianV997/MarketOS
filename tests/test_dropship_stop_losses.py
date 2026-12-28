@@ -262,6 +262,9 @@ def test_a_tiktok_pause_that_was_not_sent_is_not_a_pause(monkeypatch, tmp_path):
                          dry_run=False)
     real = apply_decision({"campaign_id": "17000000001", "platform": "tiktok", "action": "kill"})
     assert real["status"] == "error"
+    # Not in the launch records either: it may be real, so it is not reported as paused.
+    unrecorded = apply_decision({"campaign_id": "17000000002", "platform": "tiktok", "action": "kill"})
+    assert unrecorded["status"] == "error"
     assert apply_decision({"campaign_id": "dry_1_1", "platform": "tiktok", "action": "kill"})["status"] == "ok"
 
 
