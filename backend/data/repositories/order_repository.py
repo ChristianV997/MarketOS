@@ -475,7 +475,7 @@ class OrderRepository:
         return CommerceOrder(
             order_id=row[0], source=row[1] or "", brand_id=row[2] or "",
             product_id=row[3] or "", qty=int(row[4] or 1),
-            amount=float(row[5] or 0.0), currency=row[6] or "usd",
+            amount=float(row[5] or 0.0), currency=row[6] or "",
             customer_id=row[7] or "", utm=json.loads(row[8] or "{}"),
             fulfillment_status=row[9] or "RECEIVED",
             supplier_name=row[10] or "", supplier_order_id=row[11] or "",

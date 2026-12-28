@@ -412,13 +412,17 @@ async def get_campaign_performance(
 
 
 @router.get("/metrics/campaign/{campaign_id}", dependencies=_READ)
-async def get_campaign_metrics(campaign_id: str) -> dict:
-    """Detailed metrics for one campaign."""
+async def get_campaign_metrics(campaign_id: str, platform: Optional[str] = Query(None)) -> dict:
+    """Detailed metrics for one campaign. When the id belongs to campaigns on
+    more than one platform or ad account, pass ``platform``; otherwise the
+    answer is ``ambiguous`` with no totals."""
     try:
         from backend.metrics.campaign_metrics import campaign_by_id
-        metrics = campaign_by_id(campaign_id)
+        metrics = campaign_by_id(campaign_id, platform=platform)
         if not metrics:
             return {"status": "not_found", "campaign_id": campaign_id}
+        if metrics.get("ambiguous_id"):
+            return {"status": "ambiguous", **metrics}
         return {"status": "ok", **metrics}
     except Exception as exc:
         _log_failure("dropship_campaign_metrics", exc)

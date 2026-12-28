@@ -108,8 +108,10 @@ def _launch(product, cids, predicted_roas=2.0, confidence=0.8, budget=40.0):
         "confidence": confidence,
         "predicted_roas": predicted_roas,
         "budget": budget,
-        "campaigns": [{"campaign_id": c, "platform": "p", "status": "live"}
-                      for c in cids],
+        # Each campaign names the platform its metric rows are recorded on;
+        # profitability credits a campaign only when the two agree.
+        "campaigns": [{"campaign_id": c, "platform": "tiktok" if c.startswith("tiktok") else "meta",
+                       "status": "live"} for c in cids],
     }
 
 

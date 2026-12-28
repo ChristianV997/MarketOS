@@ -108,13 +108,14 @@ def check_caps(proposed_amount: float) -> dict[str, Any]:
             cap = daily_cap()
         except Exception:
             cap = 10.0
-        # Spend already committed per day: the larger of the 24h spend log
-        # and the daily budgets of real dropship campaigns still running. A
-        # campaign launched yesterday keeps spending its budget today even
-        # though its launch has left the 24h log.
+        # Spend already committed per day: the 24h spend log (every launch)
+        # plus the daily budgets of real dropship campaigns still running
+        # that the log does not hold. A campaign launched yesterday keeps
+        # spending its budget today even though its launch has left the log.
         used = engine.today_spend()
         try:
-            from backend.dropship.launch_policy import committed_daily_budget
+            from backend.dropship.launch_policy import committed_daily_budget, logged_daily_budget
+            used += max(0.0, committed_daily_budget() - logged_daily_budget())
             used = max(used, committed_daily_budget())
         except Exception:
             pass
