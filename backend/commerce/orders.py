@@ -169,6 +169,17 @@ def reverse_order(order_id: str, reason: str) -> dict[str, Any]:
         return {"status": "error", "error": "illegal_transition", "order_id": order_id,
                "from_status": order.fulfillment_status}
 
+    if refunded:
+        try:
+            from backend.orchestration.event_store import event_store, new_workflow_id
+            event_store.append(
+                new_workflow_id("order"), "order_refunded",
+                workflow="order_intake", step="reverse",
+                data={"order_id": order_id, "reason": reason, "amount": order.amount},
+            )
+        except Exception:
+            _log.warning("order_refunded_journal_failed order=%s", order_id, exc_info=True)
+
     from backend.data.repositories.roas_repository import Order as RoasOrder
 
     platform = order.utm.get("utm_source", "organic") if order.utm else "organic"
@@ -184,16 +195,6 @@ def reverse_order(order_id: str, reason: str) -> dict[str, Any]:
     if not refunded:
         return {"status": "error", "error": "illegal_transition", "order_id": order_id,
                "from_status": "REFUNDED"}
-
-    try:
-        from backend.orchestration.event_store import event_store, new_workflow_id
-        event_store.append(
-            new_workflow_id("order"), "order_refunded",
-            workflow="order_intake", step="reverse",
-            data={"order_id": order_id, "reason": reason, "amount": order.amount},
-        )
-    except Exception:
-        _log.warning("order_refunded_journal_failed order=%s", order_id, exc_info=True)
 
     return {"status": "ok", "order_id": order_id, "fulfillment_status": "REFUNDED"}
 

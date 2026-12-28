@@ -93,7 +93,9 @@ def update_json(path: str | os.PathLike[str], change: Callable[[dict[str, Any]],
     """
     path = os.path.abspath(os.fspath(path))
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with FileLock(f"{path}.lock", timeout=10):
+    # 0666 whatever the umask: an operator command run as root must not lock out the app's own user.
+    # Who may use it is decided by the directory; the file is always empty.
+    with FileLock(f"{path}.lock", timeout=10, mode=0o666):
         data: Any = {}
         if os.path.exists(path):
             with open(path, encoding="utf-8") as handle:

@@ -210,3 +210,13 @@ def test_an_unreadable_workspace_file_is_kept_not_replaced(tmp_path, caplog):
     path.write_text('{"ws_a": {"budget')
     WorkspaceRegistry(str(path)).register(ClientWorkspace(workspace_id="ws_b", name="b"))
     assert path.read_text() == '{"ws_a": {"budget' and "workspace_not_saved" in caplog.text
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+def test_the_lock_file_does_not_shut_out_another_user(tmp_path):
+    before = os.umask(0o077)
+    try:
+        persistence.update_json(tmp_path / "state.json", lambda data: False)
+    finally:
+        os.umask(before)
+    assert (tmp_path / "state.json.lock").stat().st_mode & 0o777 == 0o666
