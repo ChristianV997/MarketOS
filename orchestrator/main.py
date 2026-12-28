@@ -450,6 +450,17 @@ def _handle_sigterm(signum: int, frame: Any) -> None:
 
 def _write_checkpoint(tick: int) -> None:
     """Best-effort periodic state save. Never raises out to the tick loop."""
+    if _checkpoint_unreadable:
+        _restore_state(attempts=1)
+    if _checkpoint_unreadable:
+        # Saving now would replace the history that could not be read.
+        _log.warning("orchestrator_checkpoint_skipped tick=%s unreadable=%s", tick, STATE_PATH)
+        try:
+            from backend.aws.heartbeat import push_heartbeat
+            push_heartbeat(node=_NODE_NAME)  # still alive: the standby must not take over
+        except Exception as exc:
+            _log.debug("heartbeat_push_skipped error=%s", exc)
+        return
     try:
         import backend.api as _api
         from backend.core.serializer import save
@@ -478,6 +489,34 @@ def _write_checkpoint(tick: int) -> None:
         _log.warning("orchestrator_checkpoint_failed tick=%s error=%s", tick, exc)
 
 
+_RESTORE_ATTEMPTS = 5
+_RESTORE_RETRY_S = 0.5
+# Set when a checkpoint exists but cannot be read; no checkpoint is written until it can.
+_checkpoint_unreadable = False
+
+
+def _restore_state(attempts: int = _RESTORE_ATTEMPTS) -> str:
+    """Adopt the saved state, retrying while another process holds the file."""
+    global _checkpoint_unreadable
+    for attempt in range(1, attempts + 1):
+        try:
+            import backend.api as _api
+            from backend.core.serializer import load
+
+            loaded = load(STATE_PATH)
+            if loaded:
+                _api._state = loaded
+            _checkpoint_unreadable = False
+            return "restored" if loaded else "none"
+        except Exception as exc:
+            if attempt == attempts:
+                _checkpoint_unreadable = True
+                _log.warning("orchestrator_checkpoint_restore_failed error=%s", exc)
+            else:
+                time.sleep(_RESTORE_RETRY_S)
+    return "none"
+
+
 def _restore_checkpoint() -> None:
     """Best-effort startup restore, plus a one-shot incomplete-workflow scan.
 
@@ -485,17 +524,7 @@ def _restore_checkpoint() -> None:
     already loaded state in this process (the common co-deployed case) —
     load() is idempotent and simply re-reads the same file.
     """
-    outcome = "none"
-    try:
-        import backend.api as _api
-        from backend.core.serializer import load
-
-        loaded = load(STATE_PATH)
-        if loaded:
-            _api._state = loaded
-            outcome = "restored"
-    except Exception as exc:
-        _log.warning("orchestrator_checkpoint_restore_failed error=%s", exc)
+    outcome = _restore_state()
     try:
         from backend.observability.metrics import checkpoint_recoveries_total
         checkpoint_recoveries_total.labels(outcome=outcome).inc()
@@ -583,13 +612,20 @@ def _run_execution_cycle() -> dict[str, Any]:
     # Import the module (not a destructured `from ... import _state`) so we
     # see the live current value and can publish the updated state back to
     # it — a destructured import captures a snapshot at import time.
+    cycle_failed = False
     try:
         import backend.api as _api
         with _api._lock:
             state = _api._state
-            updated = run_cycle(state)
+            try:
+                updated = run_cycle(state)
+            except Exception:
+                cycle_failed = True
+                raise
             _api._state = updated
     except Exception:
+        if cycle_failed:
+            raise  # worker_safe reports it; a blank-state rerun would report success
         updated = run_cycle(SystemState())
     return {
         "status":  "ok",
