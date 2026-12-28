@@ -24,9 +24,10 @@ import json
 import logging
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Annotated, Any, Mapping, Optional
 
 from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel, Field
 
 from api.routes.event_access import event_read_gate
 from backend.core.persistence import state_path
@@ -577,7 +578,7 @@ async def get_credentials_needed() -> dict:
     }
 
 
-# ── Launch proposals (operator approval for real-money launches) ─────────────
+# ── Launch proposals (operator approval) ─────────────────────────────────────
 
 @router.get("/proposals", dependencies=_READ)
 def list_launch_proposals(status: str = Query("pending")):
@@ -587,7 +588,7 @@ def list_launch_proposals(status: str = Query("pending")):
     from backend.risk.profit_budget import budget_status
     return {
         "proposals": [{k: p.get(k) for k in ("id", "product", "rank_score", "budget_daily",
-                                             "platforms", "status", "ts")}
+                                             "platforms", "real_money", "status", "ts")}
                       for p in policy.list_proposals(status or None)],
         "launch_block_reason": policy.launch_block_reason(),
         "live_problems": policy.live_readiness(),
@@ -595,12 +596,42 @@ def list_launch_proposals(status: str = Query("pending")):
     }
 
 
+class ProductPicks(BaseModel):
+    products: list[Annotated[str, Field(max_length=200)]] = Field(min_length=1, max_length=10)
+
+
+@router.post("/proposals", dependencies=_EXECUTE)
+def pick_products(picks: ProductPicks) -> dict[str, Any]:
+    """Validate and rank the products the operator picked and stage the best
+    one as a proposal (commerce execution gate). With
+    DROPSHIP_REQUIRE_APPROVAL=false it launches instead, under the same rules."""
+    from backend.dropship import run_selected_products
+    try:
+        result = run_selected_products(picks.products)
+    except Exception as exc:
+        _log_failure("dropship_product_pick", exc)
+        return _safe_error("product_pick_failed", exc=exc)
+    out = _public_approval(result)
+    out["ranking"] = [{k: r.get(k) for k in ("product", "rank_score", "fully_validated", "problems")}
+                      for r in result.get("ranking", [])]
+    if result.get("proposal"):
+        out["proposal"] = result["proposal"]
+    if result.get("launches"):
+        out["launch"] = _public_approval({"launch": result["launches"][0]})["launch"]
+    return out
+
+
 @router.post("/proposals/{proposal_id}/approve", dependencies=_EXECUTE)
 def approve_launch_proposal(proposal_id: str):
-    """Build and launch an approved proposal (commerce execution gate). The
-    live-stage checks, trial rules, the daily cap and the risk gate's
-    live-action approval all still apply, so with live actions off the
-    campaigns are created in dry-run only."""
+    """Validate the product again, then build and launch it (commerce execution
+    gate). The live-stage checks, trial rules, the daily cap and the risk
+    gate's live-action approval all still apply.
+
+    While ads are in dry-run this creates dry-run campaigns. While they are
+    live it launches nothing: the answer is ``refused`` with
+    ``live_action_not_approved``, and the proposal stays pending, until the
+    risk gate has an approval step. It never falls back to dry-run campaigns.
+    Repeating the request cannot launch a proposal twice."""
     from backend.dropship import launch_policy as policy
     return _public_approval(policy.approve_proposal(proposal_id))
 
@@ -609,18 +640,22 @@ _PUBLIC_CAMPAIGN_KEYS = ("campaign_id", "platform", "status", "budget")
 
 
 def _public_approval(result: Mapping[str, Any]) -> dict[str, Any]:
-    """What the approve route returns: status codes and campaign ids only.
+    """What the approve route returns: status codes, campaign ids and
+    the store page's address only.
 
     The launch result can hold provider and exception messages; those stay
     in the logs and never reach the response."""
     out: dict[str, Any] = {"status": result.get("status", "error")}
     if result.get("reason"):
         out["reason"] = str(result["reason"])
+    if result.get("problems"):  # fixed codes from the launch policy
+        out["problems"] = list(result["problems"])
     launch = result.get("launch")
     if isinstance(launch, Mapping):
         out["launch"] = {
             "product": launch.get("product", ""),
             "launch_status": launch.get("launch_status", ""),
+            "page_url": launch.get("page_url", ""),
             "campaigns": [{k: c.get(k) for k in _PUBLIC_CAMPAIGN_KEYS if k in c}
                           for c in launch.get("campaigns", []) or []
                           if isinstance(c, Mapping)],
@@ -638,6 +673,8 @@ def _public_budget(status: Mapping[str, Any]) -> dict[str, Any]:
 
 @router.post("/proposals/{proposal_id}/reject", dependencies=_EXECUTE)
 def reject_launch_proposal(proposal_id: str):
+    """Reject a pending proposal, or clear one whose launch was interrupted
+    more than an hour ago. ``not_found`` also means it was already decided."""
     from backend.dropship import launch_policy as policy
     found = policy.reject_proposal(proposal_id)
     return {"status": "ok" if found else "not_found"}

@@ -248,6 +248,7 @@ class TestGateCountsRunningBudgets:
 
 class TestSelectedProducts:
     def test_only_picked_products_are_ranked_and_top_launches(self, monkeypatch):
+        monkeypatch.setenv("DROPSHIP_REQUIRE_APPROVAL", "false")  # launch without the approval step
         scores = {"Alpha": 0.7, "Beta": 0.95}
         monkeypatch.setattr("backend.validation.validate_product",
                             lambda name: _verdict(name, scores[name]))

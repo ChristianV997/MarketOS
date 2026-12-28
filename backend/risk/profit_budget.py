@@ -9,9 +9,11 @@ Rule (set by the owner, Dec 2026):
 "Realised net profit" is deliberately conservative, so the cap can never
 grow on numbers that are not real money:
 
-  revenue      order amounts of orders that reached the supplier
+  revenue      order amounts, less partial refunds, of orders that reached the supplier
                (PLACED, SHIPPED, DELIVERED); refunded, failed and
                not-yet-fulfilled orders count for nothing
+  - refunds    a fully refunded order is a loss: its payment fees, and its
+               goods if it had reached the supplier
   - goods      catalog landed cost x qty for those orders
   - fees       payment fees (MARGIN_PAYMENT_FEE_PCT / _FIXED)
   - ad spend   real (non-dry-run) ad spend: the sum of the campaign
@@ -54,6 +56,20 @@ def profit_share() -> float:
     return min(max(share, 0.0), 1.0)
 
 
+def refunded_amounts() -> dict[str, float]:
+    """order_id -> money already returned, from the refund entries in the revenue
+    ledger. A partly refunded order keeps its full amount and stays open, so
+    revenue has to take the refund off."""
+    import contextlib
+    import sqlite3
+
+    from backend.commerce.orders import _get_roas_repo
+    with contextlib.closing(sqlite3.connect(_get_roas_repo().db_path)) as conn:
+        rows = conn.execute("SELECT id, total_price FROM orders "
+                            "WHERE substr(id, 1, 7) = 'refund_' AND total_price < 0").fetchall()
+    return {str(row[0])[7:]: -float(row[1]) for row in rows}
+
+
 def _order_profit() -> tuple[float, float, float, int]:
     """(revenue, goods_cost, fees, order_count) for counted orders."""
     from backend.data.repositories.order_repository import order_repository
@@ -62,6 +78,7 @@ def _order_profit() -> tuple[float, float, float, int]:
     fee_fixed = float(os.getenv("MARGIN_PAYMENT_FEE_FIXED", "0.30"))
     revenue = goods = fees = 0.0
     count = 0
+    refunded = refunded_amounts()
     for status in _COUNTED_STATUSES:
         for order in order_repository.orders_by_status(status, limit=100_000):
             if (str(order.order_id).lower().startswith(_NOT_REAL_ORDER_IDS)
@@ -72,11 +89,21 @@ def _order_profit() -> tuple[float, float, float, int]:
             if landed <= 0:
                 # Unknown cost: count the order as zero profit, never as pure profit.
                 continue
-            amount = float(order.amount or 0.0)
+            paid = float(order.amount or 0.0)
+            amount = max(0.0, paid - refunded.get(str(order.order_id), 0.0))
             revenue += amount
             goods += landed * int(order.qty or 1)
-            fees += amount * fee_pct + fee_fixed
+            fees += paid * fee_pct + fee_fixed
             count += 1
+    # The processor keeps its fee on a refund, and goods already ordered were paid for.
+    for order in order_repository.orders_by_status("REFUNDED", limit=100_000):
+        if str(order.order_id).startswith("dry"):
+            continue
+        fees += float(order.amount or 0.0) * fee_pct + fee_fixed
+        supplier_order = str(order.supplier_order_id or "")
+        if supplier_order and not supplier_order.startswith("dry"):
+            entry = product_catalog.get(order.product_id)
+            goods += float(getattr(entry, "landed_cost", 0.0) or 0.0) * int(order.qty or 1)
     return revenue, goods, fees, count
 
 
