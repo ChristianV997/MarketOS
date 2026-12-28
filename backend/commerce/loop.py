@@ -264,7 +264,7 @@ class CommerceLoop:
                 run_id=bundle.artifact_id,
                 artifact_id=bundle.artifact_id,
                 parent_ids=tuple(bundle.parent_ids),
-                idempotency_key=f"publish:{bundle.creative_id}",
+                idempotency_key=f"publish:{bundle.workspace}:{bundle.creative_id}",
                 dry_run=dry_run,
                 approval_state=approval_state,
             )
