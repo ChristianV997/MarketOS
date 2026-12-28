@@ -1,6 +1,7 @@
 """A losing or unmeasured campaign is stopped in every phase, and the kill switch pauses what runs."""
 from __future__ import annotations
 
+import json
 import time
 
 import pytest
@@ -10,6 +11,7 @@ import orchestrator.main as om
 from backend.dropship import launch_policy as policy
 from backend.metrics import campaign_metrics as cm
 from backend.optimization import budget_scaling as bs
+from core.risk.global_risk_engine import GlobalRiskEngine
 
 HOUR = 3600.0
 
@@ -139,3 +141,61 @@ def test_spend_unread_for_hours_raises_an_alert(platform, monkeypatch):
     launch("dry_meta_1", 9, dry_run=True)
     om._run_budget_scaling()
     assert len(alerts) == 1 and "quiet" in alerts[0]["message"] and "fresh" not in alerts[0]["message"]
+
+
+# ── one switch, several processes ────────────────────────────────────────────
+
+def two_processes():
+    return (GlobalRiskEngine(max_daily_spend=100.0, persist_name="risk_engine.json"),
+            GlobalRiskEngine(max_daily_spend=100.0, persist_name="risk_engine.json"))
+
+
+def test_a_running_process_sees_the_switch_another_one_set_or_cleared():
+    api, worker = two_processes()
+    assert worker.kill_switch_active is False
+    api.activate_kill_switch("stop")
+    assert worker.status()["kill_switch_reason"] == "stop"
+    assert worker.enforce(5.0, 0.0, 0.0).triggered_cap == "kill_switch"
+    api.deactivate_kill_switch()
+    assert worker.kill_switch_active is False
+
+
+def test_recording_spend_never_undoes_the_switch_or_loses_spend():
+    api, worker = two_processes()
+    api.record_spend(1.0)
+    worker.record_spend(2.0)
+    api.activate_kill_switch("stop")
+    worker.record_spend(4.0)
+
+    saved = json.loads(open(persistence.state_path("risk_engine.json")).read())
+    assert saved["kill_switch_active"] is True
+    assert sorted(a for _, a in saved["spend_log"]) == [1.0, 2.0, 4.0]
+    assert api.today_spend() == worker.today_spend() == 7.0
+    assert GlobalRiskEngine(persist_name="risk_engine.json").kill_switch_active is True
+
+
+def test_a_stuck_process_does_not_hold_up_a_halt(monkeypatch):
+    import fcntl
+
+    api, _ = two_processes()
+    api.record_spend(1.0)
+    monkeypatch.setattr("core.risk.global_risk_engine.time.sleep", lambda _s: None)
+    with open(persistence.state_path("risk_engine.json.lock"), "a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        api.activate_kill_switch("stop")
+    assert two_processes()[1].kill_switch_active is True
+
+
+def test_a_switch_that_could_not_be_saved_still_halts_here(monkeypatch):
+    api, _ = two_processes()
+    api.record_spend(1.0)
+    monkeypatch.setattr(persistence, "save_json_atomic", lambda *_a: False)
+    api.activate_kill_switch("stop")
+    assert api.kill_switch_active is True
+
+
+def test_an_unreadable_state_file_does_not_clear_an_active_switch():
+    api, _ = two_processes()
+    api.activate_kill_switch("stop")
+    open(persistence.state_path("risk_engine.json"), "w").write("{broken")
+    assert api.kill_switch_active is True

@@ -28,6 +28,7 @@ active switch off.
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import threading
 import time
@@ -111,16 +112,22 @@ class GlobalRiskEngine:
         # or redeploy can neither clear an active kill switch nor reset
         # today's spend to zero and let the daily cap be spent twice.
         self._persist_name = persist_name
-        self._loaded = not persist_name
+        self._halt_unsaved = False
 
     # ------------------------------------------------------------------
     # Persistence (must be called under lock)
+    #
+    # The API and the orchestrator each hold an engine on the same file, so
+    # the file is re-read on every check and before every write: a switch
+    # turned on in one process halts the other, and no process writes back a
+    # switch or a spend log that has moved on since it last looked.
     # ------------------------------------------------------------------
 
-    def _ensure_loaded(self) -> None:
-        if self._loaded:
+    def _sync(self) -> None:
+        """Take over what other processes saved. Keeps our own state when the
+        file is missing or unreadable."""
+        if not self._persist_name:
             return
-        self._loaded = True
         try:
             from backend.core.persistence import load_json, state_path
             data = load_json(state_path(self._persist_name), default=None)
@@ -132,30 +139,64 @@ class GlobalRiskEngine:
             self._kill_switch_active = True
             self._kill_switch_reason = str(data.get("kill_switch_reason", "") or "restored")
             self._kill_switch_ts = data.get("kill_switch_ts")
+        elif not self._halt_unsaved:
+            self._kill_switch_active = False
+            self._kill_switch_reason = ""
+            self._kill_switch_ts = None
         cutoff = time.time() - 86_400.0
-        restored = []
+        saved = []
         for row in data.get("spend_log", []) or []:
             try:
                 ts, amount = float(row[0]), float(row[1])
             except (TypeError, ValueError, IndexError):
                 continue
             if ts >= cutoff and amount > 0:
-                restored.append((ts, amount))
-        self._spend_log = restored + self._spend_log
+                saved.append((ts, amount))
+        own = [row for row in self._spend_log if row not in saved]
+        self._spend_log = sorted(saved + own)
+
+    @contextlib.contextmanager
+    def _update(self):
+        """Change the state as the file has it now, and save it, with the other
+        processes kept out. Works on our own state alone if that fails."""
+        with self._lock, contextlib.ExitStack() as stack:
+            if self._persist_name:
+                try:
+                    import fcntl
+
+                    from backend.core.persistence import state_path
+                    path = state_path(self._persist_name) + ".lock"
+                    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+                    lock = stack.enter_context(open(path, "a"))
+                    # Released when the file closes. Never wait long: a stuck
+                    # process must not hold up a halt.
+                    for _ in range(40):
+                        try:
+                            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            break
+                        except BlockingIOError:
+                            time.sleep(0.05)
+                except (ImportError, OSError):
+                    pass
+            self._sync()
+            yield
+            self._save()
 
     def _save(self) -> None:
         if not self._persist_name:
             return
         try:
             from backend.core.persistence import save_json_atomic, state_path
-            save_json_atomic(state_path(self._persist_name), {
+            saved = save_json_atomic(state_path(self._persist_name), {
                 "kill_switch_active": self._kill_switch_active,
                 "kill_switch_reason": self._kill_switch_reason,
                 "kill_switch_ts": self._kill_switch_ts,
                 "spend_log": [[t, a] for t, a in self._spend_log],
             })
         except Exception:
-            pass
+            saved = False
+        # A halt the file does not hold yet must not be read back as "off".
+        self._halt_unsaved = self._kill_switch_active and not saved
 
     # ------------------------------------------------------------------
     # Kill switch
@@ -163,21 +204,17 @@ class GlobalRiskEngine:
 
     def activate_kill_switch(self, reason: str = "manual") -> None:
         """Immediately halt all new spend."""
-        with self._lock:
-            self._ensure_loaded()
+        with self._update():
             self._kill_switch_active = True
             self._kill_switch_reason = reason
             self._kill_switch_ts = time.time()
-            self._save()
 
     def deactivate_kill_switch(self) -> None:
         """Re-enable spend after investigation (the local halt switch still applies)."""
-        with self._lock:
-            self._ensure_loaded()
+        with self._update():
             self._kill_switch_active = False
             self._kill_switch_reason = ""
             self._kill_switch_ts = None
-            self._save()
 
     @property
     def kill_switch_active(self) -> bool:
@@ -186,7 +223,7 @@ class GlobalRiskEngine:
     def _halt_reason(self) -> str | None:
         """The active switch's reason, or None when spend is not halted."""
         with self._lock:
-            self._ensure_loaded()
+            self._sync()
             if self._kill_switch_active:
                 return self._kill_switch_reason
         return _local_halt_reason() or None
@@ -197,22 +234,21 @@ class GlobalRiskEngine:
 
     def _prune_spend_log(self, now: float) -> None:
         """Remove entries older than 24 hours (must be called under lock)."""
-        self._ensure_loaded()
         cutoff = now - 86_400.0
         self._spend_log = [(t, s) for t, s in self._spend_log if t >= cutoff]
 
     def record_spend(self, amount: float) -> None:
         """Log *amount* as spend that occurred right now."""
         now = time.time()
-        with self._lock:
+        with self._update():
             self._prune_spend_log(now)
             self._spend_log.append((now, amount))
-            self._save()
 
     def today_spend(self) -> float:
         """Total spend recorded in the rolling 24-hour window."""
         now = time.time()
         with self._lock:
+            self._sync()
             self._prune_spend_log(now)
             return sum(s for _, s in self._spend_log)
 
