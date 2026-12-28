@@ -20,6 +20,8 @@ import {
   Network,
   type LucideIcon,
 } from "lucide-react";
+import { useRiskStatus } from "@/lib/api";
+import { riskView } from "@/lib/riskView";
 import { cn } from "@/lib/utils";
 import { SIDEBAR_NAV_ID, sidebarIsInert } from "./sidebarDrawer";
 
@@ -74,6 +76,9 @@ export default function Sidebar({
   onNavigate?: () => void;
 }) {
   const inert = sidebarIsInert(drawerMode, open);
+  const { data: riskStatus, error: riskError } = useRiskStatus();
+  // A failed read says nothing about now, so an older answer is not shown as current.
+  const { blocked } = riskView(riskError ? undefined : riskStatus, undefined);
 
   return (
     <aside
@@ -91,7 +96,7 @@ export default function Sidebar({
       <div className="flex flex-col min-h-0 flex-1">
         <div className="px-gutter-lg py-gutter-md border-b border-outline-variant flex flex-col gap-gutter-xs max-md:hidden">
           <span className="font-mono text-[10px] uppercase tracking-wider text-primary">
-            AUTONOMOUS OPS
+            SUPERVISED OPS
           </span>
           <div className="flex items-center gap-gutter-sm">
             <span className="w-7 h-7 rounded bg-primary-container flex items-center justify-center text-on-primary-container shrink-0">
@@ -102,7 +107,7 @@ export default function Sidebar({
             </span>
           </div>
           <p className="font-body text-body-sm text-outline">
-            Front-end operations layer for autonomous capital allocation.
+            Front-end operations layer for supervised capital allocation.
           </p>
         </div>
 
@@ -145,9 +150,19 @@ export default function Sidebar({
       <div className="p-gutter-md border-t border-outline-variant flex flex-col gap-gutter-xs">
         <div className="flex items-center justify-between">
           <span className="font-mono text-mono-sm text-on-surface-variant">v2.0 — supervised · dry-run</span>
-          <span className="w-2 h-2 rounded-full bg-success shrink-0" aria-hidden="true" />
+          <span
+            className={cn(
+              "w-2 h-2 rounded-full shrink-0",
+              blocked === undefined ? "bg-outline" : blocked ? "bg-error" : "bg-success",
+            )}
+            aria-hidden="true"
+          />
         </div>
-        <span className="font-body text-body-sm text-outline">Guardrails active · Dry-run mode.</span>
+        <span className="font-body text-body-sm text-outline">
+          {blocked === undefined
+            ? "Risk status unavailable"
+            : blocked ? "Spending blocked by the risk engine" : "Spending allowed by the risk engine"}
+        </span>
       </div>
     </aside>
   );

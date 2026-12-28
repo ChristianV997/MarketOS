@@ -8,20 +8,24 @@ import { useWsStore } from "@/store/ws";
 import { useMetricsData, usePlaybook, useSnapshot, useTriggerCycle, usePauseRunner, useResumeRunner } from "@/lib/api";
 import { resolveApiBaseUrl } from "@/lib/apiBase";
 import { describeActionFailure } from "@/lib/apiRequest";
-import { cn, fmt, fmtK, fmtTs } from "@/lib/utils";
+import { cn, fmt, fmtK, fmtPct, fmtTs, reportedError } from "@/lib/utils";
 import {
   AgentsApprovalsPanel,
   BrandPomelliPanel,
   IntelRankingsPanel,
   InventoryEconomicsPanel,
   OpsDeckTabBar,
+  ReadState,
   SalesCampaignsPanel,
+  useReadFailure,
   type OpsDeckTab,
 } from "@/components/ConsolidatedOpsDeck";
 import { TrendingUp, Zap, Target, Activity, Play, Pause, RefreshCw, type LucideIcon } from "lucide-react";
 
 const TIMEFRAMES = ["24H", "7D", "30D"] as const;
 type Timeframe = typeof TIMEFRAMES[number];
+const HOUR_MS = 3_600_000;
+const TIMEFRAME_MS: Record<Timeframe, number> = { "24H": 24 * HOUR_MS, "7D": 7 * 24 * HOUR_MS, "30D": 30 * 24 * HOUR_MS };
 
 const PHASE_BADGE: Record<string, string> = {
   RESEARCH: "bg-secondary-container text-on-secondary-container",
@@ -98,11 +102,17 @@ export default function Dashboard() {
   const capitalHistory = useWsStore((s) => s.capitalHistory);
   const roasHistory    = useWsStore((s) => s.roasHistory);
   const lastWorker     = useWsStore((s) => s.lastWorker);
+  const lastWorkerStatus = useWsStore((s) => s.lastWorkerStatus);
 
   const { data: metrics } = useMetricsData();
-  const { data: pb }      = usePlaybook();
-  const { data: restSnap } = useSnapshot();
+  const playbookQuery     = usePlaybook();
+  const pb                = playbookQuery.data;
+  const restQuery         = useSnapshot();
+  const restFailure       = useReadFailure(restQuery);
+  const restError         = reportedError(restQuery.data);
+  const restSnap          = restError ? undefined : restQuery.data;
   const snap              = liveSnap ?? restSnap;
+  const snapQuery         = liveSnap ? { ...restQuery, data: liveSnap, error: null, failureReason: null } : restQuery;
 
   const triggerCycle = useTriggerCycle();
   const pauseRunner  = usePauseRunner();
@@ -110,19 +120,24 @@ export default function Dashboard() {
   // Only the most recent control reports, so an old failure does not outlive a later attempt.
   const lastControl  = [triggerCycle, pauseRunner, resumeRunner].reduce((a, b) => (b.submittedAt > a.submittedAt ? b : a));
 
-  const capital   = snap?.capital ?? metrics?.capital ?? 0;
-  const avgRoas   = snap?.avg_roas ?? metrics?.avg_roas ?? 0;
-  const winRate   = snap?.win_rate ?? 0;
-  const signals   = snap?.signal_count ?? 0;
+  // Undefined until a read brings them: a missing number is shown as "—", never as zero.
+  const capital: number | undefined = snap?.capital ?? metrics?.capital;
+  const avgRoas: number | undefined = snap?.avg_roas ?? metrics?.avg_roas;
+  const winRate: number | undefined = snap?.win_rate;
+  const signals: number | undefined = snap?.signal_count;
   const phase     = snap?.phase ?? "—";
   const regime    = snap?.regime ?? metrics?.detected_regime ?? "—";
-  const cycles    = snap?.cycle ?? metrics?.total_cycles ?? 0;
+  const cycles: number | undefined = snap?.cycle ?? metrics?.total_cycles;
+  const regimeLabel = regime !== "—" ? regime : snap ? "No regime reported" : "Not loaded";
 
   const apiBaseLabel = resolveApiBaseUrl() || "same-origin proxy";
 
-  const capWindow = timeframe === "24H" ? 24 : timeframe === "7D" ? 84 : 180;
-  const capData   = capitalHistory.slice(-capWindow).map(([ts, v]) => ({ t: fmtTs(ts), v }));
-  const roasData  = roasHistory.slice(-capWindow).map(([ts, v]) => ({ t: fmtTs(ts), v }));
+  // The stream's samples carry the time they arrived. Only those since this page opened are kept.
+  const since     = Date.now() - TIMEFRAME_MS[timeframe];
+  const inWindow  = ([ts]: [number, number]) => ts >= since;
+  const capWindow = capitalHistory.filter(inWindow);
+  const capData   = capWindow.map(([ts, v]) => ({ t: fmtTs(ts), v }));
+  const roasData  = roasHistory.filter(inWindow).map(([ts, v]) => ({ t: fmtTs(ts), v }));
   const peakRoas  = roasData.length > 0 ? Math.max(...roasData.map((d) => d.v)) : null;
 
   const decisions = snap?.recent_decisions ?? [];
@@ -137,6 +152,11 @@ export default function Dashboard() {
     .map((h: string) => ({ hook: h.slice(0, 30), score: hookScores[h] ?? 0 }));
 
   const hasLiveSnapshot = Boolean(liveSnap);
+  const [sourceLabel, sourceStyle] =
+    restFailure     ? ["READ FAILED", "bg-error-container text-on-error-container"]
+    : snap          ? ["SYNCED", "bg-success-container text-on-success-container"]
+    : restError     ? ["SERVER ERROR", "bg-error-container text-on-error-container"]
+    :                 ["LOADING", "bg-warning-container text-on-warning-container"];
 
   return (
     <div className="p-gutter-md lg:p-gutter-xl max-w-[1440px] w-full mx-auto flex flex-col gap-gutter-xl">
@@ -146,13 +166,13 @@ export default function Dashboard() {
           <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-gutter-md">
             <div className="flex flex-col gap-gutter-sm max-w-xl">
               <span className="font-mono text-mono-sm uppercase text-primary tracking-wider">
-                LIVE AUTONOMOUS OPS
+                SUPERVISED OPS
               </span>
               <h1 className="font-headline text-display-lg-mobile lg:text-display-lg text-on-surface text-balance">
                 Steer capital, creatives, and risk from one place.
               </h1>
               <p className="font-body text-body-md text-on-surface-variant text-pretty">
-                Unified command layer for MarketOS v2.0. Monitor live cycle telemetry, enforce ROAS floors, and inspect autonomous cohort reallocations.
+                Unified command layer for MarketOS v2.0. Monitor live cycle telemetry, enforce ROAS floors, and inspect cohort reallocations.
               </p>
             </div>
 
@@ -196,25 +216,25 @@ export default function Dashboard() {
               label="CAPITAL"
               value={fmtK(capital)}
               icon={TrendingUp}
-              accent={capital > 0 ? "text-success" : "text-error"}
-              sub={regime !== "—" ? regime : "awaiting regime"}
+              accent={capital == null ? undefined : capital > 0 ? "text-success" : "text-error"}
+              sub={regimeLabel}
             />
             <KpiTile
               label="AVG ROAS"
-              value={`${fmt(avgRoas)}×`}
+              value={avgRoas == null ? "—" : `${fmt(avgRoas)}×`}
               icon={Zap}
-              accent={avgRoas >= 1.2 ? "text-success" : "text-error"}
+              accent={avgRoas == null ? undefined : avgRoas >= 1.2 ? "text-success" : "text-error"}
               sub="1.20× floor"
             />
             <KpiTile
               label="WIN RATE"
-              value={`${(winRate * 100).toFixed(1)}%`}
+              value={fmtPct(winRate)}
               icon={Target}
-              sub={`${cycles.toLocaleString()} cycles`}
+              sub={cycles == null ? "Not loaded" : `${cycles.toLocaleString()} cycles`}
             />
             <KpiTile
               label="SIGNALS"
-              value={signals.toLocaleString()}
+              value={signals?.toLocaleString() ?? "—"}
               icon={Activity}
               accent={PHASE_TEXT[phase] ?? "text-on-surface"}
               sub={phase}
@@ -227,7 +247,7 @@ export default function Dashboard() {
             <div className="flex flex-col gap-gutter-xs">
               <h2 className="font-headline text-title-md text-on-surface">Command signal</h2>
               <p className="font-body text-body-sm text-on-surface-variant">
-                Current operator context from the autonomous runtime.
+                Current operator context from the supervised runtime.
               </p>
             </div>
             <span
@@ -238,7 +258,7 @@ export default function Dashboard() {
                   : "bg-surface-container-high text-on-surface-variant",
               )}
             >
-              {hasLiveSnapshot ? "STREAM" : "REST"}
+              {hasLiveSnapshot ? "STREAM" : snap ? "REST" : "NO DATA"}
             </span>
           </header>
 
@@ -251,12 +271,10 @@ export default function Dashboard() {
               <span
                 className={cn(
                   "inline-flex px-gutter-sm py-gutter-xs rounded-full font-label text-[11px] uppercase shrink-0",
-                  snap
-                    ? "bg-success-container text-on-success-container"
-                    : "bg-warning-container text-on-warning-container",
+                  sourceStyle,
                 )}
               >
-                {snap ? "SYNCED" : "IDLE"}
+                {sourceLabel}
               </span>
             </div>
 
@@ -264,7 +282,7 @@ export default function Dashboard() {
               <div className="flex flex-col gap-gutter-xs min-w-0">
                 <span className="font-title text-title-sm text-on-surface">Operating regime</span>
                 <span className="font-mono text-mono-sm text-outline truncate">
-                  {regime !== "—" ? regime : "No regime reported"}
+                  {regimeLabel}
                 </span>
               </div>
               <span
@@ -285,7 +303,7 @@ export default function Dashboard() {
                 </span>
               </div>
               <span className="inline-flex px-gutter-sm py-gutter-xs rounded-full bg-surface-container-high text-on-surface-variant font-label text-[11px] uppercase shrink-0">
-                DRY-RUN
+                {lastWorkerStatus ?? "NOT REPORTED"}
               </span>
             </div>
           </div>
@@ -311,6 +329,7 @@ export default function Dashboard() {
               <span className="font-label text-[11px] uppercase tracking-wider text-outline">CAPITAL CURVE</span>
               <span className="font-mono text-mono-md text-on-surface tabular-nums">
                 {fmtK(capital)} current · {capData.length} samples
+                {capWindow.length > 0 && ` since ${new Date(capWindow[0][0]).toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false })}`}
               </span>
             </div>
             <div
@@ -361,10 +380,17 @@ export default function Dashboard() {
             <div className="flex flex-col gap-gutter-xs">
               <span className="font-label text-[11px] uppercase tracking-wider text-outline">ROAS TREND</span>
               <span className="font-mono text-mono-md text-on-surface tabular-nums">
-                {fmt(avgRoas)}× avg · 1.20× floor
+                {avgRoas == null ? "—" : `${fmt(avgRoas)}×`} avg · 1.20× floor
               </span>
             </div>
-            <span className="inline-flex items-center px-gutter-sm py-gutter-xs rounded-full bg-success-container text-on-success-container font-mono text-mono-sm tabular-nums">
+            <span
+              className={cn(
+                "inline-flex items-center px-gutter-sm py-gutter-xs rounded-full font-mono text-mono-sm tabular-nums",
+                peakRoas != null
+                  ? "bg-success-container text-on-success-container"
+                  : "bg-surface-container-high text-on-surface-variant",
+              )}
+            >
               {peakRoas != null ? `PEAK ${fmt(peakRoas)}×` : "NO SAMPLES"}
             </span>
           </header>
@@ -394,7 +420,7 @@ export default function Dashboard() {
           <div className="px-gutter-lg py-gutter-md border-b border-outline-variant flex items-center justify-between gap-gutter-sm">
             <span className="font-label text-[11px] uppercase tracking-wider text-outline">Decision Log</span>
             <span className="font-mono text-mono-sm text-on-surface-variant tabular-nums">
-              {decisions.slice(0, 15).length} evaluations
+              {snap ? decisions.slice(0, 15).length : "—"} evaluations
             </span>
           </div>
           <div className="overflow-auto max-h-[280px]">
@@ -436,22 +462,16 @@ export default function Dashboard() {
                     </td>
                   </tr>
                 ))}
-                {decisions.length === 0 && (
-                  <tr>
-                    <td colSpan={6} className="px-gutter-md py-8 text-center text-outline text-body-sm">
-                      Awaiting decisions…
-                    </td>
-                  </tr>
-                )}
               </tbody>
             </table>
+            <ReadState query={snapQuery} label="Decisions" empty={decisions.length === 0 && "Awaiting decisions…"} className="py-8 text-center" />
           </div>
         </Panel>
 
         <Panel className="lg:col-span-5 overflow-hidden flex flex-col">
           <div className="px-gutter-lg py-gutter-md border-b border-outline-variant flex items-center justify-between gap-gutter-sm">
             <span className="font-label text-[11px] uppercase tracking-wider text-outline">Signal Feed</span>
-            <span className="font-mono text-mono-sm text-primary tabular-nums">{signals_.slice(0, 12).length} shown</span>
+            <span className="font-mono text-mono-sm text-primary tabular-nums">{snap ? signals_.slice(0, 12).length : "—"} shown</span>
           </div>
           <div className="overflow-auto max-h-[280px] divide-y divide-outline-variant">
             {signals_.slice(0, 12).map((s: Record<string, unknown>, i: number) => (
@@ -468,9 +488,7 @@ export default function Dashboard() {
                 </span>
               </div>
             ))}
-            {signals_.length === 0 && (
-              <div className="px-gutter-lg py-8 text-center text-outline text-body-sm">No signals yet</div>
-            )}
+            <ReadState query={snapQuery} label="Signals" empty={signals_.length === 0 && "No signals yet"} className="py-8 text-center" />
           </div>
         </Panel>
       </section>
@@ -481,7 +499,7 @@ export default function Dashboard() {
           <div className="px-gutter-lg py-gutter-md border-b border-outline-variant flex items-center justify-between gap-gutter-sm">
             <span className="font-label text-[11px] uppercase tracking-wider text-outline">Active Playbooks</span>
             <span className="font-mono text-mono-sm text-on-surface-variant tabular-nums">
-              {playbooks.slice(0, 8).length} active
+              {pb?.playbooks || snap ? playbooks.slice(0, 8).length : "—"} active
             </span>
           </div>
           <div className="overflow-auto max-h-[240px]">
@@ -530,15 +548,9 @@ export default function Dashboard() {
                     </td>
                   </tr>
                 ))}
-                {playbooks.length === 0 && (
-                  <tr>
-                    <td colSpan={5} className="px-gutter-md py-8 text-center text-outline text-body-sm">
-                      No playbooks yet
-                    </td>
-                  </tr>
-                )}
               </tbody>
             </table>
+            <ReadState query={playbookQuery} label="Playbooks" empty={playbooks.length === 0 && "No playbooks yet"} className="py-8 text-center" />
           </div>
         </Panel>
 
@@ -560,7 +572,7 @@ export default function Dashboard() {
             </ResponsiveContainer>
           ) : (
             <div className="h-[190px] flex items-center justify-center rounded bg-surface-container border border-outline-variant text-body-sm text-outline">
-              No pattern data yet
+              <ReadState query={playbookQuery} label="Hook patterns" empty="No pattern data yet" />
             </div>
           )}
         </Panel>

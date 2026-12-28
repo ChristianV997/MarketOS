@@ -24,6 +24,7 @@ import { useSnapshot } from "@/lib/api";
 import { AccessNotice } from "@/components/AccessNotice";
 import { cn } from "@/lib/utils";
 import { capturePageview } from "@/lib/posthog";
+import { reportedError } from "@/lib/utils";
 import type { WsEvent } from "@/types";
 
 const PHASE_COLORS: Record<string, string> = {
@@ -62,9 +63,9 @@ export default function Shell() {
   const wsSnap    = useWsStore((s) => s.snapshot);
   const { data: restSnap, error: snapError } = useSnapshot({ enabled: !(connected && wsSnap !== null) });
 
-  const snap   = wsSnap ?? restSnap;
+  const snap   = wsSnap ?? (reportedError(restSnap) ? undefined : restSnap);
   const phase  = snap?.phase ?? "—";
-  const cycles = snap?.cycle ?? 0;
+  const cycles = snap?.cycle;
   const roas   = snap?.avg_roas;
 
   const [drawerMode, setDrawerMode] = useState(readDrawerMode);
@@ -175,7 +176,7 @@ export default function Shell() {
       ) : null}
 
       <div className="relative flex-1 flex flex-col overflow-hidden min-w-0">
-        <header className="relative z-50 h-14 shrink-0 flex items-center justify-between gap-2 px-3 md:px-gutter-xl border-b border-outline-variant bg-surface-container-lowest overflow-x-auto">
+        <header className="relative z-50 h-12 md:h-14 shrink-0 flex items-center justify-between gap-2 px-3 md:px-gutter-xl border-b border-outline-variant bg-surface-container-lowest overflow-x-auto">
           <div className="flex items-center gap-2 md:gap-gutter-md min-w-0">
             <button
               ref={toggleRef}
@@ -194,7 +195,7 @@ export default function Shell() {
             </span>
             <div className="hidden lg:flex flex-col min-w-0">
               <span className="font-mono text-[10px] uppercase tracking-wider text-outline leading-none">
-                MARKETOS OPS HUB / AUTONOMOUS v2.0
+                MARKETOS OPS HUB / SUPERVISED v2.0
               </span>
               <span className="font-headline text-title-sm text-on-surface leading-tight truncate">
                 Command Center
@@ -205,7 +206,7 @@ export default function Shell() {
           <div className="flex items-center gap-gutter-sm shrink-0">
             <div className="hidden sm:flex items-center gap-gutter-sm px-gutter-sm py-1 rounded bg-surface-container border border-outline-variant tabular-nums">
               <span className="font-mono text-mono-sm text-outline">
-                cycle <span className="text-on-surface font-semibold">{cycles.toLocaleString()}</span>
+                cycle <span className="text-on-surface font-semibold">{cycles?.toLocaleString() ?? "—"}</span>
               </span>
               <span className="text-outline-variant" aria-hidden="true">|</span>
               <span className="font-mono text-mono-sm text-outline">

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   Activity,
@@ -28,7 +28,9 @@ import {
   useUnitEconomics,
 } from "@/lib/api";
 import { describeActionFailure } from "@/lib/apiRequest";
-import { cn, fmt } from "@/lib/utils";
+import { confirmCampaignAction } from "@/lib/confirmCampaignAction";
+import { cn, fmt, isRecord, reportedError } from "@/lib/utils";
+import { QueryErrorNotice } from "@/components/OperatorUi";
 
 export const OPS_DECK_TABS = [
   { id: "overview", label: "Command Overview" },
@@ -133,11 +135,80 @@ function downloadJson(filename: string, payload: unknown) {
   URL.revokeObjectURL(url);
 }
 
-function renderKeyValues(data: unknown): [string, string][] {
-  if (!data || typeof data !== "object") return [];
-  return Object.entries(data as Record<string, unknown>)
-    .slice(0, 14)
-    .map(([k, v]) => [k, typeof v === "object" && v !== null ? JSON.stringify(v).slice(0, 120) : String(v ?? "—")]);
+const cell = (value: unknown) => (value == null || value === "" ? "—" : String(value));
+
+function valueRows(record: object, prefix = ""): [string, string][] {
+  const plain: [string, string][] = [];
+  const nested: [string, string][] = [];
+  for (const [key, value] of Object.entries(record)) {
+    const path = prefix + (Array.isArray(record) ? Number(key) + 1 : key);
+    if (Array.isArray(value) && !value.some((item) => typeof item === "object" && item !== null)) {
+      plain.push([path, value.map(cell).join(", ") || "none"]);
+    } else if (typeof value === "object" && value !== null) {
+      const rows = valueRows(value, `${path}.`);
+      nested.push(...(rows.length ? rows : [[path, "none"] as [string, string]]));
+    } else {
+      plain.push([path, cell(value)]);
+    }
+  }
+  return [...plain, ...nested];
+}
+
+/** Every value the server sent, one per row and uncut. The services API wraps its answer in `result`. */
+function KeyValues({ data, className, rowClassName }: { data: unknown; className?: string; rowClassName?: string }) {
+  if (!isRecord(data) || reportedError(data)) return null;
+  const { result, ...rest } = data;
+  return (
+    <dl className={cn("space-y-1 text-body-sm max-h-[320px] overflow-auto", className)}>
+      {valueRows(isRecord(result) ? { ...result, ...rest } : data).map(([k, v]) => (
+        <div key={k} className={cn("flex justify-between gap-3", rowClassName)}>
+          <dt className="text-outline font-mono text-[11px] wrap-anywhere">{k}</dt>
+          <dd className="text-on-surface font-mono text-[11px] text-right wrap-anywhere">{v}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+interface ReadQuery {
+  data: unknown;
+  error: unknown;
+  failureReason: unknown;
+  refetch: () => unknown;
+}
+
+/**
+ * The failure to show for a read. Each poll clears the query's own error while it asks
+ * again, so the last failure is kept until an answer arrives.
+ */
+export function useReadFailure(query: ReadQuery): unknown {
+  const last = useRef<unknown>(null);
+  const unanswered = query.data === undefined;
+  last.current = query.error ?? (unanswered ? query.failureReason ?? last.current : null);
+  return last.current;
+}
+
+/** What a panel says besides its rows: the read failed, is still running, or returned nothing. */
+export function ReadState({
+  query,
+  label,
+  empty,
+  className,
+}: {
+  query: ReadQuery;
+  label: string;
+  /** Said only once an answer has arrived. */
+  empty?: React.ReactNode;
+  className?: string;
+}) {
+  const failure = useReadFailure(query);
+  if (failure) return <QueryErrorNotice error={failure} label={label} onRetry={() => void query.refetch()} />;
+  const reported = reportedError(query.data);
+  if (reported) {
+    return <p role="alert" className="text-body-sm text-error">{label}: the server could not load this ({reported}).</p>;
+  }
+  if (query.data === undefined) return <p className={cn("text-outline text-body-sm", className)}>{label}: loading…</p>;
+  return empty ? <p className={cn("text-outline text-body-sm", className)}>{empty}</p> : null;
 }
 
 export function OpsDeckTabBar({
@@ -181,8 +252,9 @@ export function OpsDeckTabBar({
 }
 
 export function IntelRankingsPanel() {
-  const { data: oppData, isLoading } = useOpportunities();
-  const { data: macro } = useMacro();
+  const opportunities = useOpportunities();
+  const oppData = opportunities.data;
+  const macro = useMacro();
   const audit = useProductAudit();
   const [product, setProduct] = useState("");
   const [category, setCategory] = useState("general");
@@ -211,7 +283,7 @@ export function IntelRankingsPanel() {
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-outline-variant text-outline">
-                {["Product / Niche", "Source", "Score", "Confidence", "Status"].map((h) => (
+                {["Product / Niche", "Est. ROAS", "Score", "Confidence", "Calibration"].map((h) => (
                   <th key={h} scope="col" className="px-gutter-sm py-gutter-sm font-label text-[11px] uppercase tracking-wider">
                     {h}
                   </th>
@@ -225,37 +297,39 @@ export function IntelRankingsPanel() {
                     {String(r.product ?? r.name ?? r.title ?? "—")}
                   </td>
                   <td className="px-gutter-sm py-gutter-sm font-mono text-mono-sm text-outline">
-                    {String(r.source ?? r.platform ?? r.market ?? "—")}
+                    {typeof r.corrected_roas === "number" ? `${fmt(r.corrected_roas)}×` : "—"}
                   </td>
                   <td className="px-gutter-sm py-gutter-sm font-mono text-mono-sm text-primary tabular-nums">
-                    {typeof r.score === "number" ? fmt(r.score) : String(r.score ?? "—")}
+                    {typeof r.rank_score === "number" ? fmt(r.rank_score) : "—"}
                   </td>
                   <td className="px-gutter-sm py-gutter-sm font-mono text-mono-sm text-on-surface-variant tabular-nums">
                     {typeof r.confidence === "number" ? `${(r.confidence * 100).toFixed(0)}%` : String(r.confidence ?? "—")}
                   </td>
                   <td className="px-gutter-sm py-gutter-sm">
-                    <span className="inline-flex px-2 py-0.5 rounded-full bg-warning-container text-on-warning-container font-label text-[10px] uppercase">
-                      {String(r.evidence_status ?? r.status ?? "ASSUMED")}
-                    </span>
+                    {typeof r.calibrated === "boolean" ? (
+                      <span
+                        className={cn(
+                          "inline-flex px-2 py-0.5 rounded-full font-label text-[10px] uppercase",
+                          r.calibrated
+                            ? "bg-success-container text-on-success-container"
+                            : "bg-warning-container text-on-warning-container",
+                        )}
+                      >
+                        {r.calibrated ? "Calibrated" : "Not calibrated"}
+                        {typeof r.calibration_records === "number" ? ` · ${r.calibration_records} records` : ""}
+                      </span>
+                    ) : "—"}
                   </td>
                 </tr>
               ))}
-              {!isLoading && rows.length === 0 && (
-                <tr>
-                  <td colSpan={5} className="px-gutter-sm py-8 text-center text-outline text-body-sm">
-                    No ranked opportunities returned yet by <code>GET /opportunities</code>.
-                  </td>
-                </tr>
-              )}
-              {isLoading && (
-                <tr>
-                  <td colSpan={5} className="px-gutter-sm py-8 text-center text-outline text-body-sm">
-                    Loading opportunities…
-                  </td>
-                </tr>
-              )}
             </tbody>
           </table>
+          <ReadState
+            query={opportunities}
+            label="Opportunities"
+            empty={rows.length === 0 && <>No ranked opportunities returned yet by <code>GET /opportunities</code>.</>}
+            className="py-8 text-center"
+          />
         </div>
       </DeckCard>
 
@@ -314,22 +388,14 @@ export function IntelRankingsPanel() {
           </form>
           {audit.isError && <p role="alert" className="text-body-sm text-error">{describeActionFailure(audit.error)}</p>}
           {audit.data && (
-            <dl className="rounded bg-surface-container border border-outline-variant p-gutter-sm space-y-1 text-body-sm">
-              {renderKeyValues(audit.data).map(([k, v]) => (
-                <div key={k} className="flex justify-between gap-2">
-                  <dt className="text-outline font-mono text-[11px]">{k}</dt>
-                  <dd className="text-on-surface font-mono text-[11px] text-right truncate max-w-[180px]">{v}</dd>
-                </div>
-              ))}
-            </dl>
+            <KeyValues data={audit.data} className="rounded bg-surface-container border border-outline-variant p-gutter-sm" />
           )}
         </DeckCard>
 
         <DeckCard className="flex flex-col gap-gutter-xs">
           <span className="font-label text-[11px] uppercase text-outline">Macro Context</span>
-          <p className="font-mono text-mono-sm text-on-surface">
-            {macro ? JSON.stringify(macro).slice(0, 180) : "No macro telemetry reported yet."}
-          </p>
+          <KeyValues data={macro.data} />
+          <ReadState query={macro} label="Macro context" />
         </DeckCard>
       </aside>
     </section>
@@ -337,9 +403,10 @@ export function IntelRankingsPanel() {
 }
 
 export function SalesCampaignsPanel() {
-  const { data: campaignsData, isLoading } = useCampaigns();
-  const { data: portfolio } = usePortfolio();
-  const { data: alloc } = useCapitalAllocation();
+  const campaignsQuery = useCampaigns();
+  const campaignsData = campaignsQuery.data;
+  const portfolio = usePortfolio();
+  const alloc = useCapitalAllocation();
   const override = useCampaignOverride();
 
   const campaigns: Record<string, unknown>[] = Array.isArray(campaignsData)
@@ -414,7 +481,7 @@ export function SalesCampaignsPanel() {
                       <button
                         type="button"
                         disabled={override.isPending}
-                        onClick={() => override.mutate({ id, action: "kill" })}
+                        onClick={() => confirmCampaignAction("kill", id, () => override.mutate({ id, action: "kill" }))}
                         className="px-2 py-1 rounded bg-error-container text-on-error-container text-[11px]"
                       >
                         Stop
@@ -423,42 +490,27 @@ export function SalesCampaignsPanel() {
                   </tr>
                 );
               })}
-              {!isLoading && campaigns.length === 0 && (
-                <tr>
-                  <td colSpan={6} className="px-gutter-sm py-8 text-center text-outline text-body-sm">
-                    No campaign rows returned yet by <code>GET /campaigns</code>.
-                  </td>
-                </tr>
-              )}
             </tbody>
           </table>
+          <ReadState
+            query={campaignsQuery}
+            label="Campaigns"
+            empty={campaigns.length === 0 && <>No campaign rows returned yet by <code>GET /campaigns</code>.</>}
+            className="py-8 text-center"
+          />
         </div>
       </DeckCard>
 
       <aside className="lg:col-span-4 flex flex-col gap-gutter-md">
         <DeckCard className="flex flex-col gap-gutter-sm">
           <h3 className="font-title text-title-md text-on-surface">Portfolio Snapshot</h3>
-          <dl className="space-y-1 text-body-sm">
-            {renderKeyValues(portfolio).map(([k, v]) => (
-              <div key={k} className="flex justify-between gap-2">
-                <dt className="text-outline font-mono text-[11px]">{k}</dt>
-                <dd className="text-on-surface font-mono text-[11px] text-right truncate max-w-[180px]">{v}</dd>
-              </div>
-            ))}
-            {!portfolio && <p className="text-outline text-body-sm">No portfolio payload yet.</p>}
-          </dl>
+          <KeyValues data={portfolio.data} />
+          <ReadState query={portfolio} label="Portfolio" />
         </DeckCard>
         <DeckCard className="flex flex-col gap-gutter-sm">
           <h3 className="font-title text-title-md text-on-surface">Capital Allocation</h3>
-          <dl className="space-y-1 text-body-sm">
-            {renderKeyValues(alloc).map(([k, v]) => (
-              <div key={k} className="flex justify-between gap-2">
-                <dt className="text-outline font-mono text-[11px]">{k}</dt>
-                <dd className="text-on-surface font-mono text-[11px] text-right truncate max-w-[180px]">{v}</dd>
-              </div>
-            ))}
-            {!alloc && <p className="text-outline text-body-sm">No allocation payload yet.</p>}
-          </dl>
+          <KeyValues data={alloc.data} />
+          <ReadState query={alloc} label="Capital allocation" />
         </DeckCard>
       </aside>
     </section>
@@ -467,8 +519,9 @@ export function SalesCampaignsPanel() {
 
 export function InventoryEconomicsPanel() {
   const unitEcon = useUnitEconomics();
-  const { data: riskStatus } = useRiskStatus();
-  const { data: alertsData } = useAlerts();
+  const riskStatus = useRiskStatus();
+  const alertsQuery = useAlerts();
+  const alertsData = alertsQuery.data;
 
   const [product, setProduct] = useState("");
   const [cost, setCost] = useState("14.5");
@@ -573,14 +626,11 @@ export function InventoryEconomicsPanel() {
 
         {unitEcon.isError && <p role="alert" className="text-body-sm text-error">{describeActionFailure(unitEcon.error)}</p>}
         {unitEcon.data && (
-          <dl className="rounded bg-surface-container border border-outline-variant p-gutter-md grid grid-cols-1 sm:grid-cols-2 gap-2">
-            {renderKeyValues(unitEcon.data).map(([k, v]) => (
-              <div key={k} className="flex justify-between gap-2 border-b border-outline-variant/50 pb-1">
-                <dt className="text-outline font-mono text-[11px]">{k}</dt>
-                <dd className="text-on-surface font-mono text-[11px] text-right truncate max-w-[190px]">{v}</dd>
-              </div>
-            ))}
-          </dl>
+          <KeyValues
+            data={unitEcon.data}
+            className="rounded bg-surface-container border border-outline-variant p-gutter-md grid grid-cols-1 sm:grid-cols-2 gap-2 space-y-0"
+            rowClassName="border-b border-outline-variant/50 pb-1"
+          />
         )}
       </DeckCard>
 
@@ -593,15 +643,8 @@ export function InventoryEconomicsPanel() {
             </div>
             <Link to="/risk" className="font-mono text-mono-sm text-primary hover:underline">Open Risk →</Link>
           </div>
-          <dl className="space-y-1 text-body-sm">
-            {renderKeyValues(riskStatus).map(([k, v]) => (
-              <div key={k} className="flex justify-between gap-2">
-                <dt className="text-outline font-mono text-[11px]">{k}</dt>
-                <dd className="text-on-surface font-mono text-[11px] text-right truncate max-w-[180px]">{v}</dd>
-              </div>
-            ))}
-            {!riskStatus && <p className="text-outline text-body-sm">No risk status payload yet.</p>}
-          </dl>
+          <KeyValues data={riskStatus.data} />
+          <ReadState query={riskStatus} label="Risk status" />
         </DeckCard>
 
         <DeckCard className="flex flex-col gap-gutter-sm">
@@ -615,7 +658,7 @@ export function InventoryEconomicsPanel() {
                 {String(a.message ?? a.type ?? JSON.stringify(a)).slice(0, 140)}
               </div>
             ))}
-            {alerts.length === 0 && <p className="text-outline text-body-sm">No active alerts.</p>}
+            <ReadState query={alertsQuery} label="Alerts" empty={alerts.length === 0 && "No active alerts."} />
           </div>
         </DeckCard>
       </aside>
@@ -624,15 +667,17 @@ export function InventoryEconomicsPanel() {
 }
 
 export function AgentsApprovalsPanel() {
-  const { data: agentsData } = useAgents();
-  const { data: tasksData } = useRuntimeTasks();
+  const agents = useAgents();
+  const agentsData = agents.data;
+  const tasksQuery = useRuntimeTasks();
+  const tasksData = tasksQuery.data;
 
   const [actionType, setActionType] = useState<PermissionActionType>("launch_product");
   const [target, setTarget] = useState("");
   const [rationale, setRationale] = useState("");
   const [budgetCap, setBudgetCap] = useState("");
   const [requests, setRequests] = useState<PermissionRequestDraft[]>([]);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [copy, setCopy] = useState<{ id: string; ok: boolean } | null>(null);
 
   const tasks: Record<string, unknown>[] = Array.isArray(tasksData)
     ? tasksData
@@ -650,25 +695,20 @@ export function AgentsApprovalsPanel() {
           </div>
           <Link to="/runtime" className="font-mono text-mono-sm text-primary hover:underline">Runtime →</Link>
         </div>
-        <dl className="rounded bg-surface-container border border-outline-variant p-gutter-sm space-y-1">
-          {renderKeyValues(agentsData?.risk_status ?? agentsData).map(([k, v]) => (
-            <div key={k} className="flex justify-between gap-2">
-              <dt className="text-outline font-mono text-[11px]">{k}</dt>
-              <dd className="text-on-surface font-mono text-[11px] text-right truncate max-w-[200px]">{v}</dd>
-            </div>
-          ))}
-          {!agentsData && <p className="text-outline text-body-sm">No agent telemetry yet.</p>}
-        </dl>
+        <div className="rounded bg-surface-container border border-outline-variant p-gutter-sm space-y-1">
+          <KeyValues data={agentsData?.risk_status ?? agentsData} />
+          <ReadState query={agents} label="Agents" />
+        </div>
         <div className="space-y-1">
-          <span className="font-label text-[11px] uppercase text-outline">Active Runtime Tasks ({tasks.length})</span>
+          <span className="font-label text-[11px] uppercase text-outline">Runtime Tasks{tasksData && !reportedError(tasksData) ? ` (${tasks.length})` : ""}</span>
           <div className="space-y-1 max-h-[180px] overflow-auto">
             {tasks.slice(0, 8).map((t, i) => (
               <div key={i} className="rounded bg-surface-container border border-outline-variant px-3 py-2 flex justify-between gap-2 text-body-sm">
                 <span className="text-on-surface truncate">{String(t.name ?? t.task ?? t.id ?? `task-${i}`)}</span>
-                <span className="font-mono text-mono-sm text-primary shrink-0">{String(t.status ?? "—")}</span>
+                <span className="font-mono text-mono-sm text-primary shrink-0">{String(t.last_status ?? "—")}</span>
               </div>
             ))}
-            {tasks.length === 0 && <p className="text-outline text-body-sm">No runtime tasks queued.</p>}
+            <ReadState query={tasksQuery} label="Runtime tasks" empty={tasks.length === 0 && "No runtime tasks registered."} />
           </div>
         </div>
       </DeckCard>
@@ -775,14 +815,18 @@ export function AgentsApprovalsPanel() {
               <div className="flex gap-2 pt-1">
                 <button
                   type="button"
-                  onClick={() => {
-                    void navigator.clipboard?.writeText(JSON.stringify(r, null, 2));
-                    setCopiedId(r.id);
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(JSON.stringify(r, null, 2));
+                      setCopy({ id: r.id, ok: true });
+                    } catch {
+                      setCopy({ id: r.id, ok: false }); // blocked, or no clipboard on this page
+                    }
                   }}
                   className="inline-flex items-center gap-1 px-2 py-1 rounded bg-surface-container-high border border-outline-variant text-[11px] text-on-surface"
                 >
-                  {copiedId === r.id ? <CheckCircle2 size={12} /> : <ClipboardCopy size={12} />}
-                  {copiedId === r.id ? "Copied" : "Copy JSON"}
+                  {copy?.id === r.id && copy.ok ? <CheckCircle2 size={12} /> : <ClipboardCopy size={12} />}
+                  {copy?.id !== r.id ? "Copy JSON" : copy.ok ? "Copied" : "Copy failed"}
                 </button>
                 <button
                   type="button"
@@ -807,7 +851,7 @@ export function AgentsApprovalsPanel() {
 export function BrandPomelliPanel() {
   const creativeGrowth = useCreativeGrowth();
   const [brandName, setBrandName] = useState("MarketOS");
-  const [sourceUrl, setSourceUrl] = useState("https://labs.google.com/pomelli/website/bS8xQzYDZ0Re4gYs8Ph_IC");
+  const [sourceUrl, setSourceUrl] = useState("");
   const [voiceSummary, setVoiceSummary] = useState("");
   const [targetAudience, setTargetAudience] = useState("");
   const [paletteHex, setPaletteHex] = useState("#13121B, #4F46E5, #34D399");
@@ -871,6 +915,7 @@ export function BrandPomelliPanel() {
             <input
               value={sourceUrl}
               onChange={(e) => setSourceUrl(e.target.value)}
+              placeholder="Link to your Pomelli brand page"
               className="rounded bg-surface-container border border-outline-variant px-3 py-2 text-body-sm font-mono text-on-surface"
             />
           </label>
@@ -974,14 +1019,7 @@ export function BrandPomelliPanel() {
           <p role="alert" className="text-body-sm text-error">{describeActionFailure(creativeGrowth.error)}</p>
         )}
         {creativeGrowth.data && (
-          <dl className="rounded bg-surface-container border border-outline-variant p-gutter-sm space-y-1 text-body-sm">
-            {renderKeyValues(creativeGrowth.data).map(([k, v]) => (
-              <div key={k} className="flex justify-between gap-2">
-                <dt className="text-outline font-mono text-[11px]">{k}</dt>
-                <dd className="text-on-surface font-mono text-[11px] text-right truncate max-w-[180px]">{v}</dd>
-              </div>
-            ))}
-          </dl>
+          <KeyValues data={creativeGrowth.data} className="rounded bg-surface-container border border-outline-variant p-gutter-sm" />
         )}
         <div className="pt-2 border-t border-outline-variant flex gap-3 text-mono-sm font-mono">
           <Link to="/creatives" className="text-primary hover:underline">Creatives →</Link>
