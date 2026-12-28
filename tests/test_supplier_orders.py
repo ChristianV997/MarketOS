@@ -267,7 +267,7 @@ class TestCJOrderIdempotency:
                 pass
 
             def json(self):
-                return {"data": {"list": [{"orderId": "cj_existing_1"}]}}
+                return {"data": {"list": [{"orderId": "cj_existing_1", "orderNum": "order_1"}]}}
 
         monkeypatch.setattr("requests.get", lambda *a, **kw: _ExistingResponse())
         monkeypatch.setattr("requests.post",
@@ -310,7 +310,7 @@ class TestCJOrderIdempotency:
         assert result["status"] == "ok"
         assert result["supplier_order_id"] == "cj_new_1"
 
-    def test_lookup_failure_falls_through_to_create(self, monkeypatch):
+    def test_lookup_failure_creates_nothing_and_asks_for_a_retry(self, monkeypatch):
         monkeypatch.setenv("SUPPLIER_ORDERS_DRY_RUN", "false")
         monkeypatch.setenv("CJ_API_KEY", "fake")
         monkeypatch.setenv("CJ_EMAIL", "ops@example.com")
@@ -330,6 +330,5 @@ class TestCJOrderIdempotency:
         monkeypatch.setattr("requests.post", lambda *a, **kw: _CreatedResponse())
 
         client = CJDropshippingClient()
-        result = client._live_place_order(_order("order_3"))
-        assert result["status"] == "ok"
-        assert result["supplier_order_id"] == "cj_new_2"
+        with pytest.raises(sup_mod.ExistingOrderLookupError):  # place_order turns it into "retry"
+            client._live_place_order(_order("order_3"))

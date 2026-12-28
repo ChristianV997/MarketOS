@@ -41,6 +41,10 @@ _MIN_RELIABILITY = float(os.getenv("SUPPLIER_MIN_RELIABILITY", "0.7"))
 _ORDERS_DRY_RUN = os.getenv("SUPPLIER_ORDERS_DRY_RUN", "true").lower() != "false"
 
 
+class ExistingOrderLookupError(RuntimeError):
+    """The supplier could not say whether it already has this order, so none was created."""
+
+
 @dataclass
 class SupplierQuote:
     """One supplier's offer for a product."""
@@ -144,11 +148,17 @@ class SupplierClient:
         dry-run flag) — deterministic id derived from our own order_id so
         placement is idempotent (a retry after a crash mid-place resolves
         to the same supplier_order_id rather than double-ordering).
+        status "retry": nothing was ordered, and asking again later is safe.
         """
         if _ORDERS_DRY_RUN or not self.is_configured():
             return self._dry_place_order(order)
         try:
             return self._live_place_order(order)
+        except ExistingOrderLookupError as exc:
+            _log.warning("supplier_existing_order_lookup_failed supplier=%s order=%s error=%s",
+                        self.name, order.get("order_id", ""), exc)
+            return {"status": "retry", "supplier_order_id": "",
+                   "error": f"existing_order_lookup_failed: {exc}", "dry_run": False}
         except Exception as exc:
             _log.warning("supplier_place_order_failed supplier=%s order=%s error=%s",
                         self.name, order.get("order_id", ""), exc)
@@ -158,7 +168,9 @@ class SupplierClient:
     def order_status(self, supplier_order_id: str) -> dict:
         """Poll fulfillment status for a previously-placed order.
 
-        Returns {status: placed|shipped|delivered|failed, tracking?}. Dry
+        Returns {status: placed|shipped|delivered|failed|unknown, tracking?}.
+        A lookup that failed is "unknown" with an error, never "failed": it
+        says nothing about the order. Dry
         ids always resolve to a stable, deterministic status so shadow-mode
         rehearsals can exercise the full state machine without a real
         supplier ever being called.
@@ -170,7 +182,7 @@ class SupplierClient:
         except Exception as exc:
             _log.warning("supplier_order_status_failed supplier=%s id=%s error=%s",
                         self.name, supplier_order_id, exc)
-            return {"status": "failed", "error": str(exc)}
+            return {"status": "unknown", "error": str(exc) or type(exc).__name__}
 
     def _dry_place_order(self, order: dict) -> dict:
         order_id = str(order.get("order_id", ""))
@@ -289,6 +301,11 @@ class _CJTokenManager:
 
 
 _cj_token_manager = _CJTokenManager()
+
+
+_CJ_ORDER_LIST_PAGE_SIZE = 50
+_CJ_ORDER_LIST_MAX_PAGES = 40
+_CJ_PAGE_INTERVAL_S = 1.1  # CJ allows entry-level accounts one request per second
 
 
 class CJDropshippingClient(SupplierClient):
@@ -432,28 +449,45 @@ class CJDropshippingClient(SupplierClient):
         )
 
     def _find_existing_order(self, order_number: str) -> str:
-        """Best-effort idempotency check: look up whether *order_number*
-        (our own order_id, sent as CJ's orderNumber) already has a CJ
-        order before creating a new one — a retry after a timed-out
-        create call must not risk placing a second physical order for the
-        same customer. Returns the existing CJ orderId, or "" if none is
-        found (including on any lookup failure — a failed check falls
-        through to a normal create call, same as before this existed)."""
+        """Look up whether *order_number* (our own order_id, sent as CJ's
+        orderNumber) already has a CJ order before creating a new one — a
+        retry after a timed-out create call must not risk placing a second
+        physical order for the same customer. Returns the existing CJ
+        orderId, or "" if CJ's whole order list was read without finding it.
+
+        CJ documents no order-number filter for this list, so every page is
+        read and only an exact match counts. Raises ExistingOrderLookupError
+        when the list can't be read to its end or its rows carry no number."""
         import requests
-        try:
-            resp = requests.get(
-                "https://developers.cjdropshipping.com/api2.0/v1/shopping/order/list",
-                headers={"CJ-Access-Token": _cj_token_manager.access_token()},
-                params={"orderNumber": order_number, "pageSize": 1},
-                timeout=15,
-            )
-            resp.raise_for_status()
-            rows = resp.json().get("data", {}).get("list", [])
-            if rows:
-                return str(rows[0].get("orderId", ""))
-        except Exception as exc:
-            _log.debug("cj_existing_order_lookup_failed order_number=%s error=%s",
-                      order_number, exc)
+        seen = 0
+        for page in range(1, _CJ_ORDER_LIST_MAX_PAGES + 1):
+            if page > 1:
+                time.sleep(_CJ_PAGE_INTERVAL_S)
+            try:
+                resp = requests.get(
+                    "https://developers.cjdropshipping.com/api2.0/v1/shopping/order/list",
+                    headers={"CJ-Access-Token": _cj_token_manager.access_token()},
+                    params={"orderNumber": order_number, "pageNum": page,
+                            "pageSize": _CJ_ORDER_LIST_PAGE_SIZE},
+                    timeout=15,
+                )
+                resp.raise_for_status()
+                data = resp.json()["data"]
+                rows = data["list"] or []
+                for row in rows:
+                    if "orderNum" not in row and "orderNumber" not in row:
+                        raise ValueError("order list rows have no order number")
+                    if order_number in (row.get("orderNum"), row.get("orderNumber")):
+                        return str(row["orderId"])
+                seen += len(rows)
+                # Without a total, only an empty page is the end: CJ may cap the page size.
+                done = not rows or seen >= int(data.get("total") or seen + 1)
+            except Exception as exc:
+                raise ExistingOrderLookupError(str(exc) or type(exc).__name__) from exc
+            if done:
+                break
+        else:
+            raise ExistingOrderLookupError(f"order list longer than {seen} orders")
         return ""
 
     def _live_place_order(self, order: dict) -> dict:

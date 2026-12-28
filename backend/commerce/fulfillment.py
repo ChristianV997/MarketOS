@@ -24,11 +24,12 @@ from typing import Any
 _log = logging.getLogger(__name__)
 
 # After this many consecutive poll_placed_orders() errors for the same
-# order, stop polling silently and escalate to FAILED (which retry_failed_orders
-# then picks up) instead of stalling in PLACED forever with no signal.
+# order, stop polling silently and escalate to FAILED, which raises an alert,
+# instead of stalling in PLACED forever with no signal.
 _MAX_POLL_FAILURES = int(os.getenv("FULFILLMENT_POLL_FAILURE_LIMIT", "5"))
 # Cap on FAILED->PLACED retry attempts before an order is left FAILED for
-# good (surfaced via the Tier 3 supplier_placement_failures alert).
+# good. Also the number of placement attempts after which an order that is
+# still waiting raises an alert.
 _MAX_FULFILLMENT_ATTEMPTS = int(os.getenv("FULFILLMENT_MAX_ATTEMPTS", "3"))
 
 
@@ -91,6 +92,22 @@ def _journal_workflow(workflow_id: str, event: str, **data) -> None:
                     workflow_id, event, exc_info=True)
 
 
+def _fail_order(order: Any, reason: str) -> None:
+    """Mark a paid order FAILED and tell a person: nothing retries it."""
+    from backend.data.repositories.order_repository import order_repository
+    from backend.monitoring.alerts import raise_alert
+
+    order_repository.update_fulfillment(order.order_id, "FAILED")
+    current = order_repository.get_order(order.order_id) or order
+    if current.fulfillment_status != "FAILED":  # refunded or delivered meanwhile
+        return
+    placed = f" (supplier order {current.supplier_order_id})" if current.supplier_order_id else ""
+    raise_alert(f"paid_order_failed:{order.order_id}",
+                f"Paid order {order.order_id}{placed} for {order.product_id}, {order.amount:.2f} {order.currency}, "
+                f"failed: {reason}. It is not retried. Check it at the supplier, then ship or refund it.",
+                order_id=order.order_id, reason=reason)
+
+
 def _place_one_order(order: Any) -> dict[str, Any]:
     """Route + place a single RECEIVED order. Returns a result dict; never raises."""
     from backend.data.repositories.order_repository import order_repository
@@ -106,10 +123,10 @@ def _place_one_order(order: Any) -> dict[str, Any]:
         _journal_workflow(workflow_id, "workflow_failed",
                           order_id=order.order_id, reason="no_supplier_bound")
         if _live():
-            order_repository.update_fulfillment(order.order_id, "FAILED")
+            _fail_order(order, "no_supplier_bound")
         return {"order_id": order.order_id, "status": "no_supplier"}
 
-    order_repository.increment_fulfillment_attempts(order.order_id)
+    attempts = order_repository.increment_fulfillment_attempts(order.order_id)
 
     from backend.commerce.catalog import product_catalog
     entry = product_catalog.get(order.product_id)
@@ -161,6 +178,9 @@ def _place_one_order(order: Any) -> dict[str, Any]:
                                   order_id=order.order_id, supplier=client.name,
                                   supplier_order_id=result["supplier_order_id"],
                                   reason="order_changed_while_placing", state=state)
+                if not result.get("dry_run"):
+                    from backend.commerce.orders import alert_cancel_at_supplier
+                    alert_cancel_at_supplier(order.order_id, client.name, result["supplier_order_id"])
                 return {"order_id": order.order_id, "status": "placed_after_change", "state": state,
                         "supplier": client.name, "live": live}
         return {"order_id": order.order_id, "status": "placed",
@@ -171,8 +191,17 @@ def _place_one_order(order: Any) -> dict[str, Any]:
                       error=result.get("error", ""))
     _journal_workflow(workflow_id, "workflow_failed",
                       order_id=order.order_id, reason=result.get("error", ""))
+    if result.get("status") == "retry":
+        # Nothing was ordered: the order stays as it is and the next run tries again.
+        if attempts == _MAX_FULFILLMENT_ATTEMPTS:
+            from backend.monitoring.alerts import raise_alert
+            raise_alert(f"paid_order_waiting:{order.order_id}",
+                        f"Paid order {order.order_id} could not be placed in {attempts} attempts and is still "
+                        f"being tried: {result.get('error', '')}",
+                        order_id=order.order_id, reason=result.get("error", ""))
+        return {"order_id": order.order_id, "status": "retry", "error": result.get("error", "")}
     if live:
-        order_repository.update_fulfillment(order.order_id, "FAILED")
+        _fail_order(order, result.get("error", ""))
     return {"order_id": order.order_id, "status": "failed",
            "error": result.get("error", "")}
 
@@ -194,12 +223,10 @@ def process_new_orders(limit: int = 50) -> dict[str, Any]:
 
 
 def retry_failed_orders(limit: int = 50, max_attempts: int = _MAX_FULFILLMENT_ATTEMPTS) -> dict[str, Any]:
-    """Re-attempt placement for FAILED orders — the state machine has always
-    allowed FAILED->PLACED, but nothing called it, so an order that failed
-    routing/placement (transient supplier error, brief no-supplier-bound
-    window) was stranded forever. Capped by fulfillment_attempts so a
-    permanently broken order doesn't retry indefinitely; orders at the cap
-    are left FAILED and surface via the supplier_placement_failures alert."""
+    """Re-attempt placement for FAILED orders. Nothing calls this by itself:
+    a FAILED order raises an alert and a person decides, because it may already
+    exist at the supplier. Capped by fulfillment_attempts so a permanently
+    broken order doesn't retry indefinitely."""
     from backend.data.repositories.order_repository import order_repository
 
     orders = order_repository.orders_by_status("FAILED", limit=limit)
@@ -243,6 +270,8 @@ def poll_placed_orders(limit: int = 50) -> dict[str, Any]:
             continue
         try:
             status = client.order_status(order.supplier_order_id)
+            if status.get("status") == "unknown" and status.get("error"):
+                raise RuntimeError(status["error"])
         except Exception as exc:
             failures = order_repository.increment_poll_failures(order.order_id)
             _log.warning("supplier_status_poll_failed order=%s supplier=%s "
@@ -251,9 +280,8 @@ def poll_placed_orders(limit: int = 50) -> dict[str, Any]:
             if failures >= _MAX_POLL_FAILURES:
                 # Repeated polling errors are indistinguishable from a
                 # genuinely stuck order — stop stalling silently in PLACED
-                # and let retry_failed_orders() (and the Tier 3 alert) take
-                # over rather than nothing ever noticing.
-                order_repository.update_fulfillment(order.order_id, "FAILED")
+                # and tell a person.
+                _fail_order(order, f"supplier status unavailable {failures} times in a row: {exc}")
                 _feed_supplier_reliability(order, delivered=False)
                 escalated += 1
             continue
@@ -270,7 +298,7 @@ def poll_placed_orders(limit: int = 50) -> dict[str, Any]:
             advanced += 1
             _feed_supplier_reliability(order, delivered=True)
         elif mapped == "failed":
-            order_repository.update_fulfillment(order.order_id, "FAILED")
+            _fail_order(order, "the supplier reports it cancelled or failed")
             advanced += 1
             _feed_supplier_reliability(order, delivered=False)
         elif mapped == "unknown":
