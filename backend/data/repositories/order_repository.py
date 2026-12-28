@@ -19,7 +19,7 @@ import json
 import logging
 import sqlite3
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 _log = logging.getLogger(__name__)
@@ -97,6 +97,10 @@ class CommerceOrder:
             self.updated_at = now
 
 
+# How long a create request is treated as possibly still on its way.
+CREATE_CLAIM_S = 600
+
+
 class OrderRepository:
     """Customers + commerce orders + webhook dedupe, in data/marketos.db."""
 
@@ -141,7 +145,8 @@ class OrderRepository:
                     created_at TEXT,
                     updated_at TEXT,
                     shipping_json TEXT,
-                    create_sent INTEGER DEFAULT 0
+                    create_sent INTEGER DEFAULT 0,
+                    create_sent_at TEXT
                 )
             """)
             conn.execute("""
@@ -169,6 +174,7 @@ class OrderRepository:
             ("poll_failures", "INTEGER DEFAULT 0"),
             ("shipping_json", "TEXT"),
             ("create_sent", "INTEGER DEFAULT 0"),
+            ("create_sent_at", "TEXT"),
         ):
             if column not in existing:
                 conn.execute(f"ALTER TABLE commerce_orders ADD COLUMN {column} {ddl}")
@@ -373,16 +379,32 @@ class OrderRepository:
             conn.close()
 
     def mark_create_sent(self, order_id: str) -> bool:
-        """Record that a create request is about to go to the supplier. False if
-        one already was, so two processes can't both send the first."""
+        """Claim the right to send a create request to the supplier, and record
+        that one may have gone out. False while another claim is recent: that
+        request may still be on its way, so the supplier's list can't be trusted yet."""
+        now = datetime.now(timezone.utc)
+        cutoff = (now - timedelta(seconds=CREATE_CLAIM_S)).isoformat()
         conn = self._connect()
         try:
             cursor = conn.execute(
-                "UPDATE commerce_orders SET create_sent = 1 WHERE order_id = ? AND create_sent = 0",
-                (order_id,),
+                "UPDATE commerce_orders SET create_sent = 1, create_sent_at = ? WHERE order_id = ? "
+                "AND (create_sent = 0 OR create_sent_at IS NULL OR create_sent_at < ?)",
+                (now.isoformat(), order_id, cutoff),
             )
             conn.commit()
             return cursor.rowcount == 1
+        finally:
+            conn.close()
+
+    def release_create_claim(self, order_id: str) -> None:
+        """The supplier turned the request away, so nothing was sent."""
+        conn = self._connect()
+        try:
+            conn.execute(
+                "UPDATE commerce_orders SET create_sent = 0, create_sent_at = NULL WHERE order_id = ?",
+                (order_id,),
+            )
+            conn.commit()
         finally:
             conn.close()
 

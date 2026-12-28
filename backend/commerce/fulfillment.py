@@ -23,9 +23,8 @@ from typing import Any
 
 _log = logging.getLogger(__name__)
 
-# After this many consecutive poll_placed_orders() errors for the same
-# order, stop polling silently and escalate to FAILED, which raises an alert,
-# instead of stalling in PLACED forever with no signal.
+# After this many consecutive poll_placed_orders() errors for the same order,
+# raise an alert. The order stays PLACED and is still polled.
 _MAX_POLL_FAILURES = int(os.getenv("FULFILLMENT_POLL_FAILURE_LIMIT", "5"))
 # Cap on FAILED->PLACED retry attempts before an order is left FAILED for
 # good. Also the number of placement attempts after which an order that is
@@ -109,6 +108,24 @@ def _fail_order(order: Any, reason: str) -> None:
                 order_id=order.order_id, reason=reason)
 
 
+def _alert_if_it_will_not_ship(order: Any, supplier_name: str, result: dict[str, Any]) -> None:
+    """A test order, or one the supplier has not been paid for, sits in PLACED
+    and looks healthy while the customer gets nothing."""
+    if result.get("sandbox"):
+        why = "it is a sandbox order, so nothing will ship. Set CJ_ORDER_SANDBOX=false and order it by hand"
+    elif result.get("paid") is False:
+        why = "the supplier has not been paid for it. Pay it in the supplier's dashboard"
+    else:
+        return
+    from backend.monitoring.alerts import raise_alert
+
+    raise_alert(f"supplier_order_will_not_ship:{order.order_id}",
+                f"Paid order {order.order_id} was created at {supplier_name} as "
+                f"{result['supplier_order_id']}, but {why}.",
+                order_id=order.order_id, supplier=supplier_name,
+                supplier_order_id=result["supplier_order_id"])
+
+
 def _place_one_order(order: Any) -> dict[str, Any]:
     """Route + place a single RECEIVED order. Returns a result dict; never raises."""
     from backend.data.repositories.order_repository import order_repository
@@ -156,8 +173,8 @@ def _place_one_order(order: Any) -> dict[str, Any]:
         latest = order_repository.get_order(order.order_id)
         if latest is None or latest.fulfillment_status != order.fulfillment_status:
             return "order_changed"
-        if not order_repository.mark_create_sent(order.order_id) and not order.create_sent:
-            return "another_process_is_sending_it"
+        if not order_repository.mark_create_sent(order.order_id):
+            return "an_earlier_create_may_still_be_on_its_way"
         sent.append(True)
         return ""
 
@@ -165,6 +182,8 @@ def _place_one_order(order: Any) -> dict[str, Any]:
     supplier_order["before_create"] = before_create
     result = client.place_order(supplier_order)
     live = _live()
+    if result.get("rejected") and sent and not order.create_sent:
+        order_repository.release_create_claim(order.order_id)
     held = bool(result.get("held"))  # by the kill switch: not an attempt
     attempts = order.fulfillment_attempts if held else order_repository.increment_fulfillment_attempts(order.order_id)
 
@@ -208,6 +227,8 @@ def _place_one_order(order: Any) -> dict[str, Any]:
                     alert_cancel_at_supplier(order.order_id, client.name, result["supplier_order_id"])
                 return {"order_id": order.order_id, "status": "placed_after_change", "state": state,
                         "supplier": client.name, "live": live}
+        if live and not result.get("dry_run"):
+            _alert_if_it_will_not_ship(order, client.name, result)
         return {"order_id": order.order_id, "status": "placed",
                "supplier": client.name, "live": live}
 
@@ -314,12 +335,15 @@ def poll_placed_orders(limit: int = 50) -> dict[str, Any]:
             _log.warning("supplier_status_poll_failed order=%s supplier=%s "
                         "consecutive_failures=%d error=%s",
                         order.order_id, order.supplier_name, failures, exc)
-            if failures >= _MAX_POLL_FAILURES:
-                # Repeated polling errors are indistinguishable from a
-                # genuinely stuck order — stop stalling silently in PLACED
-                # and tell a person.
-                _fail_order(order, f"supplier status unavailable {failures} times in a row: {exc}")
-                _feed_supplier_reliability(order, delivered=False)
+            if failures == _MAX_POLL_FAILURES:
+                # Tell a person once, but keep asking: an outage at the supplier
+                # says nothing about the order, which may still ship.
+                from backend.monitoring.alerts import raise_alert
+                raise_alert(f"supplier_status_unavailable:{order.order_id}",
+                            f"The status of paid order {order.order_id} ({order.supplier_name} order "
+                            f"{order.supplier_order_id}) could not be read {failures} times in a row: {exc}. "
+                            f"It is still being checked. Look at it at the supplier.",
+                            order_id=order.order_id, reason=str(exc))
                 escalated += 1
             continue
 

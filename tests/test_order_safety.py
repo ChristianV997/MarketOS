@@ -6,6 +6,7 @@ import hmac
 import json
 import sqlite3
 import time
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -84,6 +85,14 @@ def checkout(**changes):
             "shipping_details": {"name": "Ana", "address": US}, **changes}
 
 
+def earlier_create(repository, order_id="cs_1", seconds_ago=3600):
+    """A create request for this order went out a while ago."""
+    repository.mark_create_sent(order_id)
+    sent_at = (datetime.now(timezone.utc) - timedelta(seconds=seconds_ago)).isoformat()
+    with sqlite3.connect(repository.db_path) as connection:
+        connection.execute("UPDATE commerce_orders SET create_sent_at = ? WHERE order_id = ?", (sent_at, order_id))
+
+
 def revenue(tmp_path):
     with sqlite3.connect(tmp_path / "roas.db") as connection:
         return round(connection.execute("SELECT COALESCE(SUM(total_price), 0) FROM orders").fetchone()[0], 2)
@@ -122,6 +131,8 @@ def cj(monkeypatch):
                 return self.reply({"orderId": "cj_new"})
             return self.reply(None)
 
+    monkeypatch.setenv("CJ_ORDER_SANDBOX", "false")  # set up for real orders, paid from the balance
+    monkeypatch.setenv("CJ_PAY_TYPE", "2")
     fake = CJ()
     fake.orders, fake.created = [], []
     monkeypatch.setattr("requests.get", fake.get)
@@ -181,10 +192,13 @@ def test_a_status_timeout_uses_the_failure_tolerance(paid, cj, alerts):
     poll_placed_orders()
     assert paid.get_order("cs_1").poll_failures == 0 and alerts() == []
     cj.down = True
-    for _ in range(5):
+    for _ in range(8):
         poll_placed_orders()
-    assert paid.get_order("cs_1").fulfillment_status == "FAILED"
-    assert [alert["key"] for alert in alerts()] == ["paid_order_failed:cs_1"]
+    assert paid.get_order("cs_1").fulfillment_status == "PLACED"  # the order may still ship
+    assert [alert["key"] for alert in alerts()] == ["supplier_status_unavailable:cs_1"]
+    cj.down, cj.detail = False, {"orderStatus": "SHIPPED"}
+    poll_placed_orders()
+    assert paid.get_order("cs_1").fulfillment_status == "SHIPPED"
 
 
 def test_an_error_reply_to_a_status_lookup_counts_as_a_failure(paid, cj):
@@ -197,7 +211,7 @@ def test_an_error_reply_to_a_status_lookup_counts_as_a_failure(paid, cj):
 # ── 5. never two shipments for one order ─────────────────────────────────
 
 def test_another_customers_order_is_not_taken_for_this_one(paid, cj):
-    paid.mark_create_sent("cs_1")
+    earlier_create(paid)
     cj.orders = [{"orderId": "cj_other", "orderNum": "cs_other"}]
     process_new_orders()
     assert [order["orderNumber"] for order in cj.created] == ["cs_1"]
@@ -206,7 +220,7 @@ def test_another_customers_order_is_not_taken_for_this_one(paid, cj):
 
 @pytest.mark.parametrize("page_cap", [100, 10])
 def test_the_existing_order_is_found_past_the_first_page(paid, cj, page_cap):
-    paid.mark_create_sent("cs_1")
+    earlier_create(paid)
     cj.page_cap = page_cap
     cj.orders = [{"orderId": f"cj_{n}", "orderNum": f"cs_other_{n}"} for n in range(120)]
     cj.orders.append({"orderId": "cj_mine", "orderNum": "cs_1"})
@@ -215,7 +229,7 @@ def test_the_existing_order_is_found_past_the_first_page(paid, cj, page_cap):
 
 
 def test_nothing_is_created_while_the_duplicate_check_fails_and_it_is_tried_again(paid, cj, alerts):
-    paid.mark_create_sent("cs_1")
+    earlier_create(paid)
     cj.down = True
     for _ in range(4):
         assert process_new_orders()["results"][0]["status"] == "retry"
@@ -228,7 +242,7 @@ def test_nothing_is_created_while_the_duplicate_check_fails_and_it_is_tried_agai
 
 @pytest.mark.parametrize("data", [None, {"total": 1, "list": [{"orderId": "cj_unnumbered"}]}])
 def test_an_unreadable_order_list_is_not_an_empty_one(paid, cj, monkeypatch, data):
-    paid.mark_create_sent("cs_1")
+    earlier_create(paid)
     monkeypatch.setattr("requests.get", lambda *a, **k: cj.reply(data, result=False))
     assert process_new_orders()["results"][0]["status"] == "retry" and cj.created == []
 
@@ -285,7 +299,9 @@ def test_a_refund_while_the_order_is_being_placed_is_noticed(paid, stripe, cj, a
     monkeypatch.setattr(suppliers.CJDropshippingClient, "_live_place_order", refunded_meanwhile)
     process_new_orders()
     assert paid.get_order("cs_1").fulfillment_status == "REFUNDED"
-    assert [alert["key"] for alert in alerts()] == ["cancel_at_supplier:cs_1"] and "cj_new" in alerts()[0]["message"]
+    # First that one may exist, then, once the supplier answers, which one to cancel.
+    assert [alert["key"] for alert in alerts()] == ["cancel_at_supplier:cs_1"] * 2
+    assert "cj_new" in alerts()[1]["message"]
 
 
 
@@ -383,7 +399,7 @@ def during_the_lookup(cj, monkeypatch, act):
 
 @pytest.mark.parametrize("meanwhile", ["refund", "kill_switch"])
 def test_refund_or_halt_during_the_lookup_stops_the_create(paid, stripe, cj, monkeypatch, meanwhile):
-    paid.mark_create_sent("cs_1")  # an earlier create may have gone out, so CJ's list is read
+    earlier_create(paid)  # an earlier create may have gone out, so CJ's list is read
     during_the_lookup(cj, monkeypatch, {"refund": lambda: refund(stripe, 4000),
                                         "kill_switch": lambda: monkeypatch.setenv("MARKETOS_KILL_SWITCH", "1")}
                       [meanwhile])
@@ -408,7 +424,7 @@ def test_a_create_that_timed_out_is_not_sent_again(paid, cj, alerts, monkeypatch
 
 
 def test_an_empty_page_short_of_the_total_is_not_read_as_missing(paid, cj, monkeypatch):
-    paid.mark_create_sent("cs_1")
+    earlier_create(paid)
     monkeypatch.setattr("requests.get", lambda url, params=None, **_: cj.reply({"total": 7, "list": []}))
     process_new_orders()
     assert not cj.created and paid.get_order("cs_1").fulfillment_status == "RECEIVED"
@@ -445,3 +461,121 @@ def test_a_repaired_order_keeps_its_own_date(repo, state, monkeypatch):
     with sqlite3.connect(orders._get_roas_repo().db_path) as ledger:
         (created,), = ledger.execute("SELECT created_at FROM orders WHERE id = 'cs_old'").fetchall()
     assert created.startswith("2026-11-01")
+
+
+# ── 7. what a second review reproduced ───────────────────────────────────
+
+def on_create(cj, monkeypatch, act):
+    """Run *act* while the create request is being sent, then answer as *act* says."""
+    post = cj.post
+
+    def acting(url, json=None, **kwargs):
+        if "createOrder" in url:
+            cj.created.append(json)
+            return act()
+        return post(url, json, **kwargs)
+
+    monkeypatch.setattr("requests.post", acting)
+
+
+def test_a_second_process_during_a_create_does_not_send_another(paid, cj, monkeypatch):
+    def second_process():
+        process_new_orders()  # CJ does not list the first request yet
+        return cj.reply({"orderId": "cj_new"})
+
+    on_create(cj, monkeypatch, second_process)
+    process_new_orders()
+    assert len(cj.created) == 1 and paid.get_order("cs_1").supplier_order_id == "cj_new"
+
+
+def test_after_a_restart_mid_create_it_waits_before_sending_again(paid, cj):
+    paid.mark_create_sent("cs_1")  # the process died with the request on its way
+    assert process_new_orders()["results"][0]["status"] == "retry" and cj.created == []
+    earlier_create(paid, seconds_ago=0)
+    with sqlite3.connect(paid.db_path) as connection:
+        connection.execute("UPDATE commerce_orders SET create_sent_at = ?",
+                           ((datetime.now(timezone.utc) - timedelta(seconds=601)).isoformat(),))
+    process_new_orders()
+    assert len(cj.created) == 1 and paid.get_order("cs_1").fulfillment_status == "PLACED"
+
+
+def test_a_failed_login_keeps_the_order_for_later(paid, cj, alerts, monkeypatch):
+    def refuse():
+        raise TimeoutError("login timed out")
+
+    monkeypatch.setattr(suppliers._cj_token_manager, "access_token", refuse)
+    assert process_new_orders()["results"][0]["status"] == "retry"
+    assert paid.get_order("cs_1").fulfillment_status == "RECEIVED" and not paid.get_order("cs_1").create_sent
+    monkeypatch.setattr(suppliers._cj_token_manager, "access_token", lambda: "fake")
+    process_new_orders()
+    assert len(cj.created) == 1 and paid.get_order("cs_1").fulfillment_status == "PLACED"
+
+
+@pytest.mark.parametrize("code", [1600200, 1600201, 16900500])
+def test_a_create_that_cj_turns_away_is_tried_again(paid, cj, monkeypatch, code):
+    answers = [{"code": code, "result": False, "data": None}, {"code": 200, "result": True,
+                                                              "data": {"orderId": "cj_new"}}]
+
+    def answer():
+        response = cj.reply(None)
+        body = answers.pop(0)
+        response.json = lambda: body
+        return response
+
+    on_create(cj, monkeypatch, answer)
+    assert process_new_orders()["results"][0]["status"] == "retry"
+    assert paid.get_order("cs_1").fulfillment_status == "RECEIVED" and not paid.get_order("cs_1").create_sent
+    process_new_orders()
+    assert paid.get_order("cs_1").fulfillment_status == "PLACED"
+
+
+@pytest.mark.parametrize("lookup", ["variant/query", "freightCalculate"])
+def test_a_lookup_that_times_out_before_the_create_does_not_fail_the_order(paid, cj, monkeypatch, lookup):
+    for name, real in (("get", cj.get), ("post", cj.post)):
+        def flaky(url, *args, _real=real, **kwargs):
+            if lookup in url:
+                raise TimeoutError("read timed out")
+            return _real(url, *args, **kwargs)
+
+        monkeypatch.setattr(f"requests.{name}", flaky)
+    monkeypatch.delenv("CJ_DEFAULT_LOGISTIC_NAME", raising=False)
+    assert process_new_orders()["results"][0]["status"] == "retry"
+    assert cj.created == [] and paid.get_order("cs_1").fulfillment_status == "RECEIVED"
+
+
+def test_an_order_cj_says_it_already_has_is_recorded(paid, cj, monkeypatch):
+    def exists():
+        cj.orders = [{"orderId": "cj_mine", "orderNum": "cs_1"}]
+        response = cj.reply(None)
+        response.json = lambda: {"code": 1603003, "result": False, "data": None}
+        return response
+
+    on_create(cj, monkeypatch, exists)
+    process_new_orders()
+    assert paid.get_order("cs_1").supplier_order_id == "cj_mine"
+    assert paid.get_order("cs_1").fulfillment_status == "PLACED"
+
+
+def test_a_refund_after_an_unanswered_create_says_to_check_the_supplier(paid, stripe, cj, alerts):
+    paid.mark_create_sent("cs_1")  # the process died with the request on its way
+    refund(stripe, 4000)
+    [alert] = [a for a in alerts() if a["key"] == "cancel_at_supplier:cs_1"]
+    assert "order number cs_1" in alert["message"]
+
+
+@pytest.mark.parametrize("setting,value,why", [("CJ_ORDER_SANDBOX", "true", "sandbox"),
+                                               ("CJ_PAY_TYPE", "3", "not been paid")])
+def test_a_supplier_order_that_will_not_ship_is_announced(paid, cj, alerts, monkeypatch, setting, value, why):
+    monkeypatch.setenv(setting, value)
+    process_new_orders()
+    [alert] = alerts()
+    assert alert["key"] == "supplier_order_will_not_ship:cs_1" and why in alert["message"]
+
+
+def test_cj_requests_are_spaced_out(paid, cj, monkeypatch):
+    waits: list[float] = []
+    monkeypatch.setattr(suppliers, "_CJ_PAGE_INTERVAL_S", 1.1)
+    monkeypatch.setattr(suppliers, "_cj_next_call_at", 0.0)
+    monkeypatch.setattr(suppliers.time, "sleep", waits.append)
+    process_new_orders()  # variant, freight, create
+    assert len(cj.created) == 1 and len(waits) == 2 and all(0.5 < wait <= 2.3 for wait in waits)

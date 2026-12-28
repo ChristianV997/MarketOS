@@ -180,6 +180,17 @@ def alert_cancel_at_supplier(order_id: str, supplier_name: str, supplier_order_i
                 order_id=order_id, supplier=supplier_name, supplier_order_id=supplier_order_id)
 
 
+def _alert_may_be_at_supplier(order_id: str) -> None:
+    """A create request went out and its answer never came back, so there is no
+    supplier order id to cancel by."""
+    from backend.monitoring.alerts import raise_alert
+    raise_alert(f"cancel_at_supplier:{order_id}",
+                f"Order {order_id} was refunded or disputed, and an order for it may exist at the supplier "
+                f"although none was recorded. Search the supplier's orders for order number {order_id} "
+                f"and cancel it by hand.",
+                order_id=order_id)
+
+
 def reverse_order(order_id: str, reason: str) -> dict[str, Any]:
     """Reverse a refunded/disputed order: transition fulfillment to
     REFUNDED and emit a compensating negative entry into ROAS/LTV so
@@ -230,8 +241,11 @@ def reverse_order(order_id: str, reason: str) -> dict[str, Any]:
             return {"status": "error", "error": "illegal_transition", "order_id": order_id,
                    "from_status": "REFUNDED"}
     finally:
-        if refunded and order.supplier_order_id and from_status != "DELIVERED":
-            alert_cancel_at_supplier(order_id, order.supplier_name, order.supplier_order_id)
+        if refunded and from_status != "DELIVERED":
+            if order.supplier_order_id:
+                alert_cancel_at_supplier(order_id, order.supplier_name, order.supplier_order_id)
+            elif order.create_sent:
+                _alert_may_be_at_supplier(order_id)
 
     return {"status": "ok", "order_id": order_id, "fulfillment_status": "REFUNDED"}
 
