@@ -1,29 +1,29 @@
 # ── core runtime ──────────────────────────────────────────────────────────────
-numpy
-scipy
-scikit-learn
-statsmodels
-fastapi
-uvicorn[standard]
-requests
-httpx
-duckdb
+numpy~=2.5.5
+scipy~=1.18.1
+scikit-learn~=1.10.0
+statsmodels~=0.15.0
+fastapi~=0.169.1
+uvicorn[standard]~=0.58.0
+requests~=2.34.2
+httpx~=0.28.1
+duckdb~=2.0.1
 # Stable synchronous SDK contract used by canonical and legacy Supabase adapters.
 supabase==2.34.3
 
 # ── identity ──────────────────────────────────────────────────────────────────
 # Used only by backend/deployment/identity_wiring.py: RS256 session-token signatures and
 # the PostgreSQL driver for the workspace repository.
-PyJWT[crypto]>=2.15.1
-psycopg[binary]>=3.3.11
+PyJWT[crypto]~=2.15.1
+psycopg[binary]~=3.3.11
 
 # ── state files ───────────────────────────────────────────────────────────────
 # Cross-process lock for backend/core/persistence.py update_json (POSIX and Windows).
 filelock>=4.7,<5
 
 # ── ML / prediction ───────────────────────────────────────────────────────────
-mapie
-cvxpy
+mapie~=1.6.0
+cvxpy~=1.10.0
 
 # ── message bus ───────────────────────────────────────────────────────────────
 # redis: backs core/stream.py's event stream (with an in-memory fallback when
@@ -33,39 +33,39 @@ cvxpy
 # were a fully deployed (docker-compose worker+beat services) but never
 # actually triggered pipeline, duplicating what orchestrator/main.py's
 # synchronous tick loop already does in production.
-redis
+redis~=8.2.1
 
 # ── signal ingestion ──────────────────────────────────────────────────────────
 # pytrends: archived upstream (no replacement, per the maintainer) — still
 # used by backend/adapters/youtube_trends.py's multi-keyword interest-over-
 # time batching, which trendspyg has no lightweight (non-Selenium)
 # equivalent for. Kept for that one caller.
-pytrends
+pytrends~=4.9.2
 # trendspyg: actively maintained pytrends alternative. Its RSS-based
 # trending-topics function (no Selenium/browser needed) replaced the
 # hand-rolled scrape of Google's undocumented dailytrends endpoint in
 # backend/adapters/research/trend_source_v1.py and the pytrends proxy in
 # backend/adapters/tiktok_organic.py.
-trendspyg
+trendspyg~=2.0.0
 # firecrawl-py: optional, hosted browser/anti-bot handling for
 # backend/adapters/alibaba_trends.py's real (non-mock) path.
-firecrawl-py
-beautifulsoup4
-lxml
+firecrawl-py~=4.63.0
+beautifulsoup4~=4.15.0
+lxml~=6.2.1
 
 # ── observability ─────────────────────────────────────────────────────────────
-prometheus-client
-structlog
-sentry-sdk[fastapi]
+prometheus-client~=0.27.0
+structlog~=26.1.0
+sentry-sdk[fastapi]~=3.1.0
 
 # ── integrations ──────────────────────────────────────────────────────────────
-ShopifyAPI
-stripe
-facebook-business
-tiktok-business-api-sdk-official
+ShopifyAPI~=12.7.0
+stripe~=17.2.0
+facebook-business~=27.0.2
+tiktok-business-api-sdk-official~=1.1.3
 
 # ── inference kernel ──────────────────────────────────────────────────────────
-openai>=3.35.1         # OpenAI provider (cloud completions + embeddings)
+openai~=3.76.1         # OpenAI provider (cloud completions + embeddings)
 # Optional backends — install as needed for local inference:
 #   pip install airllm           # AirLLM: 70B models on 4 GB VRAM
 #   pip install litellm          # LiteLLM: unified multi-provider router
@@ -73,15 +73,15 @@ openai>=3.35.1         # OpenAI provider (cloud completions + embeddings)
 #   pip install llama-cpp-python # llama.cpp: CPU-only GGUF inference
 
 # ── vector cognition fabric ───────────────────────────────────────────────────
-qdrant-client>=1.19.1   # Qdrant vector store (in-memory fallback used without Docker)
+qdrant-client~=1.21.0   # Qdrant vector store (in-memory fallback used without Docker)
 
 # ── AWS standby (optional) ────────────────────────────────────────────────────
 # boto3: only needed if MARKETOS_HEARTBEAT_BUCKET is set (backend/aws/heartbeat.py,
 # deploy/aws/main.tf) — the PC/AWS standby heartbeat fails soft without it.
-boto3>=1.43.114  # AWS Secrets Manager research credentials and standby heartbeat
+boto3~=1.45.8    # AWS Secrets Manager research credentials and standby heartbeat
 
 # ── dev / test ────────────────────────────────────────────────────────────────
-pytest
-pytest-asyncio
-pytest-xdist
-PyYAML>=6.0.3
+pytest~=9.2.0
+pytest-asyncio~=1.5.0
+pytest-xdist~=3.9.0
+PyYAML~=6.0.5
