@@ -11,6 +11,7 @@ import orchestrator.main as om
 from backend.dropship import launch_policy as policy
 from backend.metrics import campaign_metrics as cm
 from backend.optimization import budget_scaling as bs
+from backend.optimization import campaign_ranking as ranking
 from core.risk.global_risk_engine import GlobalRiskEngine
 
 HOUR = 3600.0
@@ -141,6 +142,54 @@ def test_spend_unread_for_hours_raises_an_alert(platform, monkeypatch):
     launch("dry_meta_1", 9, dry_run=True)
     om._run_budget_scaling()
     assert len(alerts) == 1 and "quiet" in alerts[0]["message"] and "fresh" not in alerts[0]["message"]
+
+
+# ── kill switch pauses what runs ─────────────────────────────────────────────
+
+@pytest.fixture
+def client(monkeypatch, sign_in_operator):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    import backend.api  # noqa: F401 - the routes package needs it loaded first
+    from api.routes import agents_risk
+
+    engine = GlobalRiskEngine(persist_name="risk_engine.json")
+    monkeypatch.setattr(agents_risk._core, "_global_risk_engine", engine)
+    app = FastAPI()
+    app.include_router(agents_risk.router)
+    sign_in_operator(app)
+    client = TestClient(app)
+    client.engine = engine
+    return client
+
+
+def test_kill_switch_pauses_running_campaigns_and_names_the_ones_it_could_not(client, platform, monkeypatch):
+    monkeypatch.setenv("BUDGET_APPLY_LIVE", "false")  # a person asked for this one
+    for cid in ("a", "b", "gone"):
+        launch(cid, 5)
+    launch("dry_meta_1", 5, dry_run=True)
+    policy.update_campaign("gone", status="killed", budget=0.0)
+    platform.refuse = {"b"}
+
+    body = client.post("/risk/killswitch/activate?reason=stop").json()
+
+    assert body["kill_switch_active"] is True
+    assert body["campaigns"] == {"paused": ["a"], "failed": ["b"]}
+    assert (status("a"), status("b")) == ("killed", "active")
+    assert policy.committed_daily_budget() == 10.0
+    assert client.engine.kill_switch_active is True
+
+
+def test_kill_switch_halts_even_when_pausing_breaks(client, monkeypatch):
+    def boom(*_a, **_k):
+        raise RuntimeError("/srv/secret")
+
+    monkeypatch.setattr(ranking, "pause_running_campaigns", boom)
+    response = client.post("/risk/killswitch/activate")
+    assert response.status_code == 200 and "secret" not in response.text
+    assert response.json()["campaigns"] == {"error": "pause_failed"}
+    assert client.engine.kill_switch_active is True
 
 
 # ── one switch, several processes ────────────────────────────────────────────

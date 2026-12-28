@@ -172,6 +172,28 @@ def _alert(message: str) -> None:
     emit_anomaly(level="error", message=message, source="campaign_ranking")
 
 
+def pause_running_campaigns(reason: str) -> dict[str, list[str]]:
+    """Pause every running campaign now: {"paused": ids, "failed": ids}.
+
+    For an operator's stop, so it does not wait for BUDGET_APPLY_LIVE. A
+    campaign that could not be paused stays active in the launch records.
+    """
+    from backend.dropship.launch_policy import update_campaign
+    from backend.optimization.budget_actuator import apply_decision
+    result: dict[str, list[str]] = {"paused": [], "failed": []}
+    for cid, c in running_campaigns().items():
+        outcome = apply_decision({"campaign_id": cid, "platform": c["platform"], "action": "kill"})
+        if outcome["status"] == "ok":
+            update_campaign(cid, status="killed", budget=0.0, killed_ts=time.time(), kill_reason=reason)
+            result["paused"].append(cid)
+        else:
+            result["failed"].append(cid)
+    if result["failed"]:
+        _alert(f"could not pause running campaign(s) {', '.join(result['failed'])}; "
+               "pause them on the ad platform")
+    return result
+
+
 def trial_decision(perf: dict, launched_ts: float, current_budget: float,
                    now: float | None = None, economics: dict | None = None,
                    last_boost_ts: float = 0.0) -> tuple[str, float, str]:
@@ -346,5 +368,5 @@ def apply_learning(build: dict[str, Any]) -> dict[str, Any]:
 
 
 __all__ = ["result_score", "thresholds", "trial_decision", "rank_dropship_decisions",
-           "running_campaigns", "alert_unread_spend",
+           "running_campaigns", "alert_unread_spend", "pause_running_campaigns",
            "remember_winner", "winning_patterns", "apply_learning"]
