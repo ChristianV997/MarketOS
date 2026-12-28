@@ -528,14 +528,30 @@ def _launch_refusal(result: dict) -> str:
     return NOT_APPROVED if any(NOT_APPROVED in e for e in errors) else "risk_gate_blocked"
 
 
+def _grant_covers(platforms: tuple[str, ...], budget_daily: float) -> bool:
+    """Whether the operator's approval for live spend (backend.risk.gate) covers
+    every live platform at this launch's budget. Refused on any doubt."""
+    from backend.risk import gate
+    live = [p for p in platforms if ads_live((p,))]
+    try:
+        from backend.risk.profit_budget import daily_cap
+        budget = round(min(budget_daily, daily_cap()), 2)
+    except Exception:
+        budget = budget_daily
+    try:
+        return bool(live) and all(gate.live_action_approved(p, budget) for p in live)
+    except TypeError:  # the gate can't tell platforms apart yet, so it approves nothing
+        return False
+
+
 def approve_proposal(proposal_id: str) -> dict[str, Any]:
     """Build and launch an approved proposal. The caller must have checked
     the operator's authority. All launch rules still apply, and the product
     is validated again. Safe to repeat: one proposal launches at most once,
     and a refusal ({status: "refused", reason}) leaves it pending.
 
-    With ads live this is refused (live_action_not_approved) for as long as
-    backend.risk.gate.live_action_approved is off."""
+    With ads live this is refused (live_action_not_approved) unless the
+    operator's grant covers each live platform and this budget."""
     from backend.risk import gate
 
     proposals = list_proposals(None)
@@ -546,7 +562,7 @@ def approve_proposal(proposal_id: str) -> dict[str, Any]:
     platforms = tuple(proposal.get("platforms") or ("tiktok", "meta"))
     real_money = ads_live(platforms)
     if real_money:
-        if not gate.live_action_approved():
+        if not _grant_covers(platforms, float(proposal.get("budget_daily", 10.0))):
             return {"status": "refused", "reason": gate.NOT_APPROVED}
         problems = live_readiness()
         if problems:

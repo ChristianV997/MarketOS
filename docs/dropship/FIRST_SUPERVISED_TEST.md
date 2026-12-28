@@ -4,12 +4,13 @@ Status: implemented and unit-tested in dry-run. Nothing here has been
 live-validated against Meta, TikTok, Stripe or CJ. Do not switch any flag to
 live without the owner's approval and a person watching.
 
-**Test day cannot spend yet.** Live launches also need the risk gate's
-live-action approval, which is switched off
-(`backend.risk.gate.live_action_approved`). Until that approval step exists,
-approving a proposal while Meta is live is refused with
-`live_action_not_approved`. The proposal stays pending and nothing is created,
-not even dry-run campaigns. The rehearsal works today.
+**Test day spends only under a grant you write yourself.** A live launch needs
+the risk gate's approval (`backend.risk.gate.live_action_approved`), which comes
+from the grant file described in `docs/ai/LIVE_GRANT_DESIGN.md` (added by
+PR 614). Without that change, or without a current file, approving a proposal
+while Meta is live is refused with `live_action_not_approved`. The proposal stays
+pending and nothing is created, not even dry-run campaigns. The rehearsal needs
+no grant.
 
 ## Recommended setup
 
@@ -151,7 +152,11 @@ from the validated supplier quote at launch.
 3. **Test day.** Set the test-day column and the live Stripe values, restart
    both, and check that `live_problems` is empty. Pick the product again
    (rehearsal proposals are replaced), approve it, and restart the orchestrator.
-   Today this stops at `live_action_not_approved`, as explained at the top.
+   Just before approving, write `/etc/marketos/live_grant.json` as root, for
+   `meta` only, with `max_daily_budget` 10 and the shortest `expires_at` that
+   covers the launch. The app must not be able to write it. It covers creating
+   ads for as long as it is valid, so delete it as soon as the launch is done:
+   pauses and budget cuts never need it.
 4. **Turn the ads on by hand.** The campaign, ad set and ads are all created
    **paused**, and nothing in MarketOS activates them. Switch on all three in
    Ads Manager. The 72h trial counts from the approval, not from this moment.

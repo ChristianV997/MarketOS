@@ -56,6 +56,15 @@ def research(monkeypatch):
 
 
 @pytest.fixture
+def live_approved(monkeypatch):
+    """Pretend the operator's grant covers everything, with or without the grant step."""
+    from backend.risk import gate
+
+    monkeypatch.setattr(gate, "live_action_approved", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(gate, "spend_approved", lambda *_args, **_kwargs: True, raising=False)
+
+
+@pytest.fixture
 def meta_live(monkeypatch, research):
     """Call it to move from the rehearsal to test day. Returns the products sent to Meta."""
     launched = []
@@ -485,3 +494,23 @@ def test_a_running_campaign_is_still_measured_after_45_days(monkeypatch, tmp_pat
                          dry_run=False)
     later = time.time() + 60 * 86400
     assert [c["campaign_id"] for c in live_dropship_campaigns(later)] == ["1"]
+
+
+@pytest.mark.parametrize("granted,covered", [({"meta": 10.0}, True), ({"meta": 5.0}, False),
+                                             ({"tiktok": 10.0}, False), ({}, False)])
+def test_approval_asks_the_gate_for_each_live_platform(monkeypatch, granted, covered):
+    from backend.risk import gate, profit_budget
+
+    monkeypatch.setattr(policy, "ads_live", lambda platforms: "meta" in platforms)
+    monkeypatch.setattr(profit_budget, "daily_cap", lambda: 10.0)
+    monkeypatch.setattr(gate, "live_action_approved",
+                        lambda platform=None, budget=None: platform in granted and budget <= granted[platform])
+    assert policy._grant_covers(("tiktok", "meta"), 10.0) is covered
+
+
+def test_a_gate_without_platforms_approves_nothing(monkeypatch):
+    from backend.risk import gate
+
+    monkeypatch.setattr(policy, "ads_live", lambda platforms: True)
+    monkeypatch.setattr(gate, "live_action_approved", lambda: True)
+    assert not policy._grant_covers(("meta",), 10.0)
