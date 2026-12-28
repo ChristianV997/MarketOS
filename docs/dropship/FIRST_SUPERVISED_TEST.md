@@ -33,7 +33,7 @@ change: most are read at startup.
 | `STORE_DRY_RUN` | `true` | `false` | Only a Shopify store uses it (the built-in product page is always real), but a live launch is refused until it is `false`. |
 | `SUPPLIERS_DRY_RUN` | `false` | `false` | Real CJ quotes. A made-up quote has no real CJ product to order. |
 | `SUPPLIER_ORDERS_DRY_RUN` | `false` | `false` | Sends the test order to CJ. With `true` the order never leaves MarketOS. |
-| `FULFILLMENT_LIVE` | `true` | `true` | Moves the order on after CJ accepts it. With `false` a real CJ order stays `RECEIVED` and is tried again. |
+| `FULFILLMENT_LIVE` | `true` | `true` | With `false` an order CJ refuses is not marked `FAILED` and stays `RECEIVED`. |
 | `CJ_ORDER_SANDBOX` | `true` | `false` | See "CJ orders" below. |
 | `CJ_PAY_TYPE` | `3` | `3` or `2` | See "CJ orders" below. |
 | `ADLIB_DRY_RUN` | `true` | `false` | Real competitor ads. A real-money launch refuses made-up ones. |
@@ -119,7 +119,7 @@ curl -X POST "$URL/api/dropship/proposals/PROPOSAL_ID/reject" -H "Authorization:
 - **Launch**: only the top-ranked product that is fully validated (live trend
   or operator pick, live competition data, live supplier quote, all three
   supplier fields) is launched, and only when no other trial is running.
-- **Daily cap**: the gate counts the larger of the last 24h of spend and the
+- **Daily cap**: it covers every ad launch, not only dropship. The gate counts the larger of the last 24h of spend and the
   daily budgets of real campaigns still running, so a campaign launched
   yesterday still uses today's cap.
 - **Measurement**: spend comes from the platform's lifetime totals, logged as
@@ -141,7 +141,7 @@ from the validated supplier quote at launch.
 1. **Rehearsal, no ad spend.** Use the rehearsal column. Pick a product,
    approve its proposal, and check that the campaign id starts with `dry`.
    Restart the orchestrator: it reads the product catalog only at startup, and
-   without the new product it cannot order it from CJ. Buy the product on its
+   without the new product it cannot order it from CJ. (The order-side fixes remove this step.) Buy the product on its
    page (`page_url` in the approval's answer) with a Stripe test
    card and a US address, and check that the sandbox order in CJ has the
    customer name, shipping method and ship-from country.
@@ -157,6 +157,10 @@ from the validated supplier quote at launch.
    Ads Manager. The 72h trial counts from the approval, not from this moment.
 5. **Watch the first 72h.** Compare the spend in Ads Manager with
    `campaign_metrics.jsonl` in the state directory.
+
+To stop all spend and hold real supplier orders, create the file `KILL_SWITCH` in the
+state directory (both processes see it). Holding supplier orders needs the order-side
+fixes.
 
 To stop a campaign, pause it in Ads Manager. MarketOS has no route or button
 for that. Its worker only pauses campaigns the kill rule catches, and only

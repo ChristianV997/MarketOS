@@ -91,6 +91,8 @@ def product_sales(catalog_product_id: str, since_ts: float) -> tuple[int, float]
     if not catalog_product_id:
         return 0, 0.0
     from backend.data.repositories.order_repository import order_repository
+    from backend.risk.profit_budget import refunded_amounts
+    refunded = refunded_amounts()
     units, revenue = 0, 0.0
     for status in _SALE_STATUSES:
         for order in order_repository.orders_by_status(status, limit=100_000):
@@ -101,7 +103,7 @@ def product_sales(catalog_product_id: str, since_ts: float) -> tuple[int, float]
             if _iso_ts(order.created_at) < since_ts:
                 continue
             units += int(order.qty or 1)
-            revenue += float(order.amount or 0.0)
+            revenue += max(0.0, float(order.amount or 0.0) - refunded.get(str(order.order_id), 0.0))
     return units, revenue
 
 
