@@ -107,9 +107,14 @@ async def _lifespan(_: FastAPI):
         pass
     from backend.core.serializer import load, save
 
-    loaded = load(STATE_PATH)
-    if loaded:
-        _state = loaded
+    if _ORCHESTRATOR_HANDLES_CYCLES:
+        # The orchestrator writes this file. Opening it for writing here can lose
+        # the lock race at boot, which stops the API or the orchestrator's restore.
+        _follow_checkpoint()
+    else:
+        loaded = load(STATE_PATH)
+        if loaded:
+            _state = loaded
 
     _bg_running = True
     _runtime_services_ready = False
