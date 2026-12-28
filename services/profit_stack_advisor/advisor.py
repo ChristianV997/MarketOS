@@ -109,6 +109,8 @@ def run_profit_stack_advisor(
 
     from services.status import commercial_status
     status = commercial_status(workspace=workspace)  # pure math, no external credentials/live data needed
+    if not recommendation:
+        status = "blocked"
 
     result = ProfitStackAdvisorResult(
         business_name=business_name,

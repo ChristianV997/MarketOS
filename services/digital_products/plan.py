@@ -84,6 +84,8 @@ def build_digital_product_plan(
         metrics_to_track=list(_DEFAULT_METRICS), decision_criteria=decision_criteria,
         dry_run=workspace.dry_run_default,
     )
+    if validation.verdict == "unsafe" or price <= 0:
+        result.status = "blocked"
 
     try:
         from services.reporting import save_report_artifacts
