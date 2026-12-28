@@ -20,7 +20,7 @@ def test_commerce_loop_publishes_canonical_bundles_with_lineage():
     assert records == [{"id": "dry-post", "dry_run": True, "artifact_id": "bundle-1"}]
     context = publisher.calls[0][1]
     assert context.parent_ids == ("opportunity-1",)
-    assert context.idempotency_key == "publish:creative-1"
+    assert context.idempotency_key == "publish:commerce:creative-1"
 
 
 def test_commerce_loop_does_not_publish_not_launchable_creatives():
