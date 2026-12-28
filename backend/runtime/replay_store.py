@@ -36,12 +36,26 @@ CREATE TABLE IF NOT EXISTS runtime_events (
     event_version  INTEGER DEFAULT 1,
     correlation_id VARCHAR,
     sequence_id    BIGINT,
-    payload        TEXT
+    payload        TEXT,
+    run_id         BIGINT
 );
 CREATE INDEX IF NOT EXISTS ix_runtime_events_ts        ON runtime_events (ts);
 CREATE INDEX IF NOT EXISTS ix_runtime_events_type      ON runtime_events (type);
 CREATE INDEX IF NOT EXISTS ix_runtime_events_sequence  ON runtime_events (sequence_id);
 """
+
+# The broker numbers events from 1 again in every process, so sequence_id orders events only within one run.
+# run_id (one per opened store) orders the runs; it is internal and never changes sequence_id or replay_hash.
+# Rows written before run_id existed can hold several runs that only ts tells apart; they sort as the oldest run.
+# rowid is insertion order: it settles equal timestamps, so a later version of an artifact stays the later one.
+_OLDEST_FIRST = (
+    "COALESCE(run_id, 0) ASC, CASE WHEN run_id IS NULL THEN ts END ASC, "
+    "sequence_id ASC NULLS LAST, ts ASC, rowid ASC"
+)
+_NEWEST_FIRST = (
+    "COALESCE(run_id, 0) DESC, CASE WHEN run_id IS NULL THEN ts END DESC, "
+    "sequence_id DESC NULLS LAST, ts DESC, rowid DESC"
+)
 
 _MAX_ROWS    = int(os.getenv("RUNTIME_REPLAY_MAX_ROWS", "5000"))
 _PRUNE_EVERY = 500
@@ -55,6 +69,7 @@ class RuntimeReplayStore:
         self._db_path = db_path
         self._conn    = None
         self._count   = 0
+        self._run_id  = 0
 
     def _ensure_init(self) -> None:
         if self._conn is not None:
@@ -66,14 +81,35 @@ class RuntimeReplayStore:
             import duckdb
             with self._lock:
                 if self._conn is None:
-                    self._conn = duckdb.connect(self._db_path)
-                    self._conn.execute(_CREATE_SQL)
-                    self._conn.execute(
-                        "ALTER TABLE runtime_events ADD COLUMN IF NOT EXISTS sequence_id BIGINT"
-                    )
+                    conn = duckdb.connect(self._db_path)
+                    try:
+                        self._add_missing_columns(conn)
+                        conn.execute(_CREATE_SQL)
+                        self._run_id = conn.execute(
+                            "SELECT COALESCE(MAX(run_id), 0) + 1 FROM runtime_events"
+                        ).fetchone()[0]
+                    except Exception:
+                        conn.close()
+                        raise
+                    self._conn = conn
         except Exception as exc:
             _log.warning("runtime_replay_store_init_failed error=%s", exc)
             self._conn = None
+
+    @staticmethod
+    def _add_missing_columns(conn) -> None:
+        """Upgrade a table created by an earlier version. Its rows are kept as they are."""
+        columns = {row[0] for row in conn.execute(
+            "SELECT column_name FROM information_schema.columns WHERE table_name = 'runtime_events'"
+        ).fetchall()}
+        missing = {"sequence_id", "run_id"} - columns
+        if not columns or not missing:
+            return
+        # Some DuckDB versions refuse to alter an indexed table; _CREATE_SQL puts the indexes back.
+        for index in ("ts", "type", "sequence"):
+            conn.execute(f"DROP INDEX IF EXISTS ix_runtime_events_{index}")
+        for column in sorted(missing):
+            conn.execute(f"ALTER TABLE runtime_events ADD COLUMN {column} BIGINT")
 
     def append(self, env: "EventEnvelope") -> None:
         """Persist one EventEnvelope. Called by broker.publish()."""
@@ -98,8 +134,9 @@ class RuntimeReplayStore:
                         event_version,
                         correlation_id,
                         sequence_id,
-                        payload
-                    ) VALUES (?,?,?,?,?,?,?,?)
+                        payload,
+                        run_id
+                    ) VALUES (?,?,?,?,?,?,?,?,?)
                     """,
                     [
                         env.event_id,
@@ -110,6 +147,7 @@ class RuntimeReplayStore:
                         corr_id,
                         sequence_id,
                         payload_json,
+                        self._run_id,
                     ],
                 )
                 self._count += 1
@@ -129,9 +167,12 @@ class RuntimeReplayStore:
 
                 if total > _MAX_ROWS:
                     excess = total - _MAX_ROWS
+                    # Events without a sequence_id go last: they include the artifact
+                    # records that the registry is rebuilt from after a restart.
                     self._conn.execute(
                         "DELETE FROM runtime_events WHERE rowid IN "
-                        "(SELECT rowid FROM runtime_events ORDER BY sequence_id ASC NULLS LAST, ts ASC LIMIT ?)",
+                        "(SELECT rowid FROM runtime_events "
+                        f"ORDER BY (sequence_id IS NULL) ASC, {_OLDEST_FIRST} LIMIT ?)",
                         [excess],
                     )
                     self._count = _MAX_ROWS
@@ -155,14 +196,14 @@ class RuntimeReplayStore:
                 sql = (
                     "SELECT event_id,type,ts,source,event_version,correlation_id,sequence_id,payload "
                     "FROM runtime_events WHERE type=? "
-                    "ORDER BY sequence_id DESC NULLS LAST, ts DESC LIMIT ?"
+                    f"ORDER BY {_NEWEST_FIRST} LIMIT ?"
                 )
                 params = [event_type, n]
             else:
                 sql = (
                     "SELECT event_id,type,ts,source,event_version,correlation_id,sequence_id,payload "
                     "FROM runtime_events "
-                    "ORDER BY sequence_id DESC NULLS LAST, ts DESC LIMIT ?"
+                    f"ORDER BY {_NEWEST_FIRST} LIMIT ?"
                 )
                 params = [n]
 
@@ -191,14 +232,14 @@ class RuntimeReplayStore:
                 sql = (
                     "SELECT event_id,type,ts,source,event_version,correlation_id,sequence_id,payload "
                     "FROM runtime_events WHERE ts>=? AND type=? "
-                    "ORDER BY sequence_id ASC NULLS LAST, ts ASC LIMIT ?"
+                    f"ORDER BY {_OLDEST_FIRST} LIMIT ?"
                 )
                 params = [ts, event_type, limit]
             else:
                 sql = (
                     "SELECT event_id,type,ts,source,event_version,correlation_id,sequence_id,payload "
                     "FROM runtime_events WHERE ts>=? "
-                    "ORDER BY sequence_id ASC NULLS LAST, ts ASC LIMIT ?"
+                    f"ORDER BY {_OLDEST_FIRST} LIMIT ?"
                 )
                 params = [ts, limit]
 
