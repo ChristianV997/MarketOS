@@ -25,6 +25,7 @@ const {
 const { resolveListboxKey } = await importSrc(`${FEATURE}/lib/listboxKeys`);
 const { announceSurface } = await importSrc(`${FEATURE}/lib/announce`);
 const { buildPortfolioUrl, fetchOwnerPortfolioPayload, MAX_PORTFOLIO_RESPONSE_CHARS } = await importSrc(`${FEATURE}/lib/portfolioApi`);
+const { setAuthTokenProvider } = await importSrc("lib/authToken");
 const { isStableCandidateId } = await importSrc(`${FEATURE}/lib/candidateId`);
 const { describeFreshness } = await importSrc(`${FEATURE}/lib/freshnessView`);
 const { formatReportedScore, NOT_REPORTED } = await importSrc(`${FEATURE}/lib/format`);
@@ -819,6 +820,25 @@ test("api origin: the URL comes from apiBase's VITE_API_BASE_URL, then VITE_API_
     delete globalThis.__IMPORT_META__;
   }
   assert.equal(buildPortfolioUrl("ws-1"), "/api/owner-research/portfolio?workspace_id=ws-1", "no env at all stays same-origin");
+});
+
+test("portfolio fetch works when the API is on another host, and still refuses redirects with a token", async () => {
+  let init;
+  setAuthTokenProvider(() => "operator");
+  try {
+    await fetchOwnerPortfolioPayload({
+      workspaceId: null,
+      baseUrl: "https://api.example.test",
+      fetchImpl: async (_url, options) => {
+        init = options;
+        return { status: 200, ok: true, text: async () => "{}" };
+      },
+    });
+  } finally {
+    setAuthTokenProvider(null);
+  }
+  assert.notEqual(init.mode, "same-origin", "a browser rejects a cross-host call in same-origin mode");
+  assert.equal(init.redirect, "error");
 });
 
 // ------------------------------------------------------ listbox key handling

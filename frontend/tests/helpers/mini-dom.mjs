@@ -132,6 +132,11 @@ function fire(target, type, extra = {}) {
 
 const all = (node) => [node, ...node.childNodes.flatMap(all)];
 
+const closest = (node, tag) => (!node || node.tagName === tag ? node : closest(node.parentNode, tag));
+
+/** The text of the `<label>` around a form field. */
+const labelText = (node) => (node.tagName === "INPUT" ? closest(node, "LABEL")?.textContent.trim() : undefined);
+
 /** Resolves with the first truthy result of `check`; React and the query library work between tries. */
 export async function until(check, label, timeoutMs = 3_000) {
   const deadline = Date.now() + timeoutMs;
@@ -150,7 +155,7 @@ export async function mount(element) {
   const root = createRoot(container);
   root.render(element);
   const find = (tag, name) =>
-    all(container).find((node) => node.tagName === tag.toUpperCase() && (node.textContent.trim() === name || node.getAttribute("aria-label") === name));
+    all(container).find((node) => node.tagName === tag.toUpperCase() && (node.textContent.trim() === name || node.getAttribute("aria-label") === name || labelText(node) === name));
   return {
     render: (next) => root.render(next),
     text: () => container.textContent,
@@ -167,6 +172,15 @@ export async function mount(element) {
       // React remembers the last value it saw; writing past its tracker makes this count as typing.
       Object.getOwnPropertyDescriptor(Element.prototype, "value").set.call(input, value);
       fire(input, "input");
+    },
+    async tick(label) {
+      const box = await until(() => find("input", label), `the "${label}" checkbox`);
+      box.checked = !box.checked;
+      fire(box, "click");
+    },
+    /** Submits the form around a button. The browser's own `required` check does not run here. */
+    async submit(name) {
+      fire(closest(await until(() => find("button", name), `the "${name}" button`), "FORM"), "submit");
     },
     unmount() {
       root.unmount();

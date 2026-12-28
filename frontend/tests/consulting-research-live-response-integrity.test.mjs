@@ -12,6 +12,7 @@ import {
   mapRecognizedEvidenceStatus,
   observationsFromSurfaceModel,
 } from "../src/features/consulting-research-surface/lib/adaptLiveResearchResponse.ts";
+import { loadLocalResearchReportFile } from "../src/features/consulting-research-surface/lib/loadLocalResearchReport.ts";
 
 function basePacket(overrides = {}) {
   const packet = buildSurfaceFixture();
@@ -191,4 +192,23 @@ test("empty section with missing fields becomes missing status, not collected", 
   assert.ok(row);
   assert.equal(row.status, "missing");
   assert.equal(adapted.evidenceLabel, "mixed");
+});
+
+test("only a report from the server can show live_readonly evidence as observed", async () => {
+  const report = {
+    report_version: "market-research-service-v1",
+    candidate_id: "cand-1",
+    evidence_class: "manual",
+    evidence_matrix: [{ pillar: "supplier", status: "supplied", evidence_mode: "live_readonly", observed_at: "2026-12-01T00:00:00Z" }],
+  };
+  const supplier = (packet) => packet.sections.find((section) => section.section_id === "supplier").rows[0].evidence_class;
+
+  const live = adaptLiveResearchResponse(report);
+  assert.equal(live.ok, true);
+  assert.equal(supplier(live.packet), "observed");
+
+  const text = JSON.stringify(report);
+  const local = await loadLocalResearchReportFile({ name: "report.json", size: text.length, text: async () => text });
+  assert.equal(local.ok, true);
+  assert.equal(supplier(local.packet), "unavailable");
 });

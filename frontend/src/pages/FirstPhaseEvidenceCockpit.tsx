@@ -14,9 +14,10 @@ import type { SupplierCsvPreviewResult } from "@/lib/supplierCsvParser";
 import { useFirstPhaseEvidenceCockpit } from "@/features/first-phase-cockpit/hooks/useFirstPhaseEvidenceCockpit";
 import { usePhase1DecisionReport } from "@/features/first-phase-cockpit/hooks/usePhase1DecisionReport";
 import type { CandidateFilterState } from "@/features/first-phase-cockpit/contracts/firstPhaseEvidencePacket";
-import { filterCandidates } from "@/features/first-phase-cockpit/lib/filterCandidates";
+import { DEFAULT_CANDIDATE_FILTER, filterCandidates } from "@/features/first-phase-cockpit/lib/filterCandidates";
 import { serializeClientSafeExport } from "@/features/first-phase-cockpit/lib/exportClientSafeReport";
 import {
+  FILTER_STORAGE_KEY,
   initialFilter,
   serializeFilterSearch,
   writeStoredFilter,
@@ -41,6 +42,7 @@ export default function FirstPhaseEvidenceCockpitPage() {
   const [windowStart, setWindowStart] = useState(0);
   const [exportMessage, setExportMessage] = useState<string | null>(null);
   const [supplierCsvPreview, setSupplierCsvPreview] = useState<SupplierCsvPreviewResult | null>(null);
+  const [sessionEpoch, setSessionEpoch] = useState(0);
   const [, startFilterTransition] = useTransition();
   const deferredFilter = useDeferredValue(filter);
 
@@ -55,10 +57,22 @@ export default function FirstPhaseEvidenceCockpitPage() {
 
   useEffect(() => {
     return onAuthTokenProviderChange(() => {
+      setSessionEpoch((epoch) => epoch + 1);
       setSelectedId(null);
       setSupplierCsvPreview(null);
       setExportMessage(null);
       setWindowStart(0);
+      setFilter(DEFAULT_CANDIDATE_FILTER);
+      if (typeof sessionStorage !== "undefined") {
+        try {
+          sessionStorage.removeItem(FILTER_STORAGE_KEY);
+        } catch {
+          // Ignore blocked storage.
+        }
+      }
+      if (typeof window !== "undefined") {
+        window.history.replaceState(null, "", `${window.location.pathname}${window.location.hash}`);
+      }
     });
   }, []);
 
@@ -216,6 +230,7 @@ export default function FirstPhaseEvidenceCockpitPage() {
           </span>
         </div>
         <SupplierCsvPreview
+          key={sessionEpoch}
           onPreviewChange={setSupplierCsvPreview}
           selectedCandidateId={selectedId}
           onSelectCandidateId={(id) => setSelectedId(id)}

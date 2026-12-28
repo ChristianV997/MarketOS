@@ -142,7 +142,7 @@ export default function OperatorEventDashboard() {
   const [useOpportunityRanking, setUseOpportunityRanking] = useState(false);
   const [attemptCompetitionEvidence, setAttemptCompetitionEvidence] = useState(false);
   const [competitorUrls, setCompetitorUrls] = useState("");
-  const [publicResult, setPublicResult] = useState<{ status: string; event_count: number; blockers: string[]; warnings: string[]; opportunity_ranking_used?: boolean; competition_evidence_attempted?: boolean } | null>(null);
+  const [publicResult, setPublicResult] = useState<{ status: string; event_count?: number; blockers?: string[]; warnings?: string[]; opportunity_ranking_used?: boolean; competition_evidence_attempted?: boolean } | null>(null);
   const timeline = useEventTimeline(params, { enabled: tab === "timeline" });
   const commerce = useCommerceRuns(params, { enabled: tab === "commerce" });
   const shopify = useShopifyImports(params, { enabled: tab === "shopify" });
@@ -170,7 +170,14 @@ export default function OperatorEventDashboard() {
       // Detach a run still in flight, or its result would appear under the new session.
       publicRun.reset();
       setPublicResult(null);
+      setPublicQuery("");
+      setPublicLimit(10);
+      setPublicTarget("none");
       setAcknowledged(false);
+      setUseOpportunityRanking(false);
+      setAttemptCompetitionEvidence(false);
+      setCompetitorUrls("");
+      setTab("timeline");
       setDraft({ source: "jsonl", limit: 50 });
       setParams({ source: "jsonl", limit: 50 });
     });
@@ -202,7 +209,7 @@ export default function OperatorEventDashboard() {
     publicRun.mutate({ query: publicQuery.trim(), max_signals: publicLimit, max_candidates: 5, allow_public_network: true, include_shopify_fixture_context: false, source: "google_news_rss", event_target: publicTarget, use_opportunity_ranking: useOpportunityRanking, attempt_competition_evidence: attemptCompetitionEvidence, competitor_urls: parsedCompetitorUrls }, { onSuccess: (result) => {
       setPublicResult(result);
       const eventName = result.status === "succeeded" ? "public_commerce_run_succeeded" : result.status === "stale_cache" ? "public_commerce_run_stale_cache" : result.status === "degraded" ? "public_commerce_run_degraded" : "public_commerce_run_blocked";
-      trackSafeEvent(eventName, { source: "google_news_rss", status: result.status, event_count: result.event_count, signal_count: result.signal_count, candidate_count: result.candidate_count, event_target: publicTarget, opportunity_ranking_used: result.opportunity_ranking_used ?? false, competition_evidence_attempted: result.competition_evidence_attempted ?? false, read_only: true, advisory: true });
+      trackSafeEvent(eventName, { source: "google_news_rss", status: result.status, event_count: result.event_count ?? 0, signal_count: result.signal_count ?? 0, candidate_count: result.candidate_count ?? 0, event_target: publicTarget, opportunity_ranking_used: result.opportunity_ranking_used ?? false, competition_evidence_attempted: result.competition_evidence_attempted ?? false, read_only: true, advisory: true });
     } });
   };
 
@@ -264,7 +271,7 @@ export default function OperatorEventDashboard() {
       </div>
       {attemptCompetitionEvidence && <label className="mt-3 block text-xs text-zinc-500">Competitor listing URLs (comma-separated, up to 5)<input value={competitorUrls} onChange={(event) => setCompetitorUrls(event.target.value)} placeholder="https://example.com/product/a, https://example.com/product/b" className="mt-1 w-full rounded border border-zinc-700 bg-zinc-950 p-2 text-sm text-zinc-200" /></label>}
       {publicRun.error && <p className="mt-3 text-xs text-red-300">{publicRun.error.message}</p>}
-      {publicResult && <div className="mt-3 rounded border border-zinc-700 bg-zinc-950/50 p-3 text-xs text-zinc-300"><p>Status: <span className="font-medium text-amber-200">{publicResult.status}</span> · {publicResult.event_count} events{publicResult.opportunity_ranking_used && <span className={`${badge} ml-2 border-indigo-500/30 text-indigo-300`}>opportunity ranking used</span>}{publicResult.competition_evidence_attempted && <span className={`${badge} ml-2 border-emerald-500/30 text-emerald-300`}>competition evidence attempted</span>}</p>{publicResult.blockers.length > 0 && <p className="mt-1 text-red-300">{publicResult.blockers.join(" · ")}</p>}{publicResult.warnings.length > 0 && <p className="mt-1 text-amber-200">{publicResult.warnings.join(" · ")}</p>}</div>}
+      {publicResult && <div className="mt-3 rounded border border-zinc-700 bg-zinc-950/50 p-3 text-xs text-zinc-300"><p>Status: <span className="font-medium text-amber-200">{publicResult.status}</span> · {publicResult.event_count ?? 0} events{publicResult.opportunity_ranking_used && <span className={`${badge} ml-2 border-indigo-500/30 text-indigo-300`}>opportunity ranking used</span>}{publicResult.competition_evidence_attempted && <span className={`${badge} ml-2 border-emerald-500/30 text-emerald-300`}>competition evidence attempted</span>}</p>{(publicResult.blockers ?? []).length > 0 && <p className="mt-1 text-red-300">{(publicResult.blockers ?? []).join(" · ")}</p>}{(publicResult.warnings ?? []).length > 0 && <p className="mt-1 text-amber-200">{(publicResult.warnings ?? []).join(" · ")}</p>}</div>}
     </section>
 
     {loading && <div className="rounded-lg border border-zinc-800 bg-zinc-900/40 p-6 text-sm text-zinc-400">Loading read-only event data…</div>}

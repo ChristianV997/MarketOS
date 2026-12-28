@@ -203,7 +203,7 @@ export function adaptLiveResearchResponse(payload: unknown): LiveResearchAdaptRe
   })();
   if (text == null) return { ok: false, reason: "unserializable_payload" };
 
-  const ingested = ingestLocalResearchReportJson(text);
+  const ingested = ingestLocalResearchReportJson(text, { fromServer: true });
   if (!ingested.ok) return { ok: false, reason: ingested.reason };
 
   // Live transport must never present fixture availability as authenticated live.

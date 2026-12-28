@@ -1,8 +1,14 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { onAuthTokenProviderChange } from "../../lib/authToken.ts";
+import { onAuthTokenProviderChange, readAuthToken } from "../../lib/authToken.ts";
 import { ConsultingResearchSurface } from "./components/ConsultingResearchSurface.tsx";
 import {
   buildLiveResearchRequest,
+  buildProposalDraftRequest,
+  CONSULTING_OFFERS,
+  LIVE_OPPORTUNITY_REVIEW_ENDPOINT,
+  LIVE_OPPORTUNITY_REVIEW_REQUEST_VERSION,
+  LIVE_PROPOSAL_DRAFT_ENDPOINT,
+  LIVE_RESEARCH_REPORT_ENDPOINT,
   liveResearchBoundaryCopy,
   type LiveResearchSession,
   type LiveResearchSourceObservation,
@@ -14,6 +20,8 @@ import {
   unwrapLiveResearchEnvelope,
 } from "./lib/adaptLiveResearchResponse.ts";
 import {
+  fetchLiveOpportunityReview,
+  fetchLiveProposalDraft,
   fetchLiveResearchReport,
   operatorResearchSession,
 } from "./lib/liveResearchReportApi.ts";
@@ -21,6 +29,19 @@ import {
   loadLocalResearchReportFile,
   localReportRejectionMessage,
 } from "./lib/loadLocalResearchReport.ts";
+
+const RESPONSE_SECRET = /sk-live-|sk-test-|ghp_|github_pat_|AKIA[0-9A-Z]{16}|xoxb-|AIza[0-9A-Za-z_-]{35}|-----begin|bearer\s+[a-z0-9._-]{10,}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/i;
+const RESPONSE_LEAK_KEY = /(cross[ _-]?client|internal[ _-]?prompt|internal[ _-]?formula|raw[ _-]?payload|api[ _-]?key)/i;
+
+function hasUnsafeResponseContent(value: unknown, depth = 0): boolean {
+  if (depth > 16) return true;
+  if (typeof value === "string") return RESPONSE_SECRET.test(value) || RESPONSE_LEAK_KEY.test(value);
+  if (Array.isArray(value)) return value.some((item) => hasUnsafeResponseContent(item, depth + 1));
+  if (!value || typeof value !== "object") return false;
+  return Object.entries(value as Record<string, unknown>).some(
+    ([key, item]) => RESPONSE_LEAK_KEY.test(key) || hasUnsafeResponseContent(item, depth + 1),
+  );
+}
 
 export type OperatorSurfaceMode = "live" | "demo";
 
@@ -50,7 +71,13 @@ export function ConsultingResearchSurfacePage(props: ConsultingResearchSurfacePa
 
 function ResearchSessionPage(props: ConsultingResearchSurfacePageProps) {
   const pending = useRef<AbortController | null>(null);
-  useEffect(() => () => pending.current?.abort(), []);
+  const opportunityPending = useRef<AbortController | null>(null);
+  const proposalPending = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    pending.current?.abort();
+    opportunityPending.current?.abort();
+    proposalPending.current?.abort();
+  }, []);
   const inputId = useId();
   const demoToggleId = useId();
   const [mode, setMode] = useState<OperatorSurfaceMode>("live");
@@ -66,20 +93,169 @@ function ResearchSessionPage(props: ConsultingResearchSurfacePageProps) {
   const [liveSources, setLiveSources] = useState<LiveResearchSourceObservation[]>([]);
   const [liveEvidenceLabel, setLiveEvidenceLabel] = useState<string | null>(null);
 
+  const [reviewState, setReviewState] = useState<{ loading: boolean; error: string | null; data: unknown | null }>({ loading: false, error: null, data: null });
+  const [proposalObjective, setProposalObjective] = useState("");
+  const [proposalScope, setProposalScope] = useState("");
+  const [proposalCurrency, setProposalCurrency] = useState("USD");
+  const [proposalClientId, setProposalClientId] = useState("");
+  const [proposalGeography, setProposalGeography] = useState("");
+  const [proposalLanguage, setProposalLanguage] = useState("");
+  const [proposalOfferIds, setProposalOfferIds] = useState<string[]>([]);
+  const [clientMembershipSelector, setClientMembershipSelector] = useState("");
+  const [proposalState, setProposalState] = useState<{ loading: boolean; error: string | null; data: unknown | null }>({ loading: false, error: null, data: null });
+
   const [packet, setPacket] = useState<unknown | null>(null);
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [sourceLabel, setSourceLabel] = useState("no packet loaded — awaiting authenticated live report");
   const [demoEnabled, setDemoEnabled] = useState(false);
 
-  const boundary = liveResearchBoundaryCopy(liveKind, liveReason);
+  // Reflect an already-mounted in-memory bearer session on initial render instead of showing a stale warning.
+  useEffect(() => {
+    let active = true;
+    const session = props.session === undefined ? operatorResearchSession : props.session;
+    if (!session) return undefined;
+    if (session.hasCookieSession) {
+      setLiveKind((current) => (current === "auth_required" ? "idle" : current));
+      setLiveReason((current) => (current === "session_provider_unavailable" ? null : current));
+      return undefined;
+    }
+    const reader = session.getAccessToken ?? readAuthToken;
+    void reader().then((token) => {
+      if (!active || !token) return;
+      setLiveKind((current) => (current === "auth_required" ? "idle" : current));
+      setLiveReason((current) => (current === "session_provider_unavailable" ? null : current));
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [props.session]);
+
+  const boundary = liveResearchBoundaryCopy(liveKind, liveReason, LIVE_RESEARCH_REPORT_ENDPOINT);
+
+  function clearProposal() {
+    proposalPending.current?.abort();
+    setProposalState({ loading: false, error: null, data: null });
+  }
+
+  /** The review and the draft describe one subject, so neither may outlive a change to it. */
+  function changeSubject(set: (value: string) => void, value: string) {
+    set(value);
+    opportunityPending.current?.abort();
+    setReviewState({ loading: false, error: null, data: null });
+    clearProposal();
+  }
+
+  /** A draft belongs to one client, so it goes when the client changes. */
+  function changeClient(set: (value: string) => void, value: string) {
+    set(value);
+    clearProposal();
+  }
+
+  async function onOpportunityReview() {
+    if (!query.trim()) {
+      setReviewState({ loading: false, error: "Enter a candidate / product query first.", data: null });
+      return;
+    }
+    opportunityPending.current?.abort();
+    const controller = new AbortController();
+    opportunityPending.current = controller;
+    setReviewState({ loading: true, error: null, data: null });
+    const result = await fetchLiveOpportunityReview({
+      request: {
+        request_version: LIVE_OPPORTUNITY_REVIEW_REQUEST_VERSION,
+        query: query.trim(),
+        category: category.trim() || null,
+        geography: geography.trim() || null,
+        language: language.trim() || null,
+        buyer_context: buyerContext.trim() || null,
+      },
+      session: props.session === undefined ? operatorResearchSession : props.session,
+      fetchImpl: props.fetchImpl,
+      baseUrl: props.apiBaseUrl,
+      signal: controller.signal,
+    });
+    if (controller.signal.aborted) return;
+    if (result.kind !== "ok") {
+      setReviewState({
+        loading: false,
+        error: `${result.kind}: ${liveResearchBoundaryCopy(result.kind, result.reason, LIVE_OPPORTUNITY_REVIEW_ENDPOINT).body}`,
+        data: null,
+      });
+      return;
+    }
+    if (hasUnsafeResponseContent(result.payload)) {
+      setReviewState({ loading: false, error: "Response rejected by client-side secret/leak screen. Payload not shown.", data: null });
+      return;
+    }
+    setReviewState({ loading: false, error: null, data: result.payload });
+  }
+
+  async function onProposalDraftSubmit(event: FormEvent) {
+    event.preventDefault();
+    proposalPending.current?.abort();
+    const built = buildProposalDraftRequest({
+      clientId: proposalClientId,
+      objective: proposalObjective,
+      geography: proposalGeography,
+      language: proposalLanguage,
+      scope: proposalScope,
+      offerIds: proposalOfferIds,
+      currency: proposalCurrency,
+      research: query.trim()
+        ? {
+          query: query.trim(),
+          category: category.trim() || null,
+          geography: geography.trim() || null,
+          language: language.trim() || null,
+          buyer_context: buyerContext.trim() || null,
+        }
+        : null,
+    });
+    const refusal = !clientMembershipSelector.trim()
+      ? "Enter the client workspace (X-MarketOS-Workspace)."
+      : built.ok ? null : built.message;
+    if (!built.ok || refusal) {
+      setProposalState({ loading: false, error: refusal, data: null });
+      return;
+    }
+    const controller = new AbortController();
+    proposalPending.current = controller;
+    setProposalState({ loading: true, error: null, data: null });
+    const result = await fetchLiveProposalDraft({
+      request: built.request,
+      clientWorkspaceHeader: clientMembershipSelector.trim(),
+      session: props.session === undefined ? operatorResearchSession : props.session,
+      fetchImpl: props.fetchImpl,
+      baseUrl: props.apiBaseUrl,
+      signal: controller.signal,
+    });
+    if (controller.signal.aborted) return;
+    if (result.kind !== "ok") {
+      setProposalState({
+        loading: false,
+        error: `${result.kind}: ${liveResearchBoundaryCopy(result.kind, result.reason, LIVE_PROPOSAL_DRAFT_ENDPOINT).body}`,
+        data: null,
+      });
+      return;
+    }
+    if (hasUnsafeResponseContent(result.payload)) {
+      setProposalState({ loading: false, error: "Response rejected by client-side secret/leak screen. Payload not shown.", data: null });
+      return;
+    }
+    setProposalState({ loading: false, error: null, data: result.payload });
+  }
 
   function resetLiveOperational() {
     pending.current?.abort();
+    opportunityPending.current?.abort();
+    proposalPending.current?.abort();
     setLiveKind("auth_required");
     setLiveReason("session_provider_unavailable");
     setLiveSources([]);
     setLiveEvidenceLabel(null);
+    setClientMembershipSelector("");
+    setProposalClientId("");
+    setReviewState({ loading: false, error: null, data: null });
+    setProposalState({ loading: false, error: null, data: null });
     setPacket(null);
     setErrorMessage(null);
     setLoading(false);
@@ -240,7 +416,7 @@ function ResearchSessionPage(props: ConsultingResearchSurfacePageProps) {
             <input
               required
               value={query}
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={(event) => changeSubject(setQuery, event.target.value)}
               className="mt-1 w-full rounded border border-zinc-600 bg-zinc-900 px-2 py-1.5 text-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-400"
               autoComplete="off"
             />
@@ -249,7 +425,7 @@ function ResearchSessionPage(props: ConsultingResearchSurfacePageProps) {
             <span className="text-xs text-zinc-400">Category</span>
             <input
               value={category}
-              onChange={(event) => setCategory(event.target.value)}
+              onChange={(event) => changeSubject(setCategory, event.target.value)}
               className="mt-1 w-full rounded border border-zinc-600 bg-zinc-900 px-2 py-1.5 text-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-400"
               autoComplete="off"
             />
@@ -258,7 +434,7 @@ function ResearchSessionPage(props: ConsultingResearchSurfacePageProps) {
             <span className="text-xs text-zinc-400">Geography</span>
             <input
               value={geography}
-              onChange={(event) => setGeography(event.target.value)}
+              onChange={(event) => changeSubject(setGeography, event.target.value)}
               className="mt-1 w-full rounded border border-zinc-600 bg-zinc-900 px-2 py-1.5 text-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-400"
               autoComplete="off"
             />
@@ -267,7 +443,7 @@ function ResearchSessionPage(props: ConsultingResearchSurfacePageProps) {
             <span className="text-xs text-zinc-400">Language</span>
             <input
               value={language}
-              onChange={(event) => setLanguage(event.target.value)}
+              onChange={(event) => changeSubject(setLanguage, event.target.value)}
               className="mt-1 w-full rounded border border-zinc-600 bg-zinc-900 px-2 py-1.5 text-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-400"
               autoComplete="off"
             />
@@ -276,7 +452,7 @@ function ResearchSessionPage(props: ConsultingResearchSurfacePageProps) {
             <span className="text-xs text-zinc-400">Buyer context</span>
             <textarea
               value={buyerContext}
-              onChange={(event) => setBuyerContext(event.target.value)}
+              onChange={(event) => changeSubject(setBuyerContext, event.target.value)}
               rows={2}
               className="mt-1 w-full rounded border border-zinc-600 bg-zinc-900 px-2 py-1.5 text-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-400"
             />
@@ -284,9 +460,17 @@ function ResearchSessionPage(props: ConsultingResearchSurfacePageProps) {
           <div className="flex flex-wrap gap-2 sm:col-span-2">
             <button
               type="submit"
-              className="rounded border border-zinc-500 bg-zinc-800 px-3 py-1.5 text-sm text-zinc-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-400"
+              className="rounded border border-[#4F46E5] bg-[#4F46E5] px-3 py-1.5 text-sm font-medium text-white hover:bg-[#4D44E3] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C3C0FF]"
             >
               Request live report
+            </button>
+            <button
+              type="button"
+              onClick={() => void onOpportunityReview()}
+              disabled={reviewState.loading}
+              className="rounded border border-[#302F3E] bg-[#1F1F28] px-3 py-1.5 text-sm text-[#E4E1EE] hover:bg-[#2A2933] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C3C0FF] disabled:opacity-50"
+            >
+              {reviewState.loading ? "Reviewing opportunity…" : "Review stored opportunity"}
             </button>
             <button
               type="button"
@@ -299,6 +483,157 @@ function ResearchSessionPage(props: ConsultingResearchSurfacePageProps) {
               Reset live request
             </button>
           </div>
+        </form>
+
+        {(reviewState.error || reviewState.data) ? (
+          <div className="mt-3 rounded border border-[#302F3E] bg-[#1B1B24] p-3 text-xs text-[#E4E1EE]" aria-label="Stored opportunity review result">
+            <p className="font-semibold text-[#C3C0FF]">Stored opportunity &amp; economics review (server-computed, requires review)</p>
+            {reviewState.error ? (
+              <p role="alert" className="mt-1 text-[#FFB4AB]">{reviewState.error}</p>
+            ) : (
+              <pre className="mt-2 max-h-72 overflow-auto rounded bg-[#0E0D16] p-2 font-mono text-[11px] text-[#C7C4D8]">
+                {JSON.stringify(reviewState.data, null, 2)}
+              </pre>
+            )}
+          </div>
+        ) : null}
+
+        <form className="mt-4 space-y-2 rounded border border-[#302F3E] bg-[#1B1B24] p-3" onSubmit={onProposalDraftSubmit} aria-labelledby="proposal-draft-heading">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 id="proposal-draft-heading" className="text-sm font-semibold text-[#E4E1EE]">
+              Client-safe proposal draft
+            </h3>
+            <span className="rounded border border-[#413F82] bg-[#413F82]/30 px-2 py-0.5 text-[11px] text-[#E2DFFF]">
+              Draft only · human approval required
+            </span>
+          </div>
+          <p className="text-xs text-[#C7C4D8]">
+            Calls POST /api/consulting-research/proposal-draft using server-stored research gaps as open unknowns. Never approves, sends, or fabricates a draft on refusal.
+          </p>
+          <p className="text-xs text-[#C7C4D8]">
+            Every field is required. Client geography and language describe the proposal; the research fields above only pick the stored evidence.
+          </p>
+          <div className="grid gap-2 sm:grid-cols-3">
+            <label className="block">
+              <span className="text-xs text-[#C7C4D8]">Client workspace (X-MarketOS-Workspace)</span>
+              <input
+                required
+                maxLength={128}
+                value={clientMembershipSelector}
+                onChange={(event) => changeClient(setClientMembershipSelector, event.target.value)}
+                placeholder="ws_client"
+                autoComplete="off"
+                className="mt-1 w-full rounded border border-[#302F3E] bg-[#0E0D16] px-2 py-1.5 text-sm text-[#E4E1EE] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C3C0FF]"
+              />
+            </label>
+            <label className="block">
+              <span className="text-xs text-[#C7C4D8]">Client id</span>
+              <input
+                required
+                maxLength={128}
+                value={proposalClientId}
+                onChange={(event) => changeClient(setProposalClientId, event.target.value)}
+                placeholder="client-alpha"
+                autoComplete="off"
+                className="mt-1 w-full rounded border border-[#302F3E] bg-[#0E0D16] px-2 py-1.5 text-sm text-[#E4E1EE] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C3C0FF]"
+              />
+            </label>
+            <label className="block">
+              <span className="text-xs text-[#C7C4D8]">Pricing currency</span>
+              <input
+                required
+                maxLength={3}
+                value={proposalCurrency}
+                onChange={(event) => setProposalCurrency(event.target.value)}
+                placeholder="USD"
+                autoComplete="off"
+                className="mt-1 w-full rounded border border-[#302F3E] bg-[#0E0D16] px-2 py-1.5 text-sm text-[#E4E1EE] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C3C0FF]"
+              />
+            </label>
+            <label className="block sm:col-span-3">
+              <span className="text-xs text-[#C7C4D8]">Client objective</span>
+              <input
+                required
+                maxLength={512}
+                value={proposalObjective}
+                onChange={(event) => setProposalObjective(event.target.value)}
+                placeholder="Validate demand and landed-cost economics"
+                autoComplete="off"
+                className="mt-1 w-full rounded border border-[#302F3E] bg-[#0E0D16] px-2 py-1.5 text-sm text-[#E4E1EE] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C3C0FF]"
+              />
+            </label>
+            <label className="block">
+              <span className="text-xs text-[#C7C4D8]">Client geography</span>
+              <input
+                required
+                maxLength={512}
+                value={proposalGeography}
+                onChange={(event) => setProposalGeography(event.target.value)}
+                placeholder="Mexico"
+                autoComplete="off"
+                className="mt-1 w-full rounded border border-[#302F3E] bg-[#0E0D16] px-2 py-1.5 text-sm text-[#E4E1EE] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C3C0FF]"
+              />
+            </label>
+            <label className="block">
+              <span className="text-xs text-[#C7C4D8]">Proposal language</span>
+              <input
+                required
+                maxLength={512}
+                value={proposalLanguage}
+                onChange={(event) => setProposalLanguage(event.target.value)}
+                placeholder="es-MX"
+                autoComplete="off"
+                className="mt-1 w-full rounded border border-[#302F3E] bg-[#0E0D16] px-2 py-1.5 text-sm text-[#E4E1EE] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C3C0FF]"
+              />
+            </label>
+            <label className="block sm:col-span-3">
+              <span className="text-xs text-[#C7C4D8]">Scope</span>
+              <input
+                required
+                maxLength={512}
+                value={proposalScope}
+                onChange={(event) => setProposalScope(event.target.value)}
+                placeholder="Phase 1 research &amp; unit-economics review"
+                autoComplete="off"
+                className="mt-1 w-full rounded border border-[#302F3E] bg-[#0E0D16] px-2 py-1.5 text-sm text-[#E4E1EE] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C3C0FF]"
+              />
+            </label>
+          </div>
+          <fieldset className="text-sm text-[#E4E1EE]">
+            <legend className="text-xs text-[#C7C4D8]">Offers (select at least one)</legend>
+            <div className="mt-1 grid gap-1 sm:grid-cols-2">
+              {CONSULTING_OFFERS.map((offer) => (
+                <label key={offer.id} className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={proposalOfferIds.includes(offer.id)}
+                    onChange={(event) => {
+                      const { checked } = event.target;
+                      setProposalOfferIds((current) => checked
+                        ? [...current, offer.id]
+                        : current.filter((id) => id !== offer.id));
+                    }}
+                  />
+                  {offer.name}
+                </label>
+              ))}
+            </div>
+          </fieldset>
+          <button
+            type="submit"
+            disabled={proposalState.loading}
+            className="rounded border border-[#4F46E5] bg-[#4F46E5] px-3 py-1.5 text-sm font-medium text-white hover:bg-[#4D44E3] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C3C0FF] disabled:opacity-50"
+          >
+            {proposalState.loading ? "Drafting proposal…" : "Generate proposal draft"}
+          </button>
+          {proposalState.error ? (
+            <p role="alert" className="text-xs text-[#FFB4AB]">{proposalState.error}</p>
+          ) : null}
+          {proposalState.data ? (
+            <pre className="max-h-72 overflow-auto rounded bg-[#0E0D16] p-2 font-mono text-[11px] text-[#C7C4D8]">
+              {JSON.stringify(proposalState.data, null, 2)}
+            </pre>
+          ) : null}
         </form>
 
         {liveSources.length > 0 ? (

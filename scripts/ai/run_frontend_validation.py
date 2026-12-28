@@ -22,6 +22,8 @@ SAFE_ENVIRONMENT_KEYS = frozenset(
     {
         "PATH",
         "SYSTEMROOT",
+        "SYSTEMDRIVE",
+        "OS",
         "WINDIR",
         "TEMP",
         "TMP",

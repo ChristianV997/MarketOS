@@ -60,6 +60,12 @@ _NEWEST_FIRST = (
 _MAX_ROWS    = int(os.getenv("RUNTIME_REPLAY_MAX_ROWS", "5000"))
 _PRUNE_EVERY = 500
 
+# Pruning goes by age: by run, then by insertion order. Not by sequence_id, because rows
+# without one sort last within a run above, which would let old ones outlive every newer
+# numbered event. Not by ts within a run either: a clock set back, or a ts taken from an
+# outside payload, would delete the newest events. Rows from before run_id have only ts.
+_PRUNE_OLDEST_FIRST = "COALESCE(run_id, 0) ASC, CASE WHEN run_id IS NULL THEN ts END ASC, rowid ASC"
+
 
 class RuntimeReplayStore:
     """Append-only event log backed by DuckDB."""
@@ -167,13 +173,16 @@ class RuntimeReplayStore:
 
                 if total > _MAX_ROWS:
                     excess = total - _MAX_ROWS
-                    # Events without a sequence_id go last: they include the artifact
-                    # records that the registry is rebuilt from after a restart.
+                    # The artifact registry is rebuilt from its records after a restart,
+                    # so the newest of them are kept. The cap leaves room for other events.
+                    keep_artifacts = max(0, _MAX_ROWS - min(_PRUNE_EVERY, max(1, _MAX_ROWS // 10)))
                     self._conn.execute(
                         "DELETE FROM runtime_events WHERE rowid IN "
-                        "(SELECT rowid FROM runtime_events "
-                        f"ORDER BY (sequence_id IS NULL) ASC, {_OLDEST_FIRST} LIMIT ?)",
-                        [excess],
+                        "(SELECT rowid FROM runtime_events WHERE rowid NOT IN "
+                        "(SELECT rowid FROM runtime_events WHERE type LIKE 'artifact.%.registered' "
+                        f"ORDER BY {_NEWEST_FIRST} LIMIT ?) "
+                        f"ORDER BY {_PRUNE_OLDEST_FIRST} LIMIT ?)",
+                        [keep_artifacts, excess],
                     )
                     self._count = _MAX_ROWS
 

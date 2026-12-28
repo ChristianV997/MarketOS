@@ -23,7 +23,8 @@ export default defineConfig({
           if (!id.includes("node_modules")) return undefined;
           if (id.includes("recharts") || id.includes("d3-")) return "vendor-charts";
           if (id.includes("reactflow") || id.includes("@reactflow")) return "vendor-flow";
-          if (id.includes("posthog") || id.includes("lucide-react")) return "vendor-ui";
+          if (id.includes("lucide-react")) return "vendor-ui";
+          if (id.includes("posthog-js")) return "vendor-analytics";
           if (
             id.includes("/react/")
             || id.includes("\\react\\")
