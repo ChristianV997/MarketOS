@@ -37,6 +37,7 @@ from backend.identity.operator_gates import commerce_execution_gate, intelligenc
 from backend.identity.workspaces import WorkspaceAccess
 from backend.security.cors import parse_allowed_origins
 from backend.security.request_context import RequestContextMiddleware
+from api.routes._workspace_binding import verified_workspace
 from api.routes.event_access import event_read_gate
 
 # ── structured logging ────────────────────────────────────────────────────────
@@ -945,21 +946,23 @@ def integration_webhook(source: str, payload: dict[str, Any] = Body(...), x_webh
 
 @app.post("/commerce/publish")
 def commerce_publish(payload: dict[str, Any] | None = Body(default=None), _access: WorkspaceAccess = Depends(commerce_execution_gate)):
-    """Publish one canonical CreativeBundle through the publishing adapter."""
+    """Publish one canonical CreativeBundle through the publishing adapter, for the caller's own workspace."""
+    data = payload or {}
+    bundle_data = data.get("bundle") if isinstance(data.get("bundle"), dict) else data
+    workspace = verified_workspace(bundle_data.get("workspace"), _access)
     try:
         from backend.commerce.live_authority import decide_dispatch, parse_dry_run
 
-        data = payload or {}
         dry_run = parse_dry_run(data)
         if dry_run is None:
             return {"published": False, "reasons": ["invalid_dry_run_flag"]}
         decision = decide_dispatch(dry_run=dry_run)
         if not decision.allowed:
             return {"published": False, "approval_state": decision.approval_state, "reasons": list(decision.reasons)}
-        bundle_data = data.get("bundle") if isinstance(data.get("bundle"), dict) else data
         from backend.commerce.contracts import CreativeBundle
         from backend.commerce.loop import CommerceLoop
-        bundle = CreativeBundle(**{key: value for key, value in bundle_data.items() if key in CreativeBundle.__dataclass_fields__})
+        fields = {key: value for key, value in bundle_data.items() if key in CreativeBundle.__dataclass_fields__}
+        bundle = CreativeBundle(**{**fields, "workspace": workspace})
         records = CommerceLoop().publish_creatives(
             [bundle], dry_run=decision.dry_run,
             approval_state=decision.approval_state,
