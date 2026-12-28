@@ -101,7 +101,7 @@ export default function Campaigns() {
           <table className="w-full text-xs">
             <thead>
               <tr className="text-zinc-600 border-b border-white/[0.04]">
-                {["Campaign","Product","ROAS","Spend","Revenue","CTR","Status","Actions"].map((h) => (
+                {["Campaign","Region","ROAS","Spend","Revenue","CTR","Status","Actions"].map((h) => (
                   <th key={h} className="text-left px-4 py-2.5 font-medium whitespace-nowrap">{h}</th>
                 ))}
               </tr>
@@ -119,7 +119,7 @@ export default function Campaigns() {
                 return (
                   <tr key={id} className="border-b border-white/[0.03] hover:bg-white/[0.02] transition-colors">
                     <td className="px-4 py-2.5 font-mono text-zinc-400 text-[10px]">{id.slice(0, 12)}…</td>
-                    <td className="px-4 py-2.5 text-zinc-200">{String(c.product ?? "—")}</td>
+                    <td className="px-4 py-2.5 text-zinc-200">{String(c.geo ?? "—")}</td>
                     <td className={cn("px-4 py-2.5 font-mono", roas >= 1.5 ? "text-emerald-400" : roas >= 1.0 ? "text-amber-400" : "text-red-400")}>
                       {fmt(roas)}×
                     </td>
