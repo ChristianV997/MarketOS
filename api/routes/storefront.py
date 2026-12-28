@@ -112,11 +112,18 @@ _PIXEL_LOADER = (
 )
 
 
+def _takes_real_money() -> bool:
+    from backend.commerce.checkout import _dry_run
+
+    return not _dry_run() and os.getenv("STRIPE_SECRET_KEY", "").startswith(("sk_live_", "rk_live_"))
+
+
 def _pixel_script(product_id: str, price: float, purchased: bool) -> str:
     """The Meta pixel for a product page ("" when META_PIXEL_ID is not set).
 
     Purchase is reported only on the return from checkout in the tab where Buy
-    was clicked, once, so a reload or a shared link counts nothing. It only
+    was clicked, once, so a reload or a shared link counts nothing. A dry run or
+    a Stripe test key takes no money, so it reports none: the ads optimise on it. It only
     guides Meta's delivery: orders and revenue come from the Stripe webhook."""
     from backend.integrations.meta_ads_client import pixel_id
 
@@ -126,7 +133,9 @@ def _pixel_script(product_id: str, price: float, purchased: bool) -> str:
     item = json.dumps({"content_ids": [product_id], "content_type": "product",
                        "value": round(float(price), 2), "currency": "USD"}).replace("<", "\\u003c")
     key = json.dumps(f"mos_buy_{product_id}").replace("<", "\\u003c")
-    if purchased:
+    if purchased and not _takes_real_money():
+        event = ""
+    elif purchased:
         event = (f"try{{if(sessionStorage.getItem({key})){{sessionStorage.removeItem({key});"
                  f"fbq('track','Purchase',{item});}}}}catch(e){{}}")
     else:
