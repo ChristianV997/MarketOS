@@ -78,10 +78,14 @@ def _adopt_settings(repository: PostgresWorkspaceRepository, workspace_id: str, 
     old = registry.get(source) or registry.by_name(source)
     if old is None or old.workspace_id == workspace_id:
         return 1, {"error": "unknown_legacy_settings"}
+    if repository.workspace_type(old.workspace_id) is not None:
+        return 1, {"error": "source_is_a_current_workspace"}
     default = ClientWorkspace(
         workspace_id=workspace_id, name=workspace_id, workspace_type=workspace_type,
         mode="client_service" if workspace_type == "client_service" else "internal_own_store")
     current = registry.get(workspace_id) or default
+    if current.live_mode_enabled:  # a new ceiling could complete its live checklist
+        return 1, {"error": "workspace_is_live"}
     settings = {name: getattr(old, name) for name in _ADOPTED}
     if any(getattr(current, name) not in (getattr(default, name), value) for name, value in settings.items()):
         return 1, {"error": "workspace_already_has_settings"}

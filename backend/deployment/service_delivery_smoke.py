@@ -366,6 +366,14 @@ def validate_service_delivery_projection(
     }
 
 
+def _is_identity_refusal(exc: urllib_error.HTTPError) -> bool:
+    """Sign-in refusals carry ``{"detail": {"code": ...}}``; an outage or a proxy page does not."""
+    try:
+        return isinstance(json.loads(exc.read(65536))["detail"]["code"], str)
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
+
+
 def probe_service_delivery_workbench(
     base_url: str | None = None,
     timeout_seconds: float = 2.0,
@@ -479,7 +487,7 @@ def probe_service_delivery_workbench(
                     "reason": "rate_limited_ok",
                     "detail": "Rate limit middleware active and responding.",
                 }
-            elif exc.code in (401, 403, 503):
+            elif exc.code in (401, 403) or (exc.code == 503 and _is_identity_refusal(exc)):
                 return {
                     "mode": "http",
                     "status": "unavailable",

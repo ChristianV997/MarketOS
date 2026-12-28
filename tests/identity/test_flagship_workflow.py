@@ -202,3 +202,20 @@ def test_performance_without_a_readable_source_is_unavailable_not_empty(client, 
     assert client.get(PERFORMANCE, headers=A).status_code == 503
     monkeypatch.setenv("MARKETOS_EVENT_READ_JSONL_PATH", "/etc/hostname")
     assert client.get(PERFORMANCE, headers=A).status_code == 503
+
+
+@pytest.mark.parametrize("url,headers,body,field", [
+    (REVIEW, A, review_body(), "economics"), (PROPOSAL, CLIENT, proposal_body(), "economics"),
+    (PROPOSAL, CLIENT, proposal_body(), "scope"), (PROPOSAL, CLIENT, proposal_body(), "assumptions"),
+])
+def test_deeply_nested_requests_are_refused(client, url, headers, body, field):
+    nested = json.loads('{"a":' * 700 + "1" + "}" * 700)
+    assert client.post(url, headers=headers, json={**body, field: nested}).status_code == 422
+
+
+def test_performance_with_nothing_readable_is_unavailable_not_empty(client, tmp_path, monkeypatch):
+    path = tmp_path / "events.jsonl"
+    path.write_text("bad\nbad\n")
+    monkeypatch.setattr("api.routes.owner_reports.ARTIFACTS", tmp_path)
+    monkeypatch.setenv("MARKETOS_EVENT_READ_JSONL_PATH", str(path))
+    assert client.get("/api/owner/performance", headers=A).status_code == 503

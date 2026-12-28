@@ -200,6 +200,11 @@ def test_old_settings_move_only_when_asked_and_never_with_live_mode(production, 
     assert restarted.get(old.workspace_id) == old
     assert admin(capsys, *adopt, "--apply")[0] == 0, "running it again is safe"
 
+    other = admin(capsys, "create-workspace", "--type", "internal", "--name", "Other", "--apply")[1]["workspace_id"]
+    assert admin(capsys, "adopt-settings", "--workspace", other, "--from", workspace)[1] == {"error": "source_is_a_current_workspace"}
+    registry.register(ClientWorkspace(workspace_id=other, name=other, live_mode_enabled=True))
+    assert admin(capsys, "adopt-settings", "--workspace", other, "--from", "my store")[1] == {"error": "workspace_is_live"}
+
     moved.budget_ceiling_monthly = 50.0
     registry.update(moved)
     assert admin(capsys, *adopt, "--apply") == (1, {"error": "workspace_already_has_settings"})

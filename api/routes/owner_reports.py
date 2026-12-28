@@ -46,7 +46,7 @@ def owner_performance(
         raise HTTPException(503, "owner_performance_unavailable")
     events, warnings = load_events_from_jsonl(configured, max_bytes=MAX_EVENT_JSONL_BYTES, allowed_root=ARTIFACTS)
     malformed = sum(item.startswith("malformed_jsonl_row:") for item in warnings)
-    if malformed != len(warnings):
+    if malformed != len(warnings) or (malformed and not events):
         raise HTTPException(503, "owner_performance_unavailable")
     end = period_end or datetime.now(timezone.utc).date()
     try:

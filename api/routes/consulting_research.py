@@ -40,6 +40,12 @@ def _invalid() -> HTTPException:
     return HTTPException(422, "invalid_research_request")
 
 
+def _too_deep(value: Any, levels: int = 32) -> bool:
+    """Refused before anything walks the payload, because deep nesting exhausts the stack."""
+    children = value.values() if isinstance(value, dict) else value if isinstance(value, list) else ()
+    return levels == 0 or any(_too_deep(child, levels - 1) for child in children)
+
+
 def _storable_json(value: Any) -> bool:
     if isinstance(value, dict):
         return all(storable(key) and _storable_json(item) for key, item in value.items())
@@ -112,7 +118,7 @@ def consulting_opportunity(
     store: MarketEvidenceStore = Depends(get_market_evidence_store),
 ):
     """Synthesis, unit economics and the client-safe projection for one stored subject. Always needs review."""
-    if (request.query_params or "x-marketos-workspace" in request.headers
+    if (request.query_params or "x-marketos-workspace" in request.headers or _too_deep(payload)
             or payload.pop("request_version", None) != "stored-opportunity-review-request-v1"):
         raise _invalid()
     return _json(_review(access, store, payload))
@@ -136,7 +142,7 @@ def consulting_proposal_draft(
     from backend.workspaces.registry import get_workspace_registry
     from services.consulting_proposal_draft import ConsultingProposalDraftError, build_consulting_proposal_draft
 
-    if (request.query_params or payload.keys() - _PROPOSAL_FIELDS
+    if (request.query_params or payload.keys() - _PROPOSAL_FIELDS or _too_deep(payload)
             or payload.pop("request_version", None) != "consulting-proposal-draft-request-v1"):
         raise _invalid()
     workspace_id = bound_workspace(payload, client)

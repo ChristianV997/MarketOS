@@ -592,3 +592,17 @@ def test_cli_mutation_flags_return_exit_code_1(monkeypatch):
     monkeypatch.setenv("MARKETOS_ENABLE_LIVE_ACTIONS", "1")
     exit_code = cli_main(["--json"])
     assert exit_code == 1
+
+
+@pytest.mark.parametrize("body,status", [
+    (b'{"detail": {"code": "verifier_unavailable"}}', "unavailable"), (b"<h1>Bad gateway</h1>", "failed"),
+])
+def test_only_a_sign_in_refusal_excuses_a_503(body, status):
+    import io
+
+    class Opener:
+        def open(self, request, timeout):
+            raise HTTPError(request.full_url, 503, "unavailable", {}, io.BytesIO(body))
+
+    with patch("backend.deployment.service_delivery_smoke.urllib_request.build_opener", return_value=Opener()):
+        assert probe_service_delivery_workbench(base_url="http://127.0.0.1:3000")["status"] == status
