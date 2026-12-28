@@ -78,3 +78,23 @@ def test_it_can_be_taken_again_by_its_holder_and_is_freed_after_an_error(state):
     thread.start()
     thread.join(10)
     assert taken == [True]
+
+
+def test_a_mixed_transaction_refuses_its_live_leg_while_the_lock_is_unshared(monkeypatch, tmp_path):
+    from backend.launch import orchestrator
+    from backend.orchestration import transaction
+    from backend.risk import gate
+
+    launched = []
+    monkeypatch.setattr(orchestrator, "_platform_is_live", lambda platform: platform == "tiktok")
+    monkeypatch.setattr(gate, "live_action_approved", lambda *a, **k: True)
+    monkeypatch.setattr(gate, "check_caps",
+                        lambda amount: {"allowed": True, "adjusted_amount": amount, "reason": "ok"})
+    monkeypatch.setattr(type(gate.spend_lock), "unshared", property(lambda self: True))
+    tx = transaction.LaunchTransaction()
+    tx._launchers = {p: (lambda *a, p=p: launched.append(p) or {"platform": p, "status": "live"})
+                     for p in ("tiktok", "meta")}
+
+    tx.execute({"product": "p"}, budget_daily=5.0)
+
+    assert launched == ["meta"]
