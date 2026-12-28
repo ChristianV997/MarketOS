@@ -1,8 +1,8 @@
 from backend.discovery.evidence_source_contract import EvidenceRecord, EvidenceSourceCapability, EvidenceSourceRegistry
 
 
-def test_source_safety_and_provenance():
-    registry = EvidenceSourceRegistry(":memory:")
+def test_source_safety_and_provenance(tmp_path):
+    registry = EvidenceSourceRegistry(tmp_path / "sources.json")
     registry.register_source(EvidenceSourceCapability("safe", "fixture", True, False, False, False, True, "static"))
     registry.register_source(EvidenceSourceCapability("live", "external_live", True, True, True, False, False, "live_unavailable"))
     assert registry.validate_source_safe("safe")["allowed"] is True
