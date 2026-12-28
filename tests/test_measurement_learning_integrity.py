@@ -108,6 +108,82 @@ def test_restore_drops_the_old_actual_versus_actual_pairs():
     assert again.total_paired == 2
 
 
+# ── 2. feedback collection ───────────────────────────────────────────────────
+
+@pytest.fixture
+def feedback(monkeypatch, tmp_path):
+    import core.content.feedback_ledger as ledger_mod
+    import core.content.patterns as pat_mod
+    import core.content.playbook as pb_mod
+
+    path = str(tmp_path / "counted.json")
+    playbooks, patterns = pb_mod.PlaybookMemory(), pat_mod.PatternStore()
+    for store in (playbooks, patterns):
+        monkeypatch.setattr(store, "_persist", lambda: None)
+    monkeypatch.setattr(pb_mod, "playbook_memory", playbooks)
+    monkeypatch.setattr(pat_mod, "pattern_store", patterns)
+
+    def restart():
+        monkeypatch.setattr(ledger_mod, "feedback_ledger", ledger_mod.FeedbackLedger(path))
+
+    restart()
+    return types.SimpleNamespace(playbooks=playbooks, patterns=patterns, restart=restart)
+
+
+def _collect():
+    from orchestrator.main import _run_feedback_collection
+    result = _run_feedback_collection()
+    assert result["status"] == "ok", result
+    return result
+
+
+def test_one_event_stays_one_piece_of_evidence(feedback, monkeypatch):
+    from backend.decision.organic_gate import gate_launch
+    _use_rows(monkeypatch, [_row("a")])
+
+    for _ in range(15):
+        _collect()
+        feedback.restart()
+
+    playbook = feedback.playbooks.get("Widget")
+    assert playbook.evidence_count == 1
+    assert not gate_launch(playbook)
+    assert feedback.patterns.get_observation_count("Hook A") == 1
+
+
+def test_distinct_events_all_count_even_after_the_log_is_trimmed(feedback, monkeypatch):
+    rows = [_row(f"e{i}") for i in range(10)]
+    _use_rows(monkeypatch, rows)
+    _collect()
+    del rows[:7]
+    rows.append(_row("new"))
+    _collect()
+    assert feedback.playbooks.get("Widget").evidence_count == 11
+
+
+def test_losing_rows_count_once_and_keep_the_winning_hooks(feedback, monkeypatch):
+    rows = [_row("w", roas=3.0)]
+    _use_rows(monkeypatch, rows)
+    _collect()
+    rows.append(_row("l", roas=1.0, hook="Weak hook"))
+    _collect()
+    _collect()
+
+    playbook = feedback.playbooks.get("Widget")
+    assert (playbook.evidence_count, playbook.estimated_roas) == (2, 2.0)
+    assert playbook.top_hooks[0] == "Hook A"
+
+
+def test_losses_seen_before_the_first_win_still_lower_the_estimate(feedback, monkeypatch):
+    rows = [_row("l", roas=1.0)]
+    _use_rows(monkeypatch, rows)
+    _collect()
+    assert feedback.playbooks.all() == []
+    rows.append(_row("w", roas=3.0))
+    _collect()
+    assert feedback.playbooks.get("Widget").estimated_roas == 2.0
+
+
 # ── row identity ─────────────────────────────────────────────────────────────
 
 def test_rows_saved_before_ids_existed_survive_a_database_round_trip(tmp_path):

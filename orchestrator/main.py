@@ -602,9 +602,7 @@ def _run_execution_cycle() -> dict[str, Any]:
 @worker_safe()
 def _run_feedback_collection() -> dict[str, Any]:
     """Classify recent content events, extract patterns, and update playbooks."""
-    from core.content.feedback import batch_classify
-    from core.content.patterns import extract_patterns, pattern_store
-    from core.content.playbook import generate_playbook, playbook_memory
+    from core.content.feedback_ledger import collect_feedback
     try:
         from backend.api import _state  # type: ignore[attr-defined]
         rows = list(_state.event_log.rows[-50:])
@@ -612,21 +610,13 @@ def _run_feedback_collection() -> dict[str, Any]:
         rows = []
     if not rows:
         return {"status": "skipped", "reason": "no_events"}
-    classified = batch_classify(rows)
-    winners = [e for e in classified if e.get("label") == "WINNER"]
-    if winners:
-        patterns = extract_patterns(winners)
-        pattern_store.update(patterns)
-        products = {e.get("product", "") for e in winners if e.get("product")}
-        for product in products:
-            product_events = [e for e in classified if e.get("product") == product]
-            try:
-                from core.system.phase_controller import phase_controller
-                phase = phase_controller.current.value
-            except Exception:
-                phase = "EXPLORE"
-            playbook_memory.upsert(generate_playbook(product, product_events, phase))
-    return {"status": "ok", "classified": len(classified), "winners": len(winners)}
+    try:
+        from core.system.phase_controller import phase_controller
+        phase = phase_controller.current.value
+    except Exception:
+        phase = "EXPLORE"
+    # The same rows are read on every run; collect_feedback counts each one once.
+    return {"status": "ok", **collect_feedback(rows, phase)}
 
 
 _SCALING_MIN_INTERVAL_S = float(os.getenv("SCALING_MIN_INTERVAL_S", "900"))
