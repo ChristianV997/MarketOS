@@ -2,13 +2,18 @@ import json
 import os
 from collections import defaultdict
 
-META_HP_PATH = "backend/ci/hyperparams_meta.json"
+# Checked in with the code; the starting point when there is no runtime copy yet.
+SEED_PATH = "backend/ci/hyperparams_meta.json"
+# With a state directory configured, runtime writes go there instead of the checkout.
+_STATE_DIR = os.getenv("MARKETOS_STATE_DIR")
+META_HP_PATH = os.path.join(_STATE_DIR, "hyperparams_meta.json") if _STATE_DIR else SEED_PATH
 
 
 def load_hp_meta():
-    if not os.path.exists(META_HP_PATH):
+    path = META_HP_PATH if os.path.exists(META_HP_PATH) else SEED_PATH
+    if not os.path.exists(path):
         return {"history": [], "best": {}}
-    with open(META_HP_PATH, "r") as f:
+    with open(path, "r") as f:
         return json.load(f)
 
 
