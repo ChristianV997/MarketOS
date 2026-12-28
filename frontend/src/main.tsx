@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createBrowserRouter, RouterProvider } from "react-router-dom";
 import Shell from "./components/layout/Shell";
 import ClientShell from "./components/layout/ClientShell";
+import { NotFound, RouteError } from "./components/RouteFallbacks";
 import OwnerResearchPortfolioPage from "./features/owner-research-portfolio/OwnerResearchPortfolioPage";
 import ClientProfileOnboardingPage from "./features/client-crm-profile/ClientProfileOnboardingPage";
 import { ApprovalLedgerReviewPage } from "./features/companyos-approval-ledger-review";
@@ -65,31 +66,42 @@ const router = createBrowserRouter([
   {
     element: <Shell />,
     children: [
-      { path: "/", element: <LazyPage><Dashboard /></LazyPage> },
-      { path: "/campaigns", element: <LazyPage><Campaigns /></LazyPage> },
-      { path: "/products", element: <LazyPage><Products /></LazyPage> },
-      { path: "/creatives", element: <LazyPage><Creatives /></LazyPage> },
-      { path: "/signals", element: <LazyPage><Signals /></LazyPage> },
-      { path: "/runtime", element: <LazyPage><Runtime /></LazyPage> },
-      { path: "/risk", element: <LazyPage><Risk /></LazyPage> },
-      { path: "/replay", element: <LazyPage><Replay /></LazyPage> },
-      { path: "/services", element: <LazyPage><Services /></LazyPage> },
-      { path: "/operator/events", element: <LazyPage><OperatorEventDashboard /></LazyPage> },
-      { path: "/operator/services", element: <LazyPage><ServiceDeliveryWorkbench /></LazyPage> },
-      { path: "/operator/first-phase", element: <LazyPage><FirstPhaseEvidenceCockpitPage /></LazyPage> },
-      { path: "/operator/performance", element: <LazyPage><OwnerPerformancePage /></LazyPage> },
-      { path: "/operator/research", element: <OwnerResearchPortfolioPage /> },
-      { path: "/research", element: <OwnerResearchPortfolioPage /> },
-      { path: "/operator/approval-ledger", element: <ApprovalLedgerReviewPage /> },
-      { path: "/operator/consulting-research", element: <ConsultingResearchSurfacePage /> },
+      {
+        errorElement: <RouteError />,
+        children: [
+          { path: "/", element: <LazyPage><Dashboard /></LazyPage> },
+          { path: "/campaigns", element: <LazyPage><Campaigns /></LazyPage> },
+          { path: "/products", element: <LazyPage><Products /></LazyPage> },
+          { path: "/creatives", element: <LazyPage><Creatives /></LazyPage> },
+          { path: "/signals", element: <LazyPage><Signals /></LazyPage> },
+          { path: "/runtime", element: <LazyPage><Runtime /></LazyPage> },
+          { path: "/risk", element: <LazyPage><Risk /></LazyPage> },
+          { path: "/replay", element: <LazyPage><Replay /></LazyPage> },
+          { path: "/services", element: <LazyPage><Services /></LazyPage> },
+          { path: "/operator/events", element: <LazyPage><OperatorEventDashboard /></LazyPage> },
+          { path: "/operator/services", element: <LazyPage><ServiceDeliveryWorkbench /></LazyPage> },
+          { path: "/operator/first-phase", element: <LazyPage><FirstPhaseEvidenceCockpitPage /></LazyPage> },
+          { path: "/operator/performance", element: <LazyPage><OwnerPerformancePage /></LazyPage> },
+          { path: "/operator/research", element: <OwnerResearchPortfolioPage /> },
+          { path: "/research", element: <OwnerResearchPortfolioPage /> },
+          { path: "/operator/approval-ledger", element: <ApprovalLedgerReviewPage /> },
+          { path: "/operator/consulting-research", element: <ConsultingResearchSurfacePage /> },
+          { path: "*", element: <NotFound /> },
+        ],
+      },
     ],
   },
   {
     element: <ClientShell />,
     children: [
-      { path: "/client/profile", element: <ClientProfileOnboardingPage /> },
-      { path: "/client/onboarding", element: <ClientProfileOnboardingPage /> },
-      { path: "/crm", element: <ClientProfileOnboardingPage /> },
+      {
+        errorElement: <RouteError />,
+        children: [
+          { path: "/client/profile", element: <ClientProfileOnboardingPage /> },
+          { path: "/client/onboarding", element: <ClientProfileOnboardingPage /> },
+          { path: "/crm", element: <ClientProfileOnboardingPage /> },
+        ],
+      },
     ],
   },
 ]);
