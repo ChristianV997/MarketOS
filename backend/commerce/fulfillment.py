@@ -302,6 +302,8 @@ def retry_failed_orders(limit: int = 50, max_attempts: int = _MAX_FULFILLMENT_AT
         if order.fulfillment_attempts >= max_attempts:
             exhausted += 1
             continue
+        if order.product_id == "multiple_items":  # held for a person: there is no one item to order
+            continue
         result = _place_one_order(order)
         results.append(result)
         if result["status"] == "placed":

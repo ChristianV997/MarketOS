@@ -262,14 +262,37 @@ def _apply_shopify_reversals(shopify_order_id: str) -> dict | None:
              or order_repository.get_order(f"test_{shopify_order_id}"))
     if order is None or order.source != "shopify":
         return None
-    refunded = order_repository.shopify_refund_total(shopify_order_id)
+    refunded, unconverted = order_repository.shopify_refunds(shopify_order_id, order.currency)
     cancelled = order_repository.event_already_seen(f"shopify_cancelled_{shopify_order_id}")
     if cancelled or (refunded > 0 and refunded >= order.amount - 0.005):
         result = reverse_order(order.order_id, reason="orders/cancelled" if cancelled else "refunds/create")
         if order_repository.get_order(order.order_id).fulfillment_status != "REFUNDED":
             raise RuntimeError(f"order_not_reversed: {result.get('error')}")
         return result
-    return record_partial_refund(order.order_id, refunded) if refunded > 0 else None
+    result = record_partial_refund(order.order_id, refunded) if refunded > 0 else None
+    if unconverted and order.fulfillment_status != "REFUNDED":
+        return _hold_for_refund_currency(order.order_id)
+    return result
+
+
+def _hold_for_refund_currency(order_id: str) -> dict:
+    """A refund in the buyer's currency can't be measured against the order's total, so it
+    may be all of it. Nothing more is sent to a supplier, and a person looks at it."""
+    from backend.data.repositories.order_repository import order_repository
+    from backend.monitoring.alerts import raise_alert
+
+    if order_repository.get_order(order_id).fulfillment_status == "RECEIVED":
+        order_repository.update_fulfillment(order_id, "FAILED")
+    status = order_repository.get_order(order_id).fulfillment_status
+    if status == "RECEIVED":
+        raise RuntimeError("order_not_held")
+    held = status == "FAILED"
+    raise_alert(f"refund_currency:{order_id}",
+                f"Shopify order {order_id} has a refund in another currency, so its size is unknown. "
+                + ("Nothing was sent to a supplier: check the refund, then order by hand or refund the rest."
+                   if held else "It already went to the supplier: check the refund and cancel there if it is full."),
+                order_id=order_id, reason="refund_currency")
+    return {"status": "ok", "order_id": order_id, "needs_review": "refund_currency"}
 
 
 def _handle_shopify_reversal_event(topic: str, event: dict) -> dict:
@@ -285,13 +308,17 @@ def _handle_shopify_reversal_event(topic: str, event: dict) -> dict:
         order_repository.mark_event_seen(f"shopify_cancelled_{order_id}", source="shopify")
     else:
         # A pending refund counts: no second event comes when it settles.
-        amount = sum(
-            float(((t.get("amount_set") or {}).get("shop_money") or {}).get("amount") or t.get("amount") or 0)
-            for t in event.get("transactions") or []
-            if t.get("kind") == "refund" and t.get("status") not in ("failure", "error"))
-        if amount <= 0:
+        amounts: dict[str, float] = {}  # by currency; "" is the shop's own
+        for t in event.get("transactions") or []:
+            if t.get("kind") != "refund" or t.get("status") in ("failure", "error"):
+                continue
+            shop_money = ((t.get("amount_set") or {}).get("shop_money") or {}).get("amount")
+            currency = "" if shop_money else str(t.get("currency") or "").upper()
+            amounts[currency] = amounts.get(currency, 0.0) + float(shop_money or t.get("amount") or 0)
+        if not any(value > 0 for value in amounts.values()):
             return {"status": "ok", "ignored": "no_money_refunded"}
-        order_repository.record_shopify_refund(event_id, order_id, amount)
+        for currency, value in amounts.items():
+            order_repository.record_shopify_refund(f"{event_id}:{currency}", order_id, value, currency)
     return _apply_shopify_reversals(order_id) or {"status": "ok", "ignored": f"{topic}_no_matching_order"}
 
 
@@ -305,7 +332,7 @@ def _alert_multi_item_order(order_id: str, line_items: list[dict]) -> None:
     items = ", ".join(f"{i.get('quantity', 1)} x {i.get('sku') or i.get('title') or i.get('product_id')}"
                       for i in line_items)
     raise_alert(f"multi_item_order:{order_id}",
-                f"Paid Shopify order {order_id} has {len(line_items)} different items ({items}). Nothing was "
+                f"Paid Shopify order {order_id} has {len(line_items)} line items ({items}). Nothing was "
                 f"sent to a supplier: order every item by hand, or refund it.",
                 order_id=order_id, reason="multiple_items")
 
@@ -376,7 +403,6 @@ async def shopify_webhook(
             "product_id": ("multiple_items" if multi_item
                            else str(first_item.get("sku", first_item.get("product_id", "")))),
             "qty": sum(int(i.get("quantity", 1) or 1) for i in line_items),
-            "hold": multi_item,
             "amount": float(order.get("total_price", 0.0) or 0.0),
             "currency": str(order.get("currency") or ""),
             "customer": {
@@ -402,7 +428,8 @@ async def shopify_webhook(
         }
 
         # Recorded as refunded from the start, so no batch can pick it up in between.
-        refunded = order_repository.shopify_refund_total(order_id)
+        refunded, unconverted = order_repository.shopify_refunds(order_id, payload["currency"])
+        payload["hold"] = multi_item or unconverted
         payload["already_refunded"] = (
             order_repository.event_already_seen(f"shopify_cancelled_{order_id}")
             or (refunded > 0 and refunded >= payload["amount"] - 0.005))

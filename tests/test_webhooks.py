@@ -540,6 +540,44 @@ class TestShopifyWebhook:
         assert commerce.get_order("555").fulfillment_status == status
         assert self._revenue() == revenue
 
+    @pytest.mark.parametrize("refund_first", [False, True])
+    def test_a_refund_in_another_currency_holds_the_order(self, commerce, client, alerts, refund_first):
+        from backend.commerce.fulfillment import process_new_orders
+        yen = [{"kind": "refund", "status": "success", "amount": "500", "currency": "JPY"}]
+        if refund_first:
+            assert self._refund(client, 1, "500", transactions=yen).status_code == 200
+        self._send(client, self._order_payload(), "orders/paid")
+        if not refund_first:
+            assert self._refund(client, 1, "500", transactions=yen).status_code == 200
+        # 500 yen is not a full refund of 24.50 dollars: nothing is reversed, and nothing is sent.
+        assert commerce.get_order("555").fulfillment_status == "FAILED"
+        assert process_new_orders()["status"] == "skipped"
+        assert self._revenue() == 24.50
+        assert [key for key, _ in alerts] == ["refund_currency:555"]
+
+    def test_a_sent_order_with_a_refund_in_another_currency_earns_the_ad_cap_nothing(
+            self, commerce, client, alerts, monkeypatch):
+        import backend.commerce.catalog as cat_mod
+        import backend.risk.profit_budget as profit_budget
+        monkeypatch.setattr(cat_mod.product_catalog, "get",
+                            lambda pid: type("Entry", (), {"landed_cost": 5.0})())
+        self._send(client, self._order_payload(), "orders/paid")
+        commerce.update_fulfillment("555", "PLACED", supplier_order_id="cj_1")
+        assert profit_budget._order_profit()[0] == 24.50
+        self._refund(client, 1, "19.00", transactions=[
+            {"kind": "refund", "status": "success", "amount": "19.00", "currency": "GBP"}])
+        assert commerce.get_order("555").fulfillment_status == "PLACED"
+        assert profit_budget._order_profit()[0] == 0
+        assert "cancel there" in alerts[0][1]
+
+    def test_the_shop_currency_amount_is_used_when_shopify_sends_it(self, commerce, client):
+        self._send(client, self._order_payload(), "orders/paid")
+        self._refund(client, 1, "500", transactions=[{
+            "kind": "refund", "status": "success", "amount": "500", "currency": "JPY",
+            "amount_set": {"shop_money": {"amount": "3.00", "currency_code": "USD"}}}])
+        assert commerce.get_order("555").fulfillment_status == "RECEIVED"
+        assert self._revenue() == 21.50
+
     def test_a_refund_that_returned_no_money_changes_nothing(self, commerce, client):
         self._send(client, self._order_payload(), "orders/paid")
         failed = [{"kind": "refund", "status": "failure", "amount": "24.50"}]

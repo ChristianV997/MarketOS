@@ -160,7 +160,8 @@ class OrderRepository:
                 CREATE TABLE IF NOT EXISTS shopify_refunds (
                     refund_id TEXT PRIMARY KEY,
                     shopify_order_id TEXT,
-                    amount REAL
+                    amount REAL,
+                    currency TEXT
                 )
             """)
             self._migrate_commerce_orders_columns(conn)
@@ -227,25 +228,29 @@ class OrderRepository:
         finally:
             conn.close()
 
-    def record_shopify_refund(self, refund_id: str, shopify_order_id: str, amount: float) -> None:
-        """Remember one refund, whether or not its order is known yet. A repeat changes nothing."""
+    def record_shopify_refund(self, refund_id: str, shopify_order_id: str, amount: float,
+                              currency: str = "") -> None:
+        """Remember one refund, whether or not its order is known yet. A repeat changes nothing.
+        An empty *currency* means the shop's own."""
         conn = self._connect()
         try:
-            conn.execute("INSERT OR IGNORE INTO shopify_refunds VALUES (?, ?, ?)",
-                         (refund_id, shopify_order_id, amount))
+            conn.execute("INSERT OR IGNORE INTO shopify_refunds VALUES (?, ?, ?, ?)",
+                         (refund_id, shopify_order_id, amount, currency))
             conn.commit()
         finally:
             conn.close()
 
-    def shopify_refund_total(self, shopify_order_id: str) -> float:
-        """Everything refunded on a Shopify order so far."""
+    def shopify_refunds(self, shopify_order_id: str, order_currency: str) -> tuple[float, bool]:
+        """(refunded so far in the order's currency, whether any refund is in another one)."""
         conn = self._connect()
         try:
-            return float(conn.execute(
-                "SELECT COALESCE(SUM(amount), 0) FROM shopify_refunds WHERE shopify_order_id = ?",
-                (shopify_order_id,)).fetchone()[0])
+            rows = conn.execute("SELECT amount, currency FROM shopify_refunds WHERE shopify_order_id = ?",
+                                (shopify_order_id,)).fetchall()
         finally:
             conn.close()
+        known = ("", str(order_currency or "").upper())
+        total = sum(float(row[0]) for row in rows if row[1] in known)
+        return total, any(row[1] not in known for row in rows)
 
     # ── customers ────────────────────────────────────────────────────────
 

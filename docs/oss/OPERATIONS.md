@@ -133,7 +133,8 @@ Only an order that Shopify reports as `paid` and not cancelled is ingested, so a
 paid after checkout (bank transfer, manual capture) arrives through `orders/paid`.
 A cancelled or fully refunded order is reversed and never sent to a supplier; if it was
 already sent, an alert asks a person to cancel it there. A partial refund only corrects
-revenue, and the order still ships. An order with more than one line item is recorded as
+revenue, and the order still ships. A pending refund counts at once. A refund given only in
+a currency other than the shop's holds the order with an alert, because its size is unknown. An order with more than one line item is recorded as
 `FAILED` with an alert: nothing is ordered for it, so order its items by hand.
 Each integration webhook source requires its secret: `MEDUSA_WEBHOOK_SECRET` or
 `POSTIZ_WEBHOOK_SECRET`. Without a secret the route answers 503 and publishes nothing.

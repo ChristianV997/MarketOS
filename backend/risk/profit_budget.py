@@ -84,6 +84,10 @@ def _order_profit() -> tuple[float, float, float, int]:
             if (str(order.order_id).lower().startswith(_NOT_REAL_ORDER_IDS)
                     or str(order.currency or "").strip().upper() != _BASE_CURRENCY):
                 continue
+            # A refund of unknown size: count the order as zero profit.
+            if order.source == "shopify" and order_repository.shopify_refunds(
+                    str(order.order_id), order.currency)[1]:
+                continue
             entry = product_catalog.get(order.product_id)
             landed = float(getattr(entry, "landed_cost", 0.0) or 0.0) if entry else 0.0
             if landed <= 0:
