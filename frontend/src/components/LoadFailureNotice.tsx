@@ -8,12 +8,13 @@ import { ApiRequestError } from "../lib/apiRequest.ts";
  *
  * A polling query with no data drops its error while it asks again, so the
  * timestamps decide whether it is still failing and `seen` keeps what it said.
+ * A query every screen has switched off does not count: the live feed replaced it.
  */
 export function findLoadFailure(cache: QueryCache, seen: WeakMap<Query, unknown>): unknown {
   for (const query of cache.getAll()) {
     const { error, errorUpdatedAt, dataUpdatedAt } = query.state;
     if (error) seen.set(query, error);
-    if (query.getObserversCount() > 0 && errorUpdatedAt > dataUpdatedAt && seen.has(query)) return seen.get(query);
+    if (query.isActive() && errorUpdatedAt > dataUpdatedAt && seen.has(query)) return seen.get(query);
   }
   return null;
 }

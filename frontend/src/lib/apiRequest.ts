@@ -44,6 +44,14 @@ export function describeActionFailure(error: unknown): string {
 export const READ_TIMEOUT_MS = 30_000;
 
 /**
+ * True for a read that hit the time limit. It has already kept the screen
+ * waiting, so it is not tried again straight away; a polling screen asks again.
+ */
+export function isReadTimeout(error: unknown): boolean {
+  return (error as { name?: unknown } | null)?.name === "TimeoutError";
+}
+
+/**
  * A polling read's signal: the caller's cancel plus the time limit. Reads only,
  * because giving up on an action would not stop it running.
  */
