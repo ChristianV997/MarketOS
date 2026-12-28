@@ -221,7 +221,7 @@ def _refresh_real_roas():
         if spend > 0:
             _real_roas_cache = round(metrics["revenue"] / spend, 4)
     except Exception:
-        pass  # keep cached value; clients already have their own fallback
+        pass  # keep cached value, also when Shopify orders are unavailable
     return _real_roas_cache
 
 
