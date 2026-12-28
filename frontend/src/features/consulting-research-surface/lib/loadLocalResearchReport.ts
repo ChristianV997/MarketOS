@@ -22,8 +22,14 @@ function leaky(value: unknown): boolean {
   });
 }
 
-/** Reject unsafe/mismatched JSON without echoing payload contents into the reason. */
-export function ingestLocalResearchReportJson(text: string): LocalReportLoadResult {
+/**
+ * Reject unsafe/mismatched JSON without echoing payload contents into the reason.
+ * Only the live response adapter passes `fromServer`; files never do.
+ */
+export function ingestLocalResearchReportJson(
+  text: string,
+  options: { fromServer?: boolean } = {},
+): LocalReportLoadResult {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -48,7 +54,7 @@ export function ingestLocalResearchReportJson(text: string): LocalReportLoadResu
   }
 
   if (reportVersion === MARKET_RESEARCH_REPORT_VERSION) {
-    const mapped = mapMarketResearchReport(packet);
+    const mapped = mapMarketResearchReport(packet, options);
     if (!mapped.ok) return { ok: false, reason: mapped.reason };
     if (leaky(mapped.packet)) return { ok: false, reason: "prohibited_or_secret_shaped" };
     const adapted = adaptResearchSurface(mapped.packet);

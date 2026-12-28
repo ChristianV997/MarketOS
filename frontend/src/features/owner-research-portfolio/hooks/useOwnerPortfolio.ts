@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { PortfolioReviewModel } from "../contracts/ownerResearch";
-import { onAuthTokenProviderChange } from "../../../lib/authToken";
+import { onAuthTokenProviderChange, readAuthToken } from "../../../lib/authToken";
 import { resultToPortfolioModel } from "../lib/adaptPortfolioReadModel";
 import { fetchOwnerPortfolioPayload, type PortfolioFetchResult } from "../lib/portfolioApi";
 
@@ -24,29 +24,59 @@ export function useOwnerPortfolio(
   workspaceId: string | null,
   options: { fetchImpl?: typeof fetch; nowMs?: number } = {},
 ): { portfolio: PortfolioReviewModel; refresh: () => void } {
-  const selected = workspaceId?.trim() ? workspaceId : null;
+  const selected = workspaceId?.trim() ? workspaceId.trim() : null;
   const [nonce, setNonce] = useState(0);
+  const [hasSessionToken, setHasSessionToken] = useState(false);
   const [outcome, setOutcome] = useState<KeyedResult | null>(null);
   const { fetchImpl } = options;
   const nowMs = options.nowMs ?? Date.now();
-  const currentKey = `${selected ?? ""}#${nonce}`;
+  const currentKey = `${selected ?? ""}#${hasSessionToken ? "auth" : "anon"}#${nonce}`;
 
-  // A result belongs to the session that asked for it, so signing in or out reloads.
-  useEffect(() => onAuthTokenProviderChange(() => setNonce((value) => value + 1)), []);
+  // Clear previous workspace data immediately and re-evaluate bearer availability on session change.
+  useEffect(() => {
+    let active = true;
+    let tokenGen = 0;
+    const syncToken = () => {
+      const gen = ++tokenGen;
+      void readAuthToken().then((token) => {
+        if (active && gen === tokenGen) setHasSessionToken(Boolean(token));
+      }).catch(() => {
+        if (active && gen === tokenGen) setHasSessionToken(false);
+      });
+    };
+    syncToken();
+    const unsubscribe = onAuthTokenProviderChange(() => {
+      tokenGen += 1;
+      setHasSessionToken(false);
+      setOutcome(null);
+      setNonce((value) => value + 1);
+      syncToken();
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
 
   useEffect(() => {
-    if (!selected) return undefined;
+    if (!selected && !hasSessionToken) return undefined;
     const controller = new AbortController();
     void fetchOwnerPortfolioPayload({ workspaceId: selected, fetchImpl, signal: controller.signal }).then((result) => {
       if (!controller.signal.aborted) setOutcome({ key: currentKey, result });
     });
     return () => controller.abort();
-  }, [selected, fetchImpl, currentKey]);
+  }, [selected, hasSessionToken, fetchImpl, currentKey]);
 
   const result = outcome !== null && outcome.key === currentKey ? outcome.result : null;
+  // Explicit workspaceId callers keep strict expectedWorkspaceId mismatch checking in adaptPortfolioReadModel.
+  // Only when selected === null and a bearer token is active do we accept the server-resolved owner workspace_id.
+  const effectiveWorkspaceId =
+    selected ?? (hasSessionToken && result?.kind === "ok" && result.payload && typeof result.payload === "object"
+      ? String((result.payload as { workspace_id?: unknown }).workspace_id ?? "").trim() || null
+      : null);
   const portfolio = useMemo(
-    () => resultToPortfolioModel(result, { workspaceId: selected, nowMs }),
-    [result, selected, nowMs],
+    () => resultToPortfolioModel(result, { workspaceId: effectiveWorkspaceId, nowMs }),
+    [result, effectiveWorkspaceId, nowMs],
   );
   const refresh = useCallback(() => setNonce((value) => value + 1), []);
   return { portfolio, refresh };

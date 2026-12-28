@@ -1,4 +1,5 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { onAuthTokenProviderChange } from "../../lib/authToken";
 import { useFirstPhaseEvidenceCockpit } from "../first-phase-cockpit/hooks/useFirstPhaseEvidenceCockpit";
 import { OwnerResearchWorkspace } from "./components/OwnerResearchWorkspace";
 import type { DraftResearchRequest } from "./contracts/ownerResearch";
@@ -86,15 +87,33 @@ export default function OwnerResearchPortfolioPage({
   source,
   onDraftResearch,
 }: OwnerResearchPortfolioPageProps) {
+  const [sessionEpoch, setSessionEpoch] = useState(0);
+  const [urlWorkspace, setUrlWorkspace] = useState<string | null>(() => readSearchParam("workspace_id"));
+
+  useEffect(() => {
+    return onAuthTokenProviderChange(() => {
+      setSessionEpoch((epoch) => epoch + 1);
+      setUrlWorkspace(null);
+      if (typeof window !== "undefined") {
+        const params = new URLSearchParams(window.location.search);
+        if (params.has("workspace_id")) {
+          params.delete("workspace_id");
+          const qs = params.toString();
+          window.history.replaceState(null, "", `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`);
+        }
+      }
+    });
+  }, []);
+
   const resolvedSource = source ?? (readSearchParam("source") === "fixture" ? "fixture" : "live");
-  const resolvedWorkspace = (workspaceId ?? readSearchParam("workspace_id"))?.trim() || null;
+  const resolvedWorkspace = (workspaceId ?? urlWorkspace)?.trim() || null;
 
   return (
     <div className="mx-auto w-full max-w-6xl p-3 sm:p-6">
       {resolvedSource === "fixture" ? (
-        <FixtureOwnerResearch onDraftResearch={onDraftResearch} />
+        <FixtureOwnerResearch key={sessionEpoch} onDraftResearch={onDraftResearch} />
       ) : (
-        <LiveOwnerResearch workspaceId={resolvedWorkspace} onDraftResearch={onDraftResearch} />
+        <LiveOwnerResearch key={sessionEpoch} workspaceId={resolvedWorkspace} onDraftResearch={onDraftResearch} />
       )}
     </div>
   );

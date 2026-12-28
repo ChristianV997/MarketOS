@@ -14,6 +14,8 @@ export interface ClientProfileOnboardingProps {
    * because nothing in this repository issues those tokens yet.
    */
   getAccessToken?: AccessTokenProvider;
+  /** Optional host-controlled session epoch; changing it aborts in-flight calls and resets the draft. */
+  sessionKey?: string | number;
   /** Test seam: replace `fetch`. */
   fetchImpl?: FetchLike;
   /** Test seam: render a given session instead of loading. */
@@ -26,9 +28,9 @@ export interface ClientProfileOnboardingProps {
  * Client CRM onboarding page. Separate from the owner dashboard; it renders no
  * owner navigation. The host layout (ClientShell) supplies the <main> landmark.
  */
-export default function ClientProfileOnboardingPage({ getAccessToken, fetchImpl, initialSession, initialState }: ClientProfileOnboardingProps) {
+export default function ClientProfileOnboardingPage({ getAccessToken, sessionKey, fetchImpl, initialSession, initialState }: ClientProfileOnboardingProps) {
   const live = typeof getAccessToken === "function";
-  const { session, save, retry } = useProfileSession(live, getAccessToken, fetchImpl, initialSession);
+  const { session, save, retry } = useProfileSession(live, getAccessToken, fetchImpl, initialSession, sessionKey);
 
   if (!live && !initialSession) return <ClientProfileWizard initialState={initialState} />;
   if (session.phase === "loading") return <LoadingPanel />;

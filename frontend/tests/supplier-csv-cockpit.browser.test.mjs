@@ -65,11 +65,22 @@ function observeProcess(child, label) {
         try { process.kill(-child.pid, "SIGKILL"); } catch { child.kill("SIGKILL"); }
       } else if (child.pid && running) {
         const killer = spawn("taskkill", ["/pid", String(child.pid), "/f", "/t"], { stdio: "ignore" });
-        killer.once("error", () => child.kill());
+        const killerExited = new Promise((resolve) => {
+          killer.once("exit", (code) => resolve(code === 0));
+          killer.once("error", () => resolve(false));
+        });
+        const treeKilled = await Promise.race([
+          killerExited,
+          sleep(2500, undefined, { ref: false }).then(() => false),
+        ]);
+        if (!treeKilled) {
+          try { killer.kill(); } catch {}
+          try { child.kill(); } catch {}
+        }
       }
       const stopped = await Promise.race([
         exited.then(() => true),
-        sleep(5000, undefined, { ref: false }).then(() => false),
+        sleep(2500, undefined, { ref: false }).then(() => false),
       ]);
       // A helper that left the group must not keep the test process alive.
       child.stderr?.destroy();

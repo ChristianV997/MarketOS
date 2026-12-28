@@ -316,7 +316,7 @@ test("save: a network failure is 'network'; a 2xx the page cannot trust is 'malf
 test("save: an aborted request is never a success", async () => {
   const controller = new AbortController();
   const fetchImpl = mockFetch(() => { controller.abort(); throw new DOMException("aborted", "AbortError"); });
-  await assert.rejects(api.saveClientProfile("update", payload(), { fetchImpl, signal: controller.signal, ...auth }), (e) => e instanceof ProfileSaveError && e.code === "network");
+  await assert.rejects(api.saveClientProfile("update", payload(), { fetchImpl, signal: controller.signal, ...auth }), (e) => e instanceof api.ProfileSaveAbortedError);
 });
 
 test("every failure code has distinct load and save wording", () => {
@@ -467,6 +467,65 @@ test("the mode is chosen by the mounting code, not by the URL: the page reads no
   assert.equal(spy.calls.length, 0, "the demo makes no request");
   assert.match(text(render({ getAccessToken: async () => TOKEN })), /Loading your saved profile/);
 });
+
+test("clientProfileApi enforces redirect: error, rejects non-ASCII tokens, and maps profile_not_found / export_rejected", async () => {
+  const spy = mockFetch(() => reply(200, serverReply()));
+  await api.fetchClientProfile({ getAccessToken: async () => TOKEN, fetchImpl: spy });
+  assert.equal(spy.calls[0].redirect, "error");
+  assert.equal(spy.calls[0].credentials, "omit");
+
+  const badSpy = mockFetch(() => reply(200, serverReply()));
+  const badRes = await api.fetchClientProfile({ getAccessToken: async () => "bad\ntoken", fetchImpl: badSpy });
+  assert.equal(badSpy.calls.length, 0, "invalid-ASCII token never reaches fetch");
+  assert.deepEqual(badRes, { kind: "error", code: "unauthenticated" });
+
+  const patch404 = mockFetch(() => reply(404, { detail: { code: "profile_not_found" } }));
+  await assert.rejects(
+    api.saveClientProfile("update", buildPayload(productDraft()), { getAccessToken: async () => TOKEN, fetchImpl: patch404 }),
+    (err) => err?.code === "profile_not_found",
+  );
+
+  const export500 = mockFetch(() => reply(500, { detail: { code: "profile_export_rejected" } }));
+  const load500 = await api.fetchClientProfile({ getAccessToken: async () => TOKEN, fetchImpl: export500 });
+  assert.deepEqual(load500, { kind: "error", code: "export_rejected" });
+
+  const resetState = sessionReducer(loadedSession(), { type: "reset" });
+  assert.equal(resetState.phase, "loading");
+  assert.ok(resetState.version > loadedSession().version);
+
+  const abortController = new AbortController();
+  abortController.abort();
+  const abortSpy = mockFetch(() => reply(200, serverReply()));
+  await assert.rejects(
+    api.saveClientProfile("update", buildPayload(productDraft()), {
+      getAccessToken: async () => TOKEN,
+      fetchImpl: abortSpy,
+      signal: abortController.signal,
+    }),
+    (err) => err instanceof api.ProfileSaveAbortedError,
+  );
+  assert.equal(abortSpy.calls.length, 0);
+
+  const dispatched = [];
+  const { makeSave } = await import("../../src/features/client-crm-profile/lib/profileSession.ts");
+  const { runSave } = await import("../../src/features/client-crm-profile/lib/runSave.ts");
+  const saveFn = makeSave(
+    () => loadedSession(),
+    (action) => dispatched.push(action),
+    { getAccessToken: async () => TOKEN, fetchImpl: abortSpy },
+    () => abortController.signal,
+  );
+  await assert.rejects(
+    () => saveFn(buildPayload(productDraft())),
+    (err) => err instanceof api.ProfileSaveAbortedError,
+  );
+  assert.deepEqual(dispatched, [], "aborted save never dispatches saved");
+
+  const wizardActions = [];
+  await runSave(saveFn, buildPayload(productDraft()), (action) => wizardActions.push(action));
+  assert.deepEqual(wizardActions, [{ type: "saveStarted" }], "runSave exits quietly on abort without saveSucceeded or saveFailed");
+});
+
 
 test("a loaded profile says what the service keeps; the review lists what stays in this tab", () => {
   const html = render({ initialSession: loadedSession(), initialState: { step: "review" } });

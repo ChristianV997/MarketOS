@@ -53,6 +53,81 @@ def test_an_unreadable_checkpoint_is_not_overwritten(monkeypatch):
     save_mock.assert_called_once()
 
 
+def test_a_late_restore_does_not_roll_back_newer_work(tmp_path, monkeypatch):
+    """The checkpoint is locked at startup and readable two ticks later."""
+    import backend.api as api
+    from backend.core import serializer
+
+    path = str(tmp_path / "state.db")
+    saved = SystemState()
+    saved.capital, saved._peak_capital, saved.total_cycles = 700.0, 1000.0, 40
+    save(saved, path)
+    before = (tmp_path / "state.db").read_bytes()
+
+    ticks, loads, cycles, ran = [], [], [], []
+    real_load = serializer.load
+
+    def _locked_until_third_tick(target):
+        loads.append(target)
+        if len(ticks) < 2:
+            raise OSError("file is locked")
+        return real_load(target)
+
+    def _losing_cycle(state):
+        cycles.append((len(ticks), state.capital))
+        state.capital -= 10.0
+        state.total_cycles += 1
+        return state
+
+    def _emit_tick(**_):
+        ticks.append(1)
+        if len(ticks) == 3:  # nothing wrote to the file while it was unreadable
+            assert (tmp_path / "state.db").read_bytes() == before
+        if len(ticks) == 4:
+            om._shutdown_requested = True
+
+    def _protective():
+        ran.append(len(ticks))
+        return {"status": "ok"}
+
+    monkeypatch.setattr(serializer, "load", _locked_until_third_tick)
+    monkeypatch.setattr("backend.execution.loop.run_cycle", _losing_cycle)
+    monkeypatch.setattr("backend.events.emitter.emit_tick", _emit_tick)
+    monkeypatch.setattr("backend.aws.heartbeat.push_heartbeat", lambda **_: None)
+    monkeypatch.setattr("backend.observability.sentry_init.init_sentry", lambda **_: None)
+    monkeypatch.setattr(api, "_state", SystemState())
+    monkeypatch.setattr(om, "STATE_PATH", path)
+    monkeypatch.setattr(om, "TICK_INTERVAL", 0)
+    monkeypatch.setattr(om, "CHECKPOINT_EVERY_N_TICKS", 4)
+    monkeypatch.setattr(om, "_RESTORE_RETRY_S", 0)
+    monkeypatch.setattr(om, "_checkpoint_unreadable", False)
+    monkeypatch.setattr(om, "_shutdown_requested", False)
+    monkeypatch.setattr(om, "_ORCHESTRATOR_STANDBY", False)
+    monkeypatch.setattr(om, "_init_prometheus", lambda: None)
+    monkeypatch.setattr(om, "_pause_ads_while_halted", lambda: None)
+    monkeypatch.setattr(om, "signal", MagicMock())
+    monkeypatch.setattr(om, "phase_controller",
+                        MagicMock(tick=lambda _: om.Phase.RESEARCH, status=lambda: {"signal_count": 0}))
+    monkeypatch.setattr(om, "_PHASE_WORKERS",
+                        {om.Phase.RESEARCH: [om._run_execution_cycle, _protective]})
+
+    om.run()
+
+    assert len(loads) > om._RESTORE_ATTEMPTS  # it did fail at startup and load later
+    assert ran == [1, 2, 3, 4]  # work that does not need the state is not held
+    # Every cycle that ran is still counted, on top of the saved state.
+    assert api._state.total_cycles == 40 + len(cycles)
+    assert api._state.capital == 700.0 - 10.0 * len(cycles)
+    assert cycles == [(3, 700.0), (4, 690.0)]
+    final = load(path)
+    assert (final.capital, final._peak_capital, final.total_cycles) == (680.0, 1000.0, 42)
+
+
+def test_spending_workers_wait_for_the_restored_state():
+    assert om._NEEDS_RESTORED_STATE == {
+        om._run_execution_cycle, om._run_commerce_cycle, om._run_dropship_pipeline, om._run_scaling}
+
+
 def test_a_failing_cycle_is_reported_as_an_error(monkeypatch):
     calls = []
 

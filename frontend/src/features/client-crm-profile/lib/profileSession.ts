@@ -1,7 +1,7 @@
 import type { ProfileDraft, ProfileErrorCode } from "../contracts/clientProfileDraft.ts";
 import { EMPTY_DRAFT } from "./wizardState.ts";
 import type { ClientProfileDraftPayload } from "../contracts/clientProfileDraft.ts";
-import { fetchClientProfile, saveClientProfile, type ClientProfileApiOptions, type SaveMode } from "./clientProfileApi.ts";
+import { fetchClientProfile, ProfileSaveAbortedError, saveClientProfile, type ClientProfileApiOptions, type SaveMode } from "./clientProfileApi.ts";
 
 /**
  * What the container knows about the server-side profile. It holds no identity:
@@ -19,7 +19,8 @@ export type SessionAction =
   | { type: "loadedExisting"; draft: ProfileDraft }
   | { type: "loadedNone" }
   | { type: "loadFailed"; code: ProfileErrorCode }
-  | { type: "saved" };
+  | { type: "saved" }
+  | { type: "reset" };
 
 /** `version` counts completed loads so the form remounts for a newly loaded profile but not after its own saves. */
 export const INITIAL_SESSION: ProfileSession = { version: 0, phase: "loading" };
@@ -32,6 +33,7 @@ export function sessionReducer(state: ProfileSession, action: SessionAction): Pr
     case "loadFailed": return { version: state.version, phase: "load_failed", code: action.code };
     // A successful create means the next save must be an update; the form keeps its own draft.
     case "saved": return state.phase === "ready" ? { ...state, mode: "update" } : state;
+    case "reset": return { version: state.version + 1, phase: "loading" };
   }
 }
 
@@ -54,11 +56,14 @@ export function makeSave(
   getSession: () => ProfileSession,
   dispatch: (action: SessionAction) => void,
   options: ClientProfileApiOptions,
+  getSignal?: () => AbortSignal | undefined,
 ): (payload: ClientProfileDraftPayload) => Promise<void> {
   return async (payload) => {
     const current = getSession();
     if (current.phase !== "ready") throw new Error("profile_not_loaded");
-    await saveClientProfile(current.mode, payload, options);
+    const signal = getSignal?.();
+    await saveClientProfile(current.mode, payload, { ...options, ...(signal ? { signal } : {}) });
+    if (signal?.aborted) throw new ProfileSaveAbortedError();
     dispatch({ type: "saved" });
   };
 }

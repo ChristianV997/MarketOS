@@ -1,4 +1,5 @@
 import { ProfileSaveError, type ClientProfileDraftPayload, type SaveClientProfile } from "../contracts/clientProfileDraft.ts";
+import { ProfileSaveAbortedError } from "./clientProfileApi.ts";
 import { storedKey } from "./toServerBody.ts";
 import type { WizardAction } from "./wizardState.ts";
 
@@ -17,6 +18,7 @@ export async function runSave(
   try {
     await save(payload);
   } catch (error) {
+    if (error instanceof ProfileSaveAbortedError) return;
     dispatch({ type: "saveFailed", code: error instanceof ProfileSaveError ? error.code : "unknown" });
     return;
   }
