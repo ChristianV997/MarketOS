@@ -23,8 +23,31 @@ x-common: &common
       condition: service_healthy
     qdrant:
       condition: service_started
+    state-init:
+      condition: service_completed_successfully
 
 services:
+
+  # ── State directories ──────────────────────────────────────────────────────
+  # The app image runs as uid 10001, but the bind mount keeps the host's owner,
+  # so without this no checkpoint, replay or research file can be written.
+  # The host group is kept and given write access.
+  state-init:
+    image: redis:7-alpine
+    user: "0"
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        cd /app
+        mkdir -p state backend/state
+        chown -R 10001 state backend/state && chmod -R g+rwX state backend/state || exit 1
+        # Also written at runtime, but next to tracked files: only these paths.
+        for path in data data/marketos.db backend/ci/hyperparams_meta.json; do
+          if [ -e "$$path" ]; then chown 10001 "$$path" && chmod g+rwX "$$path" || exit 1; fi
+        done
+    volumes:
+      - .:/app
+    network_mode: "none"
 
   # ── API ────────────────────────────────────────────────────────────────────
   api:
@@ -32,6 +55,13 @@ services:
     # The orchestrator service owns execution in this multi-service stack.
     # Without this guard both it and the API background runner mutate cycles.
     command: sh -c "ORCHESTRATOR_HANDLES_CYCLES=true exec uvicorn backend.api:app --host 0.0.0.0 --port 3000 --reload"
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      QDRANT_HOST: qdrant
+      QDRANT_PORT: "6333"
+      # DuckDB allows one writing process per file; the orchestrator keeps
+      # the path from .env.
+      RUNTIME_REPLAY_DB: state/runtime_replay.api.duckdb
     ports:
       - "3000:3000"
 
@@ -39,6 +69,15 @@ services:
   orchestrator:
     <<: *common
     command: python -m orchestrator.main
+    stop_signal: SIGTERM
+    stop_grace_period: 30s
+    # The image's health check targets the API port, which this service never opens.
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9200/metrics"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
 
   # ── Qdrant vector store ───────────────────────────────────────────────────
   qdrant:
