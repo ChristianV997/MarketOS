@@ -42,14 +42,14 @@ from backend.patterns.safe_call import safe_call
 _log = logging.getLogger(__name__)
 
 _DRY_RUN = os.getenv("TIKTOK_DRY_RUN", "true").lower() != "false"
-_BUDGET_DAILY = float(os.getenv("TIKTOK_BUDGET_DAILY", "50"))
+_BUDGET_DAILY = float(os.getenv("TIKTOK_BUDGET_DAILY") or "50")
 
 # Consecutive-win threshold before budget scale-up
-_SCALE_WIN_STREAK = int(os.getenv("TIKTOK_SCALE_WIN_STREAK", "3"))
-_SCALE_MULTIPLIER = float(os.getenv("TIKTOK_SCALE_MULTIPLIER", "1.5"))
+_SCALE_WIN_STREAK = int(os.getenv("TIKTOK_SCALE_WIN_STREAK") or "3")
+_SCALE_MULTIPLIER = float(os.getenv("TIKTOK_SCALE_MULTIPLIER") or "1.5")
 # Kill if spend > budget * X and ROAS < Y
-_KILL_SPEND_RATIO = float(os.getenv("TIKTOK_KILL_SPEND_RATIO", "1.2"))
-_KILL_ROAS_FLOOR  = float(os.getenv("TIKTOK_KILL_ROAS_FLOOR", "0.8"))
+_KILL_SPEND_RATIO = float(os.getenv("TIKTOK_KILL_SPEND_RATIO") or "1.2")
+_KILL_ROAS_FLOOR  = float(os.getenv("TIKTOK_KILL_ROAS_FLOOR") or "0.8")
 
 # In-process ROAS streak tracker: {campaign_id → [float, ...]}
 _roas_streaks: dict[str, list[float]] = {}
@@ -188,6 +188,26 @@ def create_campaign(
         raise ValueError("tiktok_campaign_id_missing")
     _log.info("tiktok_campaign_created id=%s", cid)
     return str(cid)
+
+
+def create_campaign_within_cap(name: str, objective: str = "CONVERSIONS",
+                               budget: float | None = None) -> str:
+    """create_campaign() for callers that don't run the risk gate themselves:
+    a live create is cut to what is left of the daily cap and counted against
+    it. Returns "" when the gate refuses."""
+    if _DRY_RUN:
+        return create_campaign(name=name, objective=objective, budget=budget)
+    from backend.risk.gate import check_spend, record_spend, spend_lock
+    with spend_lock:
+        gate = check_spend(_BUDGET_DAILY if budget is None else budget)
+        if not gate["allowed"]:
+            _log.warning("campaign_create_blocked_by_risk_gate reason=%s", gate["reason"])
+            return ""
+        budget = gate["adjusted_amount"]
+        campaign_id = create_campaign(name=name, objective=objective, budget=budget)
+        if campaign_id:
+            record_spend(budget)
+        return campaign_id
 
 
 @safe_call(default="")

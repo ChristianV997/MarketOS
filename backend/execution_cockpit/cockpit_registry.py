@@ -4,6 +4,7 @@ import json
 import os
 import threading
 from pathlib import Path
+from backend.core.persistence import save_snapshot
 from .cockpit_models import CockpitAction, CockpitApproval, CockpitCheckpoint, CockpitExecution, CockpitRunSummary
 
 
@@ -18,9 +19,7 @@ class CockpitRegistry:
             raw = json.loads(self.path.read_text(encoding="utf-8")); self.actions = {k: CockpitAction.from_dict(v) for k, v in raw.get("actions", {}).items()}; self.approvals = {k: CockpitApproval.from_dict(v) for k, v in raw.get("approvals", {}).items()}; self.executions = {k: CockpitExecution.from_dict(v) for k, v in raw.get("executions", {}).items()}; self.checkpoints = {k: CockpitCheckpoint.from_dict(v) for k, v in raw.get("checkpoints", {}).items()}; self.summaries = {k: CockpitRunSummary.from_dict(v) for k, v in raw.get("summaries", {}).items()}
         except Exception: pass
     def save(self):
-        try:
-            self.path.parent.mkdir(parents=True, exist_ok=True); tmp = self.path.with_suffix(".tmp"); tmp.write_text(json.dumps(self.to_dict(), indent=2, default=str), encoding="utf-8"); tmp.replace(self.path)
-        except Exception: pass
+        save_snapshot(self.path, self.to_dict)
     def register_action(self, x): self.actions[x.action_id] = x; self.save(); return x
     update_action = register_action
     def get_action(self, x): return self.actions.get(x)

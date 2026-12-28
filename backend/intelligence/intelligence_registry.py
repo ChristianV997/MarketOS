@@ -1,6 +1,7 @@
 from __future__ import annotations
 import json,os,threading
 from pathlib import Path
+from backend.core.persistence import save_snapshot
 from .strategic_priority import StrategicPriorityPlan
 from .research_campaign import ResearchCampaignPlan
 from .executive_brief import ExecutiveBrief
@@ -25,8 +26,7 @@ class IntelligenceRegistry:
     d=json.loads(self.path.read_text(encoding="utf-8"));self.priority_plans={k:StrategicPriorityPlan.from_dict(v) for k,v in d.get("priority_plans",{}).items()};self.campaign_plans={k:ResearchCampaignPlan.from_dict(v) for k,v in d.get("campaign_plans",{}).items()};self.briefs={k:ExecutiveBrief.from_dict(v) for k,v in d.get("briefs",{}).items()}
   except Exception:self.priority_plans,self.campaign_plans,self.briefs={},{},{}
  def save(self):
-  try:self.path.parent.mkdir(parents=True,exist_ok=True);t=self.path.with_suffix(".tmp");t.write_text(json.dumps(self.to_dict(),indent=2,default=str),encoding="utf-8");t.replace(self.path)
-  except Exception:pass
+  save_snapshot(self.path, self.to_dict)
 _singleton=None;_lock=threading.Lock()
 def get_intelligence_registry():
  global _singleton

@@ -44,12 +44,15 @@ def test_a_full_refund_is_a_loss_behind_the_ad_cap(monkeypatch, tmp_path):
     catalog.register(CatalogEntry(product_id="mug", brand_id="b", title="Mug", retail_price=40.0, landed_cost=10.0))
     monkeypatch.setattr(catalog_module, "product_catalog", catalog)
     monkeypatch.setattr(profit_budget, "refunded_amounts", lambda: {})
-    for order_id, supplier_order in (("sent", "cj_1"), ("unsent", "")):
+    # A Stripe test order is no loss; another currency's amount adds no percentage fee.
+    for order_id, supplier_order, currency in (("sent", "cj_1", "usd"), ("unsent", "", "usd"),
+                                               ("cs_test_1", "cj_2", "usd"), ("abroad", "", "mxn")):
         repository.record_order(CommerceOrder(order_id=order_id, source="stripe", brand_id="b",
-                                              product_id="mug", qty=1, amount=40.0, currency="usd", customer_id="c"))
+                                              product_id="mug", qty=1, amount=40.0, currency=currency,
+                                              customer_id="c"))
         if supplier_order:
             repository.update_fulfillment(order_id, "PLACED", supplier_name="cj", supplier_order_id=supplier_order)
         repository.update_fulfillment(order_id, "REFUNDED")
     revenue, goods, fees, count = profit_budget._order_profit()
     assert (revenue, goods, count) == (0.0, 10.0, 0)
-    assert round(fees, 2) == round(2 * (40.0 * 0.029 + 0.30), 2)
+    assert round(fees, 2) == round(2 * (40.0 * 0.029 + 0.30) + 0.30, 2)

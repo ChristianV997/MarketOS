@@ -40,6 +40,12 @@ The database role must own the tables. Row-level security is on with no policies
 * **Lifecycle:** each repository call opens and closes its own connection, so there is no pool to drain at shutdown. Use a pooler close to the API if connection setup becomes a cost.
 * **Migrations:** each file commits with its ledger row in `marketos_schema_migrations`, under an advisory lock. An interrupted run resumes; a file edited after it was applied is refused. A database where the files were applied by hand is refused too: start from a new one.
 
+## Settings saved before sign-in
+
+Budget ceilings and integrations saved under a workspace *name* are ignored by the API. To move them, stop the API and run `python scripts/identity_admin.py adopt-settings --workspace ws_... --from "old name"`, check the output, then repeat with `--apply`. It refuses to overwrite settings the workspace already has. Live mode is never copied; the old entry is kept, so undoing it means deleting the `ws_...` entry from `state/workspaces.json`.
+
+Records saved under a name or `default` (service runs, evidence, plans) are kept on disk but not shown. They are not moved automatically, because nothing proves which workspace they belong to.
+
 ## Rollback
 
 Unset `MARKETOS_IDENTITY_*` and restart: every protected route returns to 503. To remove the tables, take a backup and run `python scripts/identity_admin.py rollback --apply` once per step, newest first; without `--apply` it only names the next step. Each step deletes its tables and its ledger rows together.

@@ -1,6 +1,7 @@
 from __future__ import annotations
 import json, os, threading
 from pathlib import Path
+from backend.core.persistence import save_snapshot
 from .opportunity_pipeline import Opportunity, OpportunityStageTransition, OpportunityPipelineSnapshot
 
 class OpportunityRegistry:
@@ -29,9 +30,7 @@ class OpportunityRegistry:
             raw=json.loads(self.path.read_text(encoding="utf-8")); self.opportunities={k:Opportunity.from_dict(v) for k,v in raw.get("opportunities",{}).items()}; self.transitions={k:OpportunityStageTransition.from_dict(v) for k,v in raw.get("transitions",{}).items()}; self.snapshots={k:OpportunityPipelineSnapshot.from_dict(v) for k,v in raw.get("snapshots",{}).items()}
         except Exception: self.opportunities,self.transitions,self.snapshots={},{},{}
     def save(self):
-        try:
-            self.path.parent.mkdir(parents=True,exist_ok=True); tmp=self.path.with_suffix(self.path.suffix+".tmp"); tmp.write_text(json.dumps(self.to_dict(),indent=2,default=str),encoding="utf-8"); tmp.replace(self.path)
-        except Exception: pass
+        save_snapshot(self.path, self.to_dict)
 _singleton=None; _lock=threading.Lock()
 def get_opportunity_registry():
     global _singleton

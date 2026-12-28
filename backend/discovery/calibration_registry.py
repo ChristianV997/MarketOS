@@ -7,6 +7,8 @@ import os
 import threading
 from pathlib import Path
 
+from backend.core.persistence import write_text_atomic
+
 from .source_calibration import CalibrationRun, SourceCalibrationProfile, SourceUsefulnessSignal
 
 _log = logging.getLogger(__name__)
@@ -111,10 +113,7 @@ class CalibrationRegistry:
         if self.load_failed:
             self.last_save_ok = False; return
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            temp = self.path.with_name(f"{self.path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-            temp.write_text(json.dumps(self.to_dict(), indent=2, default=str), encoding="utf-8")
-            temp.replace(self.path)
+            write_text_atomic(self.path, json.dumps(self.to_dict(), indent=2, default=str))
             self.last_save_ok = True
         except Exception as exc:
             self.last_save_ok = False

@@ -26,7 +26,7 @@ export class OwnerPerformanceUnavailableError extends OwnerPerformanceApiError {
   constructor(reason?: string, status?: number) {
     const detail =
       reason ??
-      "Backend route GET /api/owner/performance is not yet mounted. Contract dependency: owner-performance-report-v1 (PR #368).";
+      "The server has no owner performance report to show. It needs operator sign-in and a configured event source.";
     super(detail, status);
     this.name = "OwnerPerformanceUnavailableError";
   }

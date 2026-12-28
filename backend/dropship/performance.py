@@ -60,6 +60,7 @@ def live_dropship_campaigns(now: float | None = None) -> list[dict[str, Any]]:
             if not cid or cid.startswith("dry") or (old and c.get("status") == "killed"):
                 continue
             out.append({"campaign_id": cid, "platform": c.get("platform", ""),
+                        "account": c.get("account"), "workspace": c.get("workspace", ""),
                         "product": launch.get("product", ""),
                         "catalog_product_id": launch.get("catalog_product_id", ""),
                         "launched_ts": ts})
@@ -158,6 +159,8 @@ def collect_dropship_metrics(now: float | None = None) -> dict[str, Any]:
                     impressions=t.get("impressions") if t else None,
                     revenue=round(revenue * share, 2),
                     conversions=r_units,
+                    account=r.get("account"),
+                    workspace=r.get("workspace", ""),
                 )
                 if delta:
                     recorded += 1

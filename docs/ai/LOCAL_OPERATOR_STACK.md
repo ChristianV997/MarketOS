@@ -57,8 +57,8 @@ Port 3000 matches `frontend/vite.config.ts` (`BACKEND_TARGET`). The Windows
 `start-local` printout still documents port 8000; override with `--api-port`
 if that is the operator habit.
 
-`GET /api/service-delivery/workbench` is owned by PR #271 and is **not** on
-main. A 404 is classified `surface_absent`, never as fixture success.
+`GET /api/service-delivery/workbench` needs a signed-in operator, and this probe never signs in. 401, 403 and 503
+are classified `unavailable`, a 404 `surface_absent`; neither is a success, so the overall result is `partial`.
 
 ## Sibling authorities (not edited)
 

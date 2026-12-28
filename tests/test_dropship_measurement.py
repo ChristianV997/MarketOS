@@ -328,3 +328,159 @@ class TestPublicResponses:
         from api.dropship_dashboard import _public_budget
         public = _public_budget(pb.budget_status())
         assert "/srv" not in str(public) and "error" not in public["profit"]
+
+
+# ── financial review (PR 581): unknown spend, crash-safe cursors ─────────────
+
+class TestUnknownSpendKeepsBaseCap:
+    def test_absent_log_with_a_paid_order_keeps_ten_dollars(self, monkeypatch):
+        monkeypatch.delenv("DROPSHIP_BASE_DAILY_CAP", raising=False)
+        import backend.risk.profit_budget as pb
+        monkeypatch.setattr(pb, "_order_profit", lambda: (1000.0, 10.0, 29.3, 1))
+        # No metric log at all: spend is unknown, not zero.
+        profit = pb.realized_profit()
+        assert profit["error"] and profit["net_profit"] == 0.0
+        assert pb.daily_cap() == 10.0
+
+    def test_initialised_log_and_fresh_readings_let_profit_count(self, monkeypatch):
+        monkeypatch.delenv("DROPSHIP_BASE_DAILY_CAP", raising=False)
+        import backend.risk.profit_budget as pb
+        from backend.dropship import launch_policy as policy
+        from backend.metrics import campaign_metrics as cm
+        policy.record_launch("Lamp", [{"campaign_id": "m1", "platform": "meta",
+                                       "budget": 10.0}], dry_run=False)
+        cm.record_lifetime_totals("m1", "meta", spend=40.0, account="")
+        monkeypatch.setattr(pb, "_order_profit", lambda: (1000.0, 10.0, 29.3, 1))
+        assert pb.realized_profit()["net_profit"] == pytest.approx(920.7)
+        assert pb.daily_cap() == pytest.approx(138.1)
+
+    def test_real_campaign_never_read_keeps_base(self, monkeypatch):
+        monkeypatch.delenv("DROPSHIP_BASE_DAILY_CAP", raising=False)
+        import backend.risk.profit_budget as pb
+        from backend.dropship import launch_policy as policy
+        from backend.metrics import campaign_metrics as cm
+        cm.record_lifetime_totals("other", "meta", spend=1.0, account="")  # log exists
+        policy.record_launch("Lamp", [{"campaign_id": "m2", "platform": "meta",
+                                       "budget": 10.0}], dry_run=False)
+        monkeypatch.setattr(pb, "_order_profit", lambda: (1000.0, 10.0, 29.3, 1))
+        assert pb.daily_cap() == 10.0
+
+    def test_stale_reading_for_a_running_campaign_keeps_base(self, monkeypatch):
+        monkeypatch.delenv("DROPSHIP_BASE_DAILY_CAP", raising=False)
+        monkeypatch.setenv("DROPSHIP_SPEND_MAX_AGE_S", "60")
+        import time as _t
+        import backend.risk.profit_budget as pb
+        from backend.dropship import launch_policy as policy
+        from backend.metrics import campaign_metrics as cm
+        policy.record_launch("Lamp", [{"campaign_id": "m3", "platform": "meta",
+                                       "budget": 10.0}], dry_run=False)
+        cm.record_lifetime_totals("m3", "meta", spend=5.0, account="")
+        real_time = _t.time
+        monkeypatch.setattr("backend.metrics.campaign_metrics.time.time", lambda: real_time() + 3600)
+        monkeypatch.setattr(pb, "_order_profit", lambda: (1000.0, 10.0, 29.3, 1))
+        assert pb.daily_cap() == 10.0
+
+
+class TestCrashSafeCursors:
+    def _spend_rows(self):
+        from backend.metrics import campaign_metrics as cm
+        return [(r["campaign_id"], r["platform"], r["spend_usd"]) for r in cm._read_rows()]
+
+    def test_crash_after_append_does_not_log_twice(self, monkeypatch):
+        from backend.metrics import campaign_metrics as cm
+        real_locked = cm._locked_cursors
+        calls = {"n": 0}
+
+        def crashing_locked():
+            cm_ctx = real_locked()
+
+            class Wrap:
+                def __enter__(self):
+                    data, save = cm_ctx.__enter__()
+
+                    def save2(d):
+                        calls["n"] += 1
+                        if calls["n"] == 2:   # the save after the append
+                            raise OSError("crash")
+                        save(d)
+                    return data, save2
+
+                def __exit__(self, *a):
+                    return cm_ctx.__exit__(*a)
+            return Wrap()
+
+        monkeypatch.setattr(cm, "_locked_cursors", crashing_locked)
+        assert cm.record_lifetime_totals("shared", "meta", spend=9.0, account="") is None
+        monkeypatch.setattr(cm, "_locked_cursors", real_locked)
+        assert cm.record_lifetime_totals("shared", "meta", spend=9.0, account="") is None
+        assert self._spend_rows() == [("shared", "meta", 9.0)]
+        cm.record_lifetime_totals("shared", "meta", spend=11.0, account="")
+        assert sum(s for _, _, s in self._spend_rows()) == pytest.approx(11.0)
+
+    def test_crash_before_append_is_replayed_once(self, monkeypatch):
+        from backend.metrics import campaign_metrics as cm
+        real_append = cm._append_observation
+        monkeypatch.setattr(cm, "_append_observation", lambda row: False)
+        assert cm.record_lifetime_totals("c9", "meta", spend=9.0, account="") is None
+        assert self._spend_rows() == []
+        monkeypatch.setattr(cm, "_append_observation", real_append)
+        # Next reading: the pending 9 is written first, then only the new 3.
+        cm.record_lifetime_totals("c9", "meta", spend=12.0, account="")
+        assert self._spend_rows() == [("c9", "meta", 9.0), ("c9", "meta", 3.0)]
+
+    def test_replayed_row_written_twice_counts_once(self):
+        from backend.metrics import campaign_metrics as cm
+        for _ in range(2):
+            cm.record_metric("c8", "meta", "", 9.0, obs_id="abc")
+        assert self._spend_rows() == [("c8", "meta", 9.0)]
+
+    def test_same_bare_id_on_two_platforms_keeps_separate_cursors(self):
+        from backend.metrics import campaign_metrics as cm
+        cm.record_lifetime_totals("shared", "meta", spend=9.0, account="act1")
+        cm.record_lifetime_totals("shared", "tiktok", spend=4.0, account="adv1")
+        assert self._spend_rows() == [("shared", "meta", 9.0), ("shared", "tiktok", 4.0)]
+
+    def test_corrupt_cursor_state_writes_nothing_and_blocks_profit(self, monkeypatch):
+        monkeypatch.delenv("DROPSHIP_BASE_DAILY_CAP", raising=False)
+        from backend.metrics import campaign_metrics as cm
+        import backend.risk.profit_budget as pb
+        cm.record_lifetime_totals("c7", "meta", spend=5.0, account="")
+        cm._CURSORS_PATH.write_text("{not json")
+        assert cm.record_lifetime_totals("c7", "meta", spend=6.0, account="") is None
+        assert self._spend_rows() == [("c7", "meta", 5.0)]
+        monkeypatch.setattr(pb, "_order_profit", lambda: (1000.0, 10.0, 29.3, 1))
+        assert pb.daily_cap() == 10.0
+
+    def test_windows_lock_path(self, monkeypatch):
+        import sys
+        import types
+        from backend.metrics import campaign_metrics as cm
+        locked = []
+        fake = types.SimpleNamespace(LK_LOCK=1, LK_UNLCK=0,
+                                     locking=lambda fd, mode, n: locked.append(mode))
+        monkeypatch.setitem(sys.modules, "fcntl", None)
+        monkeypatch.setitem(sys.modules, "msvcrt", fake)
+        assert cm.record_lifetime_totals("w1", "meta", spend=2.0, account="")
+        assert locked and locked[0] == 1 and locked[-1] == 0
+
+
+class TestScopedRanking:
+    def test_results_on_another_platform_get_no_decision(self):
+        from backend.dropship import launch_policy as policy
+        from backend.optimization import campaign_ranking as cr
+        policy.record_launch("Mug", [{"campaign_id": "x1", "platform": "meta",
+                                      "budget": 10.0}], dry_run=True)
+        perfs = [{"campaign_id": "x1", "platform": "tiktok", "product": "Mug", "spend": 20.0,
+                  "revenue": 0.0, "roas": 0.0, "conversions": 0, "profit": -20.0}]
+        assert cr.rank_dropship_decisions(perfs, {}) == []
+
+    def test_one_id_launched_for_two_products_gets_no_decision(self):
+        from backend.dropship import launch_policy as policy
+        from backend.optimization import campaign_ranking as cr
+        policy.record_launch("Mug", [{"campaign_id": "x2", "platform": "meta",
+                                      "budget": 10.0}], dry_run=True)
+        policy.record_launch("Lamp", [{"campaign_id": "x2", "platform": "meta",
+                                       "budget": 10.0}], dry_run=True)
+        perfs = [{"campaign_id": "x2", "platform": "meta", "product": "Mug", "spend": 20.0,
+                  "revenue": 0.0, "roas": 0.0, "conversions": 0, "profit": -20.0}]
+        assert cr.rank_dropship_decisions(perfs, {}) == []

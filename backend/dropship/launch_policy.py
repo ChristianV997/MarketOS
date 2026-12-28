@@ -286,6 +286,28 @@ def unit_economics(verdict: dict) -> dict[str, float | None]:
             "gross_per_sale": round(gross, 2), "breakeven_roas": round(retail / gross, 3)}
 
 
+def _platform_account(platform: str) -> str:
+    from backend.metrics.campaign_metrics import platform_account
+    return platform_account(platform)
+
+
+def real_campaigns() -> list[dict[str, Any]]:
+    """Every real (non-dry-run) campaign the dropship path ever launched, with
+    the identity its spend cursor is kept under and whether it still runs."""
+    out: list[dict[str, Any]] = []
+    for launch in launch_history():
+        if launch.get("dry_run"):
+            continue
+        for c in launch.get("campaigns", []) or []:
+            cid = str(c.get("campaign_id", "") or "")
+            if not cid or cid.startswith("dry"):
+                continue
+            out.append({"campaign_id": cid, "platform": c.get("platform", ""),
+                        "account": c.get("account"), "workspace": c.get("workspace", ""),
+                        "active": c.get("status") != "killed"})
+    return out
+
+
 def record_launch(product: str, campaigns: list[dict], dry_run: bool,
                   rank: float | None = None, *, catalog_product_id: str = "",
                   economics: dict | None = None, nothing_running: bool = False) -> None:
@@ -303,6 +325,7 @@ def record_launch(product: str, campaigns: list[dict], dry_run: bool,
                          "campaigns": [{"campaign_id": str(c.get("campaign_id", "")),
                                         "platform": c.get("platform", ""),
                                         "adgroup_id": str(c.get("adgroup_id", "") or ""),
+                                        "account": _platform_account(c.get("platform", "")),
                                         "hook": c.get("hook", ""), "angle": c.get("angle", ""),
                                         "budget": c.get("budget", 0.0),
                                         "status": c.get("record_status", "active"), "budget_ts": now}
@@ -342,6 +365,30 @@ def committed_daily_budget() -> float:
                 continue
             try:
                 total += float(c.get("budget", 0.0) or 0.0)
+            except (TypeError, ValueError):
+                continue
+    return round(total, 2)
+
+
+# An hour short of the 24h spend log: a launch is logged just before it is
+# recorded here, and one that has left the log must not be taken off the total.
+_LOGGED_FOR_S = 23 * 3600
+
+
+def logged_daily_budget(now: float | None = None) -> float:
+    """The part of committed_daily_budget() that the 24h spend log certainly
+    holds too, so the cap can add the two up without counting a launch twice.
+    Only what launch_candidate marked as logged counts, never a later raise."""
+    now = time.time() if now is None else now
+    total = 0.0
+    for launch in launch_history():
+        for c in launch.get("campaigns", []) or []:
+            if launch.get("dry_run") or c.get("status") == "killed":
+                continue
+            try:
+                if now - float(launch.get("ts", 0) or 0) >= _LOGGED_FOR_S:
+                    continue
+                total += min(float(c.get("logged_budget", 0.0) or 0.0), float(c.get("budget", 0.0) or 0.0))
             except (TypeError, ValueError):
                 continue
     return round(total, 2)
@@ -602,7 +649,7 @@ __all__ = [
     "trial_window_hours", "min_launch_gap_hours", "approval_required", "ads_live",
     "live_readiness", "research_problems", "rank_score", "rank_candidates",
     "launch_history", "launched_products", "record_launch", "set_product_status",
-    "unit_economics", "update_campaign", "committed_daily_budget", "adgroup_ids",
+    "unit_economics", "update_campaign", "committed_daily_budget", "logged_daily_budget", "adgroup_ids",
     "launch_block_reason", "stage_proposal", "list_proposals", "reject_proposal",
     "approve_proposal",
 ]

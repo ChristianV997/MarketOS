@@ -1,6 +1,7 @@
 from __future__ import annotations
 import json,os,threading
 from pathlib import Path
+from backend.core.persistence import save_snapshot
 from .validation_sprint import ValidationSprint,ValidationScorecard
 class ValidationSprintRegistry:
  def __init__(self,path=None): self.path=Path(path or os.getenv("MARKETOS_VALIDATION_SPRINT_STATE","state/validation_sprint_registry.json")); self.sprints={}; self.scorecards={}; self.load()
@@ -22,8 +23,7 @@ class ValidationSprintRegistry:
     d=json.loads(self.path.read_text(encoding="utf-8")); self.sprints={k:ValidationSprint.from_dict(v) for k,v in d.get("sprints",{}).items()}; self.scorecards={k:ValidationScorecard.from_dict(v) for k,v in d.get("scorecards",{}).items()}
   except Exception: self.sprints,self.scorecards={},{}
  def save(self):
-  try: self.path.parent.mkdir(parents=True,exist_ok=True); t=self.path.with_suffix(".tmp"); t.write_text(json.dumps(self.to_dict(),indent=2,default=str),encoding="utf-8"); t.replace(self.path)
-  except Exception: pass
+  save_snapshot(self.path, self.to_dict)
 _singleton=None; _lock=threading.Lock()
 def get_validation_sprint_registry():
  global _singleton

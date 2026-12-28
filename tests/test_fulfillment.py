@@ -351,3 +351,93 @@ class TestCrashRecoveryVisibility:
 
         incomplete = event_store.incomplete_workflows()
         assert any(w["workflow_id"] == wid for w in incomplete)
+
+
+class TestRefundDuringABatch:
+    """A refund that arrives after the batch was loaded must still stop the order."""
+
+    @pytest.fixture
+    def supplier(self, setup, monkeypatch):
+        import backend.commerce.fulfillment as ff_mod
+        _, _, order_repo = setup
+        order_repo.record_order(CommerceOrder(
+            order_id="order_2", source="stripe", brand_id="beauty",
+            product_id="jade-roller", qty=1, amount=19.99, currency="usd",
+            customer_id="cust_1",
+        ))
+
+        class Supplier:
+            name = "stub"
+            placed: list = []
+            refund_when_placing = ("order_1", "order_2")  # (order being placed, order refunded meanwhile)
+
+            def place_order(self, order):
+                self.placed.append(order["order_id"])
+                if order["order_id"] == self.refund_when_placing[0]:
+                    assert order_repo.update_fulfillment(self.refund_when_placing[1], "REFUNDED")
+                return {"status": "ok", "supplier_order_id": f"so_{order['order_id']}", "dry_run": False}
+
+        stub = Supplier()
+        stub.placed = []
+        monkeypatch.setenv("FULFILLMENT_LIVE", "true")
+        monkeypatch.setattr(ff_mod, "route_order", lambda order: stub)
+        self.journal = []
+        monkeypatch.setattr(ff_mod, "_journal_workflow",
+                            lambda workflow_id, event, **data: self.journal.append((event, data)))
+        return stub
+
+    @pytest.mark.parametrize("batch, state", [("process_new_orders", "RECEIVED"), ("retry_failed_orders", "FAILED")])
+    def test_a_refunded_order_is_not_sent(self, setup, supplier, batch, state):
+        import backend.commerce.fulfillment as ff_mod
+        _, _, order_repo = setup
+        if state == "FAILED":
+            for order_id in ("order_1", "order_2"):
+                order_repo.update_fulfillment(order_id, "FAILED")
+        result = getattr(ff_mod, batch)()
+        assert supplier.placed == ["order_1"]
+        assert [r["status"] for r in result["results"]] == ["placed", "order_changed"]
+        assert order_repo.get_order("order_2").fulfillment_status == "REFUNDED"
+        # Closed in the journal, and not as a supplier failure: that would feed the failure-rate alert.
+        assert self.journal[-1][0] == "workflow_completed"
+
+    def test_a_refund_during_the_supplier_call_is_reported(self, setup, supplier, caplog):
+        from backend.commerce.fulfillment import process_new_orders
+        _, _, order_repo = setup
+        supplier.refund_when_placing = ("order_1", "order_1")
+        result = process_new_orders()
+        assert [r["status"] for r in result["results"]] == ["placed_after_change", "placed"]
+        assert result["placed"] == 1
+        assert order_repo.get_order("order_1").fulfillment_status == "REFUNDED"
+        # The order row can't hold the supplier's id any more, so a person needs it from here.
+        assert "so_order_1" in caplog.text
+        assert "REFUNDED" in caplog.text
+        event, data = [e for e in self.journal if e[1]["order_id"] == "order_1"][-1]
+        assert (event, data["reason"], data["supplier_order_id"]) == (
+            "step_failed", "order_changed_while_placing", "so_order_1")
+
+    @pytest.mark.parametrize("other_id, status", [("so_order_1", "placed"), ("so_other", "placed_after_change")])
+    def test_an_order_another_process_placed_meanwhile_is_reported_only_if_sent_twice(
+            self, setup, supplier, monkeypatch, caplog, other_id, status):
+        from backend.commerce.fulfillment import process_new_orders
+        _, _, order_repo = setup
+        place = supplier.place_order
+
+        def place_twice(order):
+            if order["order_id"] == "order_1":
+                order_repo.update_fulfillment("order_1", "PLACED", supplier_order_id=other_id)
+            return place(order)
+
+        supplier.refund_when_placing = ("none", "none")
+        monkeypatch.setattr(supplier, "place_order", place_twice)
+        assert [r["status"] for r in process_new_orders()["results"]] == [status, "placed"]
+        assert ("so_order_1" in caplog.text) == (status != "placed")
+
+    def test_a_state_that_cannot_be_saved_leaves_no_stuck_workflow(self, setup, supplier, monkeypatch):
+        from backend.commerce.fulfillment import process_new_orders
+        _, _, order_repo = setup
+        supplier.refund_when_placing = ("none", "none")
+        monkeypatch.setattr(order_repo, "update_fulfillment",
+                            lambda *a, **k: (_ for _ in ()).throw(OSError("database is locked")))
+        with pytest.raises(OSError):
+            process_new_orders()
+        assert "workflow_completed" in [event for event, _ in self.journal]

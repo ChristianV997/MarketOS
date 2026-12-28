@@ -13,6 +13,8 @@ STREAM = "upos_events"
 STREAM_READ_COUNT    = int(os.getenv("UPOS_STREAM_READ_COUNT", "10"))
 STREAM_READ_BLOCK_MS = int(os.getenv("UPOS_STREAM_READ_BLOCK_MS", "1000"))
 _QUEUE_MAXSIZE       = int(os.getenv("UPOS_QUEUE_MAXSIZE", "1000"))
+# Cap on the Redis stream; without it every published event is kept forever.
+STREAM_MAXLEN        = int(os.getenv("UPOS_STREAM_MAXLEN") or "10000")
 
 _r = None
 # Bounded deque: oldest events are silently dropped when maxsize is exceeded,
@@ -20,9 +22,17 @@ _r = None
 _queue: deque = deque(maxlen=_QUEUE_MAXSIZE)
 _QUEUE_LOCK = threading.Lock()
 
+def _client():
+    """REDIS_URL when set, else the compose service name."""
+    url = os.getenv("REDIS_URL")
+    if url:
+        return redis.Redis.from_url(url, decode_responses=True)
+    return redis.Redis(host="redis", port=6379, decode_responses=True)
+
+
 if redis is not None:  # pragma: no cover
     try:
-        _r = redis.Redis(host="redis", port=6379, decode_responses=True)
+        _r = _client()
         _r.ping()
     except Exception:
         _r = None
@@ -32,7 +42,7 @@ def publish(event):
     payload = json.dumps(event)
     if _r is not None:  # pragma: no cover
         try:
-            _r.xadd(STREAM, {"data": payload})
+            _r.xadd(STREAM, {"data": payload}, maxlen=STREAM_MAXLEN, approximate=True)
             return
         except Exception:
             pass

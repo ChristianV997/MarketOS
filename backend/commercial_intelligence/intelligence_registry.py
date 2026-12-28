@@ -1,6 +1,7 @@
 from __future__ import annotations
 import json, os, threading
 from pathlib import Path
+from backend.core.persistence import save_snapshot
 from .evidence_features import EvidenceFeatureSet
 from .market_models import MarketAttractivenessReport
 from .product_models import ProductViabilityReport
@@ -12,8 +13,7 @@ class CommercialIntelligenceRegistry:
             raw=json.loads(self.path.read_text(encoding="utf-8")); self.feature_sets={k:EvidenceFeatureSet.from_dict(v) for k,v in raw.get("feature_sets",{}).items()}; self.market_reports={k:MarketAttractivenessReport.from_dict(v) for k,v in raw.get("market_reports",{}).items()}; self.product_reports={k:ProductViabilityReport.from_dict(v) for k,v in raw.get("product_reports",{}).items()}
         except Exception: pass
     def save(self):
-        try: self.path.parent.mkdir(parents=True,exist_ok=True); tmp=self.path.with_suffix(".tmp"); tmp.write_text(json.dumps(self.to_dict(),indent=2,default=str),encoding="utf-8"); tmp.replace(self.path)
-        except Exception: pass
+        save_snapshot(self.path, self.to_dict)
     def register_feature_set(self,x): self.feature_sets[x.feature_set_id]=x; self.save(); return x
     def get_feature_set(self,x): return self.feature_sets.get(x)
     def list_feature_sets(self,workspace_id=None,limit=50): return sorted([x for x in self.feature_sets.values() if workspace_id is None or x.workspace_id==workspace_id],key=lambda x:x.created_at,reverse=True)[:min(int(limit),500)]

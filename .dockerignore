@@ -1,0 +1,6 @@
+# Keep local secrets and installed packages out of the image (Dockerfile: COPY . .).
+**/.env
+**/.env.*
+!**/.env.example
+**/node_modules
+**/__pycache__

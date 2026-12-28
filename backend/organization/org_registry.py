@@ -6,6 +6,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from backend.core.persistence import save_snapshot
 from .agent_role import AgentRole
 from .department import Department, default_departments
 
@@ -75,14 +76,8 @@ class OrganizationRegistry:
             self._agents, self._departments = {}, {}
 
     def save(self) -> None:
-        try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            temp = self.path.with_suffix(self.path.suffix + ".tmp")
-            temp.write_text(json.dumps({"agents": {k: v.to_dict() for k, v in self._agents.items()},
-                                        "departments": {k: v.to_dict() for k, v in self._departments.items()}}, indent=2), encoding="utf-8")
-            temp.replace(self.path)
-        except Exception:
-            pass
+        save_snapshot(self.path, lambda: {"agents": {k: v.to_dict() for k, v in self._agents.items()},
+                                        "departments": {k: v.to_dict() for k, v in self._departments.items()}})
 
 
 _singleton: OrganizationRegistry | None = None

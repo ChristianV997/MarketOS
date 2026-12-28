@@ -45,7 +45,8 @@ def test_observability_failure_does_not_expose_exception(monkeypatch, handler):
     if handler == "snapshot":
         from backend.runtime import state
         monkeypatch.setattr(state, "build_snapshot", _fail)
-    result = getattr(observability, handler)()
+    call = getattr(observability, handler)
+    result = call(access=OPERATOR) if handler in ("observability_snapshot", "observability_entropy") else call()
     assert result["error"] == "internal_error"
     assert CANARY not in json.dumps(result)
 
@@ -201,7 +202,7 @@ def _stack_recommend():
     from api.routes import stack
     from backend.stack_planner import planner
 
-    return planner, "recommend_stack", stack.recommend
+    return planner, "recommend_stack", lambda: stack.recommend(access=OPERATOR)
 
 
 @pytest.mark.parametrize(

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { PortfolioReviewModel } from "../contracts/ownerResearch";
+import { onAuthTokenProviderChange } from "../../../lib/authToken";
 import { resultToPortfolioModel } from "../lib/adaptPortfolioReadModel";
 import { fetchOwnerPortfolioPayload, type PortfolioFetchResult } from "../lib/portfolioApi";
 
@@ -10,7 +11,7 @@ interface KeyedResult {
 }
 
 /**
- * Reads the proposed portfolio read model with a single GET per load.
+ * Reads the portfolio read model with a single GET per load.
  * Never writes; a missing endpoint is `unavailable`, a failure is `error`, and
  * neither is ever presented as an empty (0/3) portfolio.
  *
@@ -29,6 +30,9 @@ export function useOwnerPortfolio(
   const { fetchImpl } = options;
   const nowMs = options.nowMs ?? Date.now();
   const currentKey = `${selected ?? ""}#${nonce}`;
+
+  // A result belongs to the session that asked for it, so signing in or out reloads.
+  useEffect(() => onAuthTokenProviderChange(() => setNonce((value) => value + 1)), []);
 
   useEffect(() => {
     if (!selected) return undefined;

@@ -17,6 +17,10 @@ supabase==2.34.3
 PyJWT[crypto]>=2.15.1
 psycopg[binary]>=3.3.11
 
+# ── state files ───────────────────────────────────────────────────────────────
+# Cross-process lock for backend/core/persistence.py update_json (POSIX and Windows).
+filelock>=4.7,<5
+
 # ── ML / prediction ───────────────────────────────────────────────────────────
 mapie
 cvxpy

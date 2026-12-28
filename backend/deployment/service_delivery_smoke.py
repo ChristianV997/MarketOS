@@ -25,6 +25,7 @@ import platform
 import socket
 import sys
 from dataclasses import asdict, dataclass, field
+from http.client import HTTPException
 from pathlib import Path
 from typing import Any, Mapping
 from urllib import error as urllib_error, parse as urllib_parse, request as urllib_request
@@ -366,6 +367,14 @@ def validate_service_delivery_projection(
     }
 
 
+def _is_identity_refusal(exc: urllib_error.HTTPError) -> bool:
+    """Sign-in refusals carry ``{"detail": {"code": ...}}``; an outage or a proxy page does not."""
+    try:
+        return isinstance(json.loads(exc.read(65536))["detail"]["code"], str)
+    except (OSError, HTTPException, ValueError, TypeError, KeyError, RecursionError):
+        return False
+
+
 def probe_service_delivery_workbench(
     base_url: str | None = None,
     timeout_seconds: float = 2.0,
@@ -435,11 +444,11 @@ def probe_service_delivery_workbench(
                 _NoRedirectHandler(),
             )
             with opener.open(http_req, timeout=timeout_seconds) as response:
-                raw = response.read(65536).decode("utf-8")
+                raw = response.read(65536)
                 status_code = response.status
                 try:
-                    payload = json.loads(raw)
-                except ValueError:
+                    payload = json.loads(raw.decode("utf-8"))
+                except (ValueError, RecursionError):
                     return {
                         "mode": "http",
                         "status": "failed",
@@ -479,6 +488,15 @@ def probe_service_delivery_workbench(
                     "reason": "rate_limited_ok",
                     "detail": "Rate limit middleware active and responding.",
                 }
+            elif exc.code in (401, 403) or (exc.code == 503 and _is_identity_refusal(exc)):
+                return {
+                    "mode": "http",
+                    "status": "unavailable",
+                    "status_code": exc.code,
+                    "url": url,
+                    "reason": "operator_sign_in_required",
+                    "detail": "The route answers signed-in operators only; 503 means sign-in is not configured.",
+                }
             return {
                 "mode": "http",
                 "status": "failed",
@@ -496,6 +514,15 @@ def probe_service_delivery_workbench(
                 "reason": "connection_timed_out",
                 "detail": f"Request exceeded timeout of {timeout_seconds}s.",
             }
+        except HTTPException as exc:  # e.g. the server died part-way through its reply
+            return {
+                "mode": "http",
+                "status": "failed",
+                "status_code": None,
+                "url": url,
+                "reason": "malformed_http_response",
+                "detail": f"The server's reply was cut short or malformed: {type(exc).__name__}.",
+            }
         except (OSError, urllib_error.URLError) as exc:
             return {
                 "mode": "http",
@@ -510,17 +537,14 @@ def probe_service_delivery_workbench(
     try:
         import importlib
         mod = importlib.import_module("api.routes.service_delivery_workbench")
-        workbench_fn = getattr(mod, "workbench", None)
-        if callable(workbench_fn):
-            result = workbench_fn()
-            availability = result.get("availability", result.get("live_endpoint_status", "available_read_only")) if isinstance(result, dict) else "unknown"
+        if callable(getattr(mod, "workbench", None)):
             return {
                 "mode": "in_process",
                 "status": "passed",
                 "status_code": 200,
                 "url": ENDPOINT_PATH,
                 "reason": "in_process_router_verified",
-                "live_endpoint_status": availability,
+                "live_endpoint_status": "unavailable",  # it answers signed-in operators only, and this probe is not one
                 "detail": "api.routes.service_delivery_workbench is installed and callable.",
             }
     except ModuleNotFoundError as exc:
