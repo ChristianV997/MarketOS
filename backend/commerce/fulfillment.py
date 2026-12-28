@@ -158,9 +158,11 @@ def _place_one_order(order: Any) -> dict[str, Any]:
                           dry_run=result.get("dry_run", True), live=live)
         _journal_workflow(workflow_id, "workflow_completed",
                           order_id=order.order_id, live=live)
-        # Advance the state machine either way — dry-run rehearsals need
-        # the transition to exercise poll_placed_orders() downstream too.
-        if (live or result.get("dry_run")) and not order_repository.update_fulfillment(
+        # Advance the state machine either way — dry-run rehearsals need the
+        # transition to exercise poll_placed_orders() downstream too, and a real
+        # supplier order must be recorded whatever FULFILLMENT_LIVE says, or the
+        # next run would send it again.
+        if not order_repository.update_fulfillment(
             order.order_id, "PLACED",
             supplier_name=client.name,
             supplier_order_id=result["supplier_order_id"],

@@ -296,3 +296,11 @@ def test_the_kill_switch_holds_supplier_orders_and_releases_them(paid, cj, monke
     process_new_orders()
     assert len(cj.created) == 1
     assert paid.get_order(order.order_id).fulfillment_status == "PLACED"
+
+
+def test_a_real_supplier_order_is_recorded_even_if_fulfillment_is_not_marked_live(paid, cj, monkeypatch):
+    monkeypatch.setenv("FULFILLMENT_LIVE", "false")
+    process_new_orders()
+    process_new_orders()
+    assert len(cj.created) == 1
+    assert paid.get_order("cs_1").fulfillment_status == "PLACED"
