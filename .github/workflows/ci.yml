@@ -52,6 +52,8 @@ jobs:
     # red here without stopping the test job from running. No waivers.
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      PIP_CONSTRAINT: ${{ github.workspace }}/constraints-py312.txt
 
     steps:
       - uses: actions/checkout@v7
@@ -84,6 +86,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
+      PIP_CONSTRAINT: ${{ github.workspace }}/constraints-py312.txt
       PYTHONPATH: ${{ github.workspace }}
       # The Mergify plugin is installed by the shared test profile for
       # reporting, but test selection must stay disabled in the blocking job.
@@ -203,6 +206,7 @@ jobs:
     timeout-minutes: 20
     continue-on-error: true
     env:
+      PIP_CONSTRAINT: ${{ github.workspace }}/constraints-py312.txt
       PYTHONPATH: ${{ github.workspace }}
 
     steps:
