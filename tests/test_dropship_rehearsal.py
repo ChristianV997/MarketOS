@@ -109,3 +109,30 @@ class TestRehearsalStagesAProposal:
         summary = run_dropship_cycle()
         assert summary["status"] == "ok" and summary["launched"] == 1
         assert policy.list_proposals() == []
+
+
+# ── a rehearsal launch is not a real trial ───────────────────────────────────
+
+class TestRehearsalDoesNotBlockTestDay:
+    def test_dry_run_launch_is_ignored_once_ads_are_live(self, meta_live):
+        policy.approve_proposal(_stage())
+        assert policy.launch_block_reason() == "trial_in_progress"  # still dry-run
+        assert policy.launched_products() == {"Lamp"}
+
+        meta_live()
+        assert policy.launch_block_reason() == ""
+        assert policy.launched_products() == set()
+        assert run_dropship_cycle()["status"] == "pending_approval"
+
+    def test_real_launch_still_blocks_when_ads_are_live(self, meta_live):
+        meta_live()
+        policy.record_launch("Lamp", [{"campaign_id": "c1"}], dry_run=False)
+        assert policy.launch_block_reason() == "trial_in_progress"
+        assert run_dropship_cycle()["reason"] == "trial_in_progress"
+        policy.set_product_status("Lamp", "killed")
+        assert policy.launch_block_reason() == "min_launch_gap"
+        assert policy.launched_products() == {"Lamp"}
+
+    def test_real_launch_also_blocks_a_later_dry_run(self, research):
+        policy.record_launch("Lamp", [{"campaign_id": "c1"}], dry_run=False)
+        assert policy.launch_block_reason() == "trial_in_progress"

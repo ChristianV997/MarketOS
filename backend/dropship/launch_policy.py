@@ -196,8 +196,19 @@ def launch_history() -> list[dict]:
     return list(_load(_LAUNCHES).get("launches", []))
 
 
+def _counted_launches() -> list[dict]:
+    """Launches the trial, gap and never-relaunch rules look at. While an ad
+    platform is live only real launches count: a dry-run launch from the
+    rehearsal spent nothing and proved nothing."""
+    from backend.dropship import default_platforms
+    history = launch_history()
+    if ads_live(default_platforms()):
+        history = [l for l in history if not l.get("dry_run")]
+    return history
+
+
 def launched_products() -> set[str]:
-    return {str(l.get("product")) for l in launch_history()}
+    return {str(l.get("product")) for l in _counted_launches()}
 
 
 def unit_economics(verdict: dict) -> dict[str, float | None]:
@@ -309,7 +320,7 @@ def set_product_status(product: str, status: str) -> None:
 def launch_block_reason(now: float | None = None) -> str:
     """Why the cycle may not launch a new product right now ("" = may)."""
     now = time.time() if now is None else now
-    history = launch_history()
+    history = _counted_launches()
     if not history:
         return ""
     trial_s = trial_window_hours() * 3600
