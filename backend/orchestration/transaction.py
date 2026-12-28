@@ -129,6 +129,9 @@ class LaunchTransaction:
             from backend.launch.orchestrator import _platform_is_live
             from backend.risk.gate import check_caps, check_spend, require_live_approval
             live_platforms = [p for p in healthy if _platform_is_live(p)]
+            # Asked here: only the thread holding the lock can tell. A mix passes check_caps,
+            # which does not look at it.
+            unshared = spend_lock.unshared
             check = check_spend if live_platforms == healthy else check_caps
             gate = check(budget_daily)
             if not gate["allowed"]:
@@ -149,6 +152,8 @@ class LaunchTransaction:
             def _launch(platform: str) -> None:
                 try:
                     if platform in live_platforms:
+                        if unshared:
+                            raise RuntimeError("spend_lock_unavailable")
                         require_live_approval()
                     res = self._launchers[platform](
                         product, page_url, budgets[platform],
