@@ -10,7 +10,7 @@ import OwnerResearchPortfolioPage from "./features/owner-research-portfolio/Owne
 import ClientProfileOnboardingPage from "./features/client-crm-profile/ClientProfileOnboardingPage";
 import { ApprovalLedgerReviewPage } from "./features/companyos-approval-ledger-review";
 import { ConsultingResearchSurfacePage } from "./features/consulting-research-surface";
-import { isAccessRefusal } from "./lib/apiRequest";
+import { isAccessRefusal, isReadTimeout } from "./lib/apiRequest";
 import { onAuthTokenProviderChange } from "./lib/authToken";
 import { initPosthog } from "./lib/posthog";
 import { useRuntimeStore } from "./runtimeStore";
@@ -48,8 +48,9 @@ initPosthog(); // no-op unless VITE_POSTHOG_KEY is set — see lib/posthog.ts
 
 const queryClient = new QueryClient({
   defaultOptions: {
-    // A refusal stays a refusal; do not ask again and again.
-    queries: { retry: (failures, error) => !isAccessRefusal(error) && failures < 3 },
+    // A refusal stays a refusal; do not ask again and again. Retrying a timed-out read
+    // would hold the failure back for minutes.
+    queries: { retry: (failures, error) => !isAccessRefusal(error) && !isReadTimeout(error) && failures < 3 },
     // Offline, fail and say so instead of queueing an operator action for later.
     mutations: { networkMode: "always" },
   },

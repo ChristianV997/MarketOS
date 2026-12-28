@@ -54,6 +54,27 @@ export function describeActionFailure(error: unknown): string {
     : `Request failed (HTTP ${error.status}). The action was not confirmed.`;
 }
 
+/** A read with no answer after this long is a failure, not a screen that loads for ever. */
+export const READ_TIMEOUT_MS = 30_000;
+
+/**
+ * True for a read that hit the time limit. It has already kept the screen
+ * waiting, so it is not tried again straight away; a polling screen asks again.
+ */
+export function isReadTimeout(error: unknown): boolean {
+  return (error as { name?: unknown } | null)?.name === "TimeoutError";
+}
+
+/**
+ * A polling read's signal: the caller's cancel plus the time limit. Reads only,
+ * because giving up on an action would not stop it running.
+ */
+export function readSignal(cancel?: AbortSignal): AbortSignal | undefined {
+  if (typeof AbortSignal.any !== "function") return cancel;
+  const timeout = AbortSignal.timeout(READ_TIMEOUT_MS);
+  return cancel ? AbortSignal.any([cancel, timeout]) : timeout;
+}
+
 /** `path` is always relative to the API base, so the token cannot reach another host. */
 export async function apiFetch(path: string, init: RequestInit = {}): Promise<Response> {
   if (!/^\/(?![/\\])/.test(path)) throw new Error("API path must start with a single '/'");
