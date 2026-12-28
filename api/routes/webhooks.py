@@ -2,7 +2,7 @@
 
 Two sources funnel into backend.commerce.orders.ingest_order:
   POST /webhooks/stripe   — checkout.session.completed (Stripe Checkout)
-  POST /webhooks/shopify  — orders/create (for brands bound to Shopify)
+  POST /webhooks/shopify  — orders/create and orders/paid (for brands bound to Shopify)
 
 Security invariant, non-negotiable: fulfillment is triggered ONLY from a
 verified webhook, NEVER from a checkout success redirect. A customer can
@@ -266,7 +266,7 @@ async def shopify_webhook(
         _journal_signature_failure("shopify")
         raise HTTPException(status_code=400, detail="invalid_signature")
 
-    if x_shopify_topic and x_shopify_topic != "orders/create":
+    if x_shopify_topic and x_shopify_topic not in {"orders/create", "orders/paid"}:
         return {"status": "ok", "ignored": x_shopify_topic}
 
     try:
@@ -279,6 +279,15 @@ async def shopify_webhook(
     dedupe_key = f"shopify_{order_id}"
     if order_id and order_repository.event_already_seen(dedupe_key):
         return {"status": "ok", "duplicate": True}
+
+    # orders/create also fires for orders with no money yet (bank transfer, manual or
+    # only authorized payment), and an ingested order is open for a supplier order.
+    # Not marked as seen: orders/paid brings the same order once it is paid.
+    blocked = "cancelled" if order.get("cancelled_at") else (
+        "" if str(order.get("financial_status") or "").lower() == "paid" else "not_paid")
+    if blocked:
+        _log.warning("shopify_order_not_ingested order_id=%s reason=%s", order_id, blocked)
+        return {"status": "ok", "ignored": blocked}
 
     try:
         line_items = order.get("line_items") or [{}]
