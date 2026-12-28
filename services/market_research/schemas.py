@@ -30,6 +30,8 @@ EVIDENCE_STATUSES = ("supplied", "missing", "stale", "future", "conflict", "unkn
 FIXTURE_LIKE_EVIDENCE_MODES = frozenset({"fixture", "fixture_demo", "manual_import", "manual"})
 # Only these make a supplied observation an observed fact. A sanitized report is an import, not a live read.
 LIVE_EVIDENCE_MODES = frozenset({"observed", "live_readonly", "verified"})
+# Real evidence that a person or an import supplied. Every other mode is a fixture, a simulation or unknown.
+SUPPLIED_EVIDENCE_MODES = frozenset({"manual", "manual_import", "sanitized_report", "derived"})
 
 
 @dataclass(frozen=True)
@@ -196,6 +198,7 @@ __all__ = [
     "EVIDENCE_STATUSES",
     "FIXTURE_LIKE_EVIDENCE_MODES",
     "LIVE_EVIDENCE_MODES",
+    "SUPPLIED_EVIDENCE_MODES",
     "MarketResearchRequest",
     "EvidenceMatrixRow",
     "ValidationStep",
