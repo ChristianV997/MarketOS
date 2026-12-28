@@ -1,61 +1,80 @@
+import { useState } from "react";
+import { Link } from "react-router-dom";
 import {
-  AreaChart, Area, BarChart, Bar,
+  AreaChart, Area, BarChart, Bar, ReferenceLine,
   XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid,
 } from "recharts";
 import { useWsStore } from "@/store/ws";
 import { useMetricsData, usePlaybook, useSnapshot, useTriggerCycle, usePauseRunner, useResumeRunner } from "@/lib/api";
+import { resolveApiBaseUrl } from "@/lib/apiBase";
 import { describeActionFailure } from "@/lib/apiRequest";
 import { cn, fmt, fmtK, fmtTs } from "@/lib/utils";
 import { TrendingUp, Zap, Target, Activity, Play, Pause, RefreshCw, type LucideIcon } from "lucide-react";
 
-const PHASE_COLORS: Record<string, string> = {
-  RESEARCH: "text-blue-400",
-  EXPLORE:  "text-amber-400",
-  VALIDATE: "text-orange-400",
-  SCALE:    "text-emerald-400",
+const TIMEFRAMES = ["24H", "7D", "30D"] as const;
+type Timeframe = typeof TIMEFRAMES[number];
+
+const PHASE_BADGE: Record<string, string> = {
+  RESEARCH: "bg-secondary-container text-on-secondary-container",
+  EXPLORE:  "bg-warning-container text-on-warning-container",
+  VALIDATE: "bg-tertiary-container text-on-tertiary-container",
+  SCALE:    "bg-success-container text-on-success-container",
 };
 
-function Card({ children, className }: { children: React.ReactNode; className?: string }) {
+const PHASE_TEXT: Record<string, string> = {
+  RESEARCH: "text-primary",
+  EXPLORE:  "text-warning",
+  VALIDATE: "text-tertiary",
+  SCALE:    "text-success",
+};
+
+function Panel({ children, className }: { children: React.ReactNode; className?: string }) {
   return (
-    <div className={cn("bg-[#111113] border border-white/[0.07] rounded-xl", className)}>
+    <article className={cn("rounded-xl bg-surface-container-low border border-outline-variant", className)}>
       {children}
-    </div>
+    </article>
   );
 }
 
-function KpiCard({ label, value, sub, icon: Icon, accent }: {
-  label: string; value: string; sub?: string;
+function KpiTile({ label, value, sub, icon: Icon, accent }: {
+  label: string;
+  value: string;
+  sub?: string;
   icon: LucideIcon;
   accent?: string;
 }) {
   return (
-    <Card className="p-4 flex items-start justify-between">
-      <div>
-        <p className="text-[11px] text-zinc-500 uppercase tracking-widest mb-1">{label}</p>
-        <p className={cn("text-2xl font-mono font-semibold", accent ?? "text-zinc-100")}>{value}</p>
-        {sub && <p className="text-xs text-zinc-600 mt-0.5">{sub}</p>}
+    <div className="h-full rounded bg-surface-container border border-outline-variant p-gutter-md flex flex-col justify-between gap-gutter-sm">
+      <div className="flex items-center justify-between gap-gutter-sm">
+        <span className="font-label text-[11px] uppercase tracking-wider text-outline">{label}</span>
+        <span className="w-7 h-7 rounded bg-surface-container-high border border-outline-variant flex items-center justify-center text-on-surface-variant shrink-0">
+          <Icon size={14} strokeWidth={1.75} aria-hidden="true" />
+        </span>
       </div>
-      <div className="p-2 rounded-lg bg-white/[0.04]">
-        <Icon size={16} strokeWidth={1.75} />
+      <div className="flex flex-col gap-gutter-xs">
+        <p className={cn("font-mono text-headline-md tabular-nums", accent ?? "text-on-surface")}>{value}</p>
+        {sub && <p className="font-body text-body-sm text-on-surface-variant tabular-nums">{sub}</p>}
       </div>
-    </Card>
+    </div>
   );
 }
 
 const LABEL_STYLES: Record<string, string> = {
-  WINNER:  "bg-emerald-500/10 text-emerald-400 border-emerald-500/20",
-  LOSER:   "bg-red-500/10 text-red-400 border-red-500/20",
-  NEUTRAL: "bg-zinc-700/40 text-zinc-400 border-zinc-600/30",
+  WINNER:  "bg-success-container text-on-success-container",
+  LOSER:   "bg-error-container text-on-error-container",
+  NEUTRAL: "bg-surface-container-high text-on-surface-variant",
 };
 
 const CUSTOM_TOOLTIP = ({ active, payload }: { active?: boolean; payload?: { value: number; name: string }[] }) => {
   if (!active || !payload?.length) return null;
   return (
-    <div className="bg-[#1a1a1e] border border-white/10 rounded-lg px-3 py-2 text-xs">
+    <div className="bg-surface-container-highest border border-outline-variant rounded px-3 py-2 text-xs">
       {payload.map((p) => (
         <div key={p.name} className="flex gap-2">
-          <span className="text-zinc-500">{p.name}</span>
-          <span className="text-zinc-100 font-mono">{typeof p.value === "number" ? p.value.toFixed(4) : p.value}</span>
+          <span className="text-on-surface-variant">{p.name}</span>
+          <span className="text-on-surface font-mono tabular-nums">
+            {typeof p.value === "number" ? p.value.toFixed(4) : p.value}
+          </span>
         </div>
       ))}
     </div>
@@ -63,6 +82,8 @@ const CUSTOM_TOOLTIP = ({ active, payload }: { active?: boolean; payload?: { val
 };
 
 export default function Dashboard() {
+  const [timeframe, setTimeframe] = useState<Timeframe>("24H");
+
   const liveSnap       = useWsStore((s) => s.snapshot);
   const capitalHistory = useWsStore((s) => s.capitalHistory);
   const roasHistory    = useWsStore((s) => s.roasHistory);
@@ -87,8 +108,12 @@ export default function Dashboard() {
   const regime    = snap?.regime ?? metrics?.detected_regime ?? "—";
   const cycles    = snap?.cycle ?? metrics?.total_cycles ?? 0;
 
-  const capData  = capitalHistory.map(([ts, v]) => ({ t: fmtTs(ts), v }));
-  const roasData = roasHistory.map(([ts, v]) => ({ t: fmtTs(ts), v }));
+  const apiBaseLabel = resolveApiBaseUrl() || "same-origin proxy";
+
+  const capWindow = timeframe === "24H" ? 24 : timeframe === "7D" ? 84 : 180;
+  const capData   = capitalHistory.slice(-capWindow).map(([ts, v]) => ({ t: fmtTs(ts), v }));
+  const roasData  = roasHistory.slice(-capWindow).map(([ts, v]) => ({ t: fmtTs(ts), v }));
+  const peakRoas  = roasData.length > 0 ? Math.max(...roasData.map((d) => d.v)) : null;
 
   const decisions = snap?.recent_decisions ?? [];
   const signals_  = snap?.top_signals ?? [];
@@ -101,132 +126,289 @@ export default function Dashboard() {
     .slice(0, 6)
     .map((h: string) => ({ hook: h.slice(0, 30), score: hookScores[h] ?? 0 }));
 
+  const hasLiveSnapshot = Boolean(liveSnap);
+
   return (
-    <div className="p-5 space-y-4">
-      {/* Action bar */}
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-sm font-semibold text-zinc-200">Command Center</h1>
-          <p className="text-xs text-zinc-600 mt-0.5">
-            {regime !== "—" && <span>Regime: <span className="text-zinc-400">{regime}</span> · </span>}
-            {lastWorker && <span>Last: <span className="text-zinc-400">{lastWorker}</span></span>}
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => triggerCycle.mutate()}
-            disabled={triggerCycle.isPending}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-xs bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg transition-colors disabled:opacity-50"
-          >
-            <RefreshCw size={12} />
-            Cycle
-          </button>
-          <button
-            onClick={() => pauseRunner.mutate()}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-xs bg-white/[0.06] hover:bg-white/[0.10] text-zinc-300 rounded-lg transition-colors"
-          >
-            <Pause size={12} />
-            Pause
-          </button>
-          <button
-            onClick={() => resumeRunner.mutate()}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-xs bg-white/[0.06] hover:bg-white/[0.10] text-zinc-300 rounded-lg transition-colors"
-          >
-            <Play size={12} />
-            Resume
-          </button>
-        </div>
-      </div>
+    <div className="p-gutter-md lg:p-gutter-xl max-w-[1440px] w-full mx-auto flex flex-col gap-gutter-xl">
+      {/* Hero Command Brief + Command Signal Split */}
+      <section aria-label="Command overview and runtime signal" className="grid grid-cols-1 lg:grid-cols-12 gap-gutter-md items-stretch">
+        <Panel className="lg:col-span-8 p-gutter-xl flex flex-col justify-between gap-gutter-lg">
+          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-gutter-md">
+            <div className="flex flex-col gap-gutter-sm max-w-xl">
+              <span className="font-mono text-mono-sm uppercase text-primary tracking-wider">
+                LIVE AUTONOMOUS OPS
+              </span>
+              <h1 className="font-headline text-display-lg-mobile lg:text-display-lg text-on-surface text-balance">
+                Steer capital, creatives, and risk from one place.
+              </h1>
+              <p className="font-body text-body-md text-on-surface-variant text-pretty">
+                Unified command layer for MarketOS v2.0. Monitor live cycle telemetry, enforce ROAS floors, and inspect autonomous cohort reallocations.
+              </p>
+            </div>
 
-      {lastControl.isError && (
-        <p role="alert" className="text-xs text-red-300">{describeActionFailure(lastControl.error)}</p>
-      )}
+            <div className="flex flex-wrap items-center gap-gutter-sm shrink-0">
+              <button
+                type="button"
+                onClick={() => triggerCycle.mutate()}
+                disabled={triggerCycle.isPending}
+                className="inline-flex items-center justify-center gap-gutter-sm px-gutter-md py-gutter-sm rounded bg-primary-container text-on-primary-container hover:bg-inverse-primary transition-colors duration-state-change ease-state-change focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary disabled:opacity-40 disabled:pointer-events-none"
+              >
+                <RefreshCw size={15} aria-hidden="true" />
+                <span className="font-label text-label-lg">Run Cycle</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => pauseRunner.mutate()}
+                className="inline-flex items-center justify-center gap-gutter-sm px-gutter-md py-gutter-sm rounded bg-surface-container-high text-on-surface border border-outline-variant hover:bg-surface-container-highest transition-colors duration-state-change ease-state-change focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary disabled:opacity-40 disabled:pointer-events-none"
+              >
+                <Pause size={15} aria-hidden="true" />
+                <span className="font-label text-label-lg">Pause</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => resumeRunner.mutate()}
+                className="inline-flex items-center justify-center gap-gutter-sm px-gutter-md py-gutter-sm rounded bg-surface-container-high text-on-surface border border-outline-variant hover:bg-surface-container-highest transition-colors duration-state-change ease-state-change focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary disabled:opacity-40 disabled:pointer-events-none"
+              >
+                <Play size={15} aria-hidden="true" />
+                <span className="font-label text-label-lg">Resume</span>
+              </button>
+            </div>
+          </div>
 
-      {/* KPI row */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <KpiCard label="Capital" value={fmtK(capital)} icon={TrendingUp}
-          accent={capital > 0 ? "text-emerald-400" : "text-red-400"} />
-        <KpiCard label="Avg ROAS" value={`${fmt(avgRoas)}×`} icon={Zap}
-          accent={avgRoas >= 1.2 ? "text-emerald-400" : "text-red-400"} />
-        <KpiCard label="Win Rate" value={`${(winRate * 100).toFixed(1)}%`} icon={Target}
-          sub={`${cycles.toLocaleString()} cycles`} />
-        <KpiCard label="Signals" value={signals.toLocaleString()} icon={Activity}
-          accent={PHASE_COLORS[phase] ?? "text-zinc-100"} sub={phase} />
-      </div>
+          {lastControl.isError && (
+            <p role="alert" className="text-body-sm text-error bg-error-container/40 border border-error/30 rounded px-3 py-2">
+              {describeActionFailure(lastControl.error)}
+            </p>
+          )}
 
-      {/* Charts row */}
-      <div className="grid grid-cols-2 gap-3">
-        <Card className="p-4">
-          <p className="text-[11px] text-zinc-500 uppercase tracking-widest mb-3">Capital Curve</p>
-          <ResponsiveContainer width="100%" height={140}>
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-gutter-sm items-stretch">
+            <KpiTile
+              label="CAPITAL"
+              value={fmtK(capital)}
+              icon={TrendingUp}
+              accent={capital > 0 ? "text-success" : "text-error"}
+              sub={regime !== "—" ? regime : "awaiting regime"}
+            />
+            <KpiTile
+              label="AVG ROAS"
+              value={`${fmt(avgRoas)}×`}
+              icon={Zap}
+              accent={avgRoas >= 1.2 ? "text-success" : "text-error"}
+              sub="1.20× floor"
+            />
+            <KpiTile
+              label="WIN RATE"
+              value={`${(winRate * 100).toFixed(1)}%`}
+              icon={Target}
+              sub={`${cycles.toLocaleString()} cycles`}
+            />
+            <KpiTile
+              label="SIGNALS"
+              value={signals.toLocaleString()}
+              icon={Activity}
+              accent={PHASE_TEXT[phase] ?? "text-on-surface"}
+              sub={phase}
+            />
+          </div>
+        </Panel>
+
+        <Panel className="lg:col-span-4 p-gutter-lg flex flex-col justify-between gap-gutter-md">
+          <header className="flex items-start justify-between gap-gutter-sm">
+            <div className="flex flex-col gap-gutter-xs">
+              <h2 className="font-headline text-title-md text-on-surface">Command signal</h2>
+              <p className="font-body text-body-sm text-on-surface-variant">
+                Current operator context from the autonomous runtime.
+              </p>
+            </div>
+            <span
+              className={cn(
+                "inline-flex px-gutter-sm py-gutter-xs rounded-full font-label text-[11px] uppercase shrink-0",
+                hasLiveSnapshot
+                  ? "bg-success-container text-on-success-container"
+                  : "bg-surface-container-high text-on-surface-variant",
+              )}
+            >
+              {hasLiveSnapshot ? "STREAM" : "REST"}
+            </span>
+          </header>
+
+          <div className="flex flex-col gap-gutter-sm">
+            <div className="rounded bg-surface-container border border-outline-variant p-gutter-md flex items-center justify-between gap-gutter-sm">
+              <div className="flex flex-col gap-gutter-xs min-w-0">
+                <span className="font-title text-title-sm text-on-surface">Backend source</span>
+                <span className="font-mono text-mono-sm text-outline truncate">{apiBaseLabel}</span>
+              </div>
+              <span
+                className={cn(
+                  "inline-flex px-gutter-sm py-gutter-xs rounded-full font-label text-[11px] uppercase shrink-0",
+                  snap
+                    ? "bg-success-container text-on-success-container"
+                    : "bg-warning-container text-on-warning-container",
+                )}
+              >
+                {snap ? "SYNCED" : "IDLE"}
+              </span>
+            </div>
+
+            <div className="rounded bg-surface-container border border-outline-variant p-gutter-md flex items-center justify-between gap-gutter-sm">
+              <div className="flex flex-col gap-gutter-xs min-w-0">
+                <span className="font-title text-title-sm text-on-surface">Operating regime</span>
+                <span className="font-mono text-mono-sm text-outline truncate">
+                  {regime !== "—" ? regime : "No regime reported"}
+                </span>
+              </div>
+              <span
+                className={cn(
+                  "inline-flex px-gutter-sm py-gutter-xs rounded-full font-label text-[11px] uppercase shrink-0",
+                  PHASE_BADGE[phase] ?? "bg-secondary-container text-on-secondary-container",
+                )}
+              >
+                {phase}
+              </span>
+            </div>
+
+            <div className="rounded bg-surface-container border border-outline-variant p-gutter-md flex items-center justify-between gap-gutter-sm">
+              <div className="flex flex-col gap-gutter-xs min-w-0">
+                <span className="font-title text-title-sm text-on-surface">Last worker</span>
+                <span className="font-mono text-mono-sm text-outline truncate">
+                  {lastWorker ?? "No worker update yet"}
+                </span>
+              </div>
+              <span className="inline-flex px-gutter-sm py-gutter-xs rounded-full bg-surface-container-high text-on-surface-variant font-label text-[11px] uppercase shrink-0">
+                DRY-RUN
+              </span>
+            </div>
+          </div>
+        </Panel>
+      </section>
+
+      {/* Performance Curves Row */}
+      <section aria-label="Performance curves" className="grid grid-cols-1 lg:grid-cols-2 gap-gutter-md items-stretch">
+        <Panel className="p-gutter-lg flex flex-col gap-gutter-md">
+          <header className="flex flex-wrap items-center justify-between gap-gutter-sm">
+            <div className="flex flex-col gap-gutter-xs">
+              <span className="font-label text-[11px] uppercase tracking-wider text-outline">CAPITAL CURVE</span>
+              <span className="font-mono text-mono-md text-on-surface tabular-nums">
+                {fmtK(capital)} current · {capData.length} samples
+              </span>
+            </div>
+            <div
+              role="tablist"
+              aria-label="Capital curve timeframe"
+              className="inline-flex items-center gap-gutter-xs p-gutter-xs rounded bg-surface-container-lowest border border-outline-variant"
+            >
+              {TIMEFRAMES.map((tf) => (
+                <button
+                  key={tf}
+                  type="button"
+                  role="tab"
+                  aria-selected={timeframe === tf}
+                  tabIndex={timeframe === tf ? 0 : -1}
+                  onClick={() => setTimeframe(tf)}
+                  className={cn(
+                    "px-gutter-sm py-gutter-xs rounded-sm font-label text-[11px] transition-colors duration-state-change",
+                    timeframe === tf
+                      ? "bg-surface-container-high text-on-surface"
+                      : "text-outline hover:text-on-surface",
+                  )}
+                >
+                  {tf}
+                </button>
+              ))}
+            </div>
+          </header>
+          <ResponsiveContainer width="100%" height={160}>
             <AreaChart data={capData}>
               <defs>
                 <linearGradient id="capGrad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#10b981" stopOpacity={0.3} />
-                  <stop offset="100%" stopColor="#10b981" stopOpacity={0} />
+                  <stop offset="0%" stopColor="#4F46E5" stopOpacity={0.35} />
+                  <stop offset="100%" stopColor="#4F46E5" stopOpacity={0} />
                 </linearGradient>
               </defs>
-              <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.04)" />
+              <CartesianGrid strokeDasharray="3 3" stroke="#302F3E" />
               <XAxis dataKey="t" hide />
               <YAxis hide domain={["auto", "auto"]} />
               <Tooltip content={<CUSTOM_TOOLTIP />} />
-              <Area type="monotone" dataKey="v" name="capital" stroke="#10b981" strokeWidth={1.5}
+              <Area type="monotone" dataKey="v" name="capital" stroke="#C3C0FF" strokeWidth={2}
                 fill="url(#capGrad)" dot={false} />
             </AreaChart>
           </ResponsiveContainer>
-        </Card>
+        </Panel>
 
-        <Card className="p-4">
-          <p className="text-[11px] text-zinc-500 uppercase tracking-widest mb-3">ROAS Trend</p>
-          <ResponsiveContainer width="100%" height={140}>
+        <Panel className="p-gutter-lg flex flex-col gap-gutter-md">
+          <header className="flex flex-wrap items-center justify-between gap-gutter-sm">
+            <div className="flex flex-col gap-gutter-xs">
+              <span className="font-label text-[11px] uppercase tracking-wider text-outline">ROAS TREND</span>
+              <span className="font-mono text-mono-md text-on-surface tabular-nums">
+                {fmt(avgRoas)}× avg · 1.20× floor
+              </span>
+            </div>
+            <span className="inline-flex items-center px-gutter-sm py-gutter-xs rounded-full bg-success-container text-on-success-container font-mono text-mono-sm tabular-nums">
+              {peakRoas != null ? `PEAK ${fmt(peakRoas)}×` : "NO SAMPLES"}
+            </span>
+          </header>
+          <ResponsiveContainer width="100%" height={160}>
             <AreaChart data={roasData}>
               <defs>
                 <linearGradient id="roasGrad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="#818cf8" stopOpacity={0.3} />
-                  <stop offset="100%" stopColor="#818cf8" stopOpacity={0} />
+                  <stop offset="0%" stopColor="#34D399" stopOpacity={0.25} />
+                  <stop offset="100%" stopColor="#34D399" stopOpacity={0} />
                 </linearGradient>
               </defs>
-              <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.04)" />
+              <CartesianGrid strokeDasharray="3 3" stroke="#302F3E" />
               <XAxis dataKey="t" hide />
               <YAxis hide domain={["auto", "auto"]} />
+              <ReferenceLine y={1.2} stroke="#FBBF24" strokeDasharray="5 4" strokeWidth={1.25} />
               <Tooltip content={<CUSTOM_TOOLTIP />} />
-              <Area type="monotone" dataKey="v" name="roas" stroke="#818cf8" strokeWidth={1.5}
+              <Area type="monotone" dataKey="v" name="roas" stroke="#34D399" strokeWidth={2}
                 fill="url(#roasGrad)" dot={false} />
             </AreaChart>
           </ResponsiveContainer>
-        </Card>
-      </div>
+        </Panel>
+      </section>
 
-      {/* Middle row */}
-      <div className="grid grid-cols-3 gap-3">
-        {/* Decision log */}
-        <Card className="col-span-2 overflow-hidden">
-          <div className="px-4 py-3 border-b border-white/[0.06]">
-            <p className="text-[11px] text-zinc-500 uppercase tracking-widest">Decision Log</p>
+      {/* Decision Log & Signal Feed */}
+      <section aria-label="Decisions and live signals" className="grid grid-cols-1 lg:grid-cols-12 gap-gutter-md items-stretch">
+        <Panel className="lg:col-span-7 overflow-hidden flex flex-col">
+          <div className="px-gutter-lg py-gutter-md border-b border-outline-variant flex items-center justify-between gap-gutter-sm">
+            <span className="font-label text-[11px] uppercase tracking-wider text-outline">Decision Log</span>
+            <span className="font-mono text-mono-sm text-on-surface-variant tabular-nums">
+              {decisions.slice(0, 15).length} evaluations
+            </span>
           </div>
           <div className="overflow-auto max-h-[280px]">
-            <table className="w-full text-xs">
+            <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="text-zinc-600 border-b border-white/[0.04]">
-                  {["Product","ROAS","CTR","CVR","Regime","Label"].map((h) => (
-                    <th key={h} className="text-left px-4 py-2 font-medium">{h}</th>
+                <tr className="text-outline border-b border-outline-variant">
+                  {["Product", "ROAS", "CTR", "CVR", "Regime", "Label"].map((h) => (
+                    <th key={h} scope="col" className="px-gutter-md py-gutter-sm font-label text-[11px] uppercase tracking-wider">
+                      {h}
+                    </th>
                   ))}
                 </tr>
               </thead>
-              <tbody>
+              <tbody className="divide-y divide-outline-variant">
                 {decisions.slice(0, 15).map((d: Record<string, unknown>, i: number) => (
-                  <tr key={i} className="border-b border-white/[0.03] hover:bg-white/[0.02] transition-colors">
-                    <td className="px-4 py-2 font-mono text-zinc-300">{String(d.product || "—").slice(0, 18)}</td>
-                    <td className={cn("px-4 py-2 font-mono", (d.roas as number) >= 1.2 ? "text-emerald-400" : "text-red-400")}>
+                  <tr key={i} className="hover:bg-surface-container transition-colors duration-state-change">
+                    <td className="px-gutter-md py-gutter-sm font-body text-body-sm text-on-surface">
+                      {String(d.product || "—").slice(0, 18)}
+                    </td>
+                    <td className={cn("px-gutter-md py-gutter-sm font-mono text-mono-sm tabular-nums", (d.roas as number) >= 1.2 ? "text-success" : "text-error")}>
                       {fmt(d.roas as number)}
                     </td>
-                    <td className="px-4 py-2 font-mono text-zinc-400">{fmt(d.ctr as number, 3)}</td>
-                    <td className="px-4 py-2 font-mono text-zinc-400">{fmt(d.cvr as number, 3)}</td>
-                    <td className="px-4 py-2 text-zinc-500">{String(d.env_regime ?? "—")}</td>
-                    <td className="px-4 py-2">
+                    <td className="px-gutter-md py-gutter-sm font-mono text-mono-sm text-on-surface-variant tabular-nums">
+                      {fmt(d.ctr as number, 3)}
+                    </td>
+                    <td className="px-gutter-md py-gutter-sm font-mono text-mono-sm text-on-surface-variant tabular-nums">
+                      {fmt(d.cvr as number, 3)}
+                    </td>
+                    <td className="px-gutter-md py-gutter-sm font-mono text-mono-sm text-primary">
+                      {String(d.env_regime ?? "—")}
+                    </td>
+                    <td className="px-gutter-md py-gutter-sm">
                       <span className={cn(
-                        "text-[10px] px-2 py-0.5 rounded border",
-                        LABEL_STYLES[String(d.label ?? "NEUTRAL")] ?? LABEL_STYLES.NEUTRAL
+                        "inline-flex px-2 py-0.5 rounded-full font-label text-[10px] uppercase",
+                        LABEL_STYLES[String(d.label ?? "NEUTRAL")] ?? LABEL_STYLES.NEUTRAL,
                       )}>
                         {String(d.label ?? "—")}
                       </span>
@@ -234,113 +416,134 @@ export default function Dashboard() {
                   </tr>
                 ))}
                 {decisions.length === 0 && (
-                  <tr><td colSpan={6} className="px-4 py-8 text-center text-zinc-600 text-xs">Awaiting decisions…</td></tr>
+                  <tr>
+                    <td colSpan={6} className="px-gutter-md py-8 text-center text-outline text-body-sm">
+                      Awaiting decisions…
+                    </td>
+                  </tr>
                 )}
               </tbody>
             </table>
           </div>
-        </Card>
+        </Panel>
 
-        {/* Signals feed */}
-        <Card className="overflow-hidden">
-          <div className="px-4 py-3 border-b border-white/[0.06]">
-            <p className="text-[11px] text-zinc-500 uppercase tracking-widest">Signal Feed</p>
+        <Panel className="lg:col-span-5 overflow-hidden flex flex-col">
+          <div className="px-gutter-lg py-gutter-md border-b border-outline-variant flex items-center justify-between gap-gutter-sm">
+            <span className="font-label text-[11px] uppercase tracking-wider text-outline">Signal Feed</span>
+            <span className="font-mono text-mono-sm text-primary tabular-nums">{signals_.slice(0, 12).length} shown</span>
           </div>
-          <div className="overflow-auto max-h-[280px] divide-y divide-white/[0.04]">
+          <div className="overflow-auto max-h-[280px] divide-y divide-outline-variant">
             {signals_.slice(0, 12).map((s: Record<string, unknown>, i: number) => (
-              <div key={i} className="px-4 py-2.5 flex items-center justify-between hover:bg-white/[0.02]">
-                <div className="min-w-0">
-                  <p className="text-xs text-zinc-200 truncate">{String(s.product ?? "—")}</p>
-                  <p className="text-[10px] text-zinc-600 truncate">{String(s.source ?? "")}</p>
+              <div key={i} className="px-gutter-lg py-gutter-sm flex items-center justify-between gap-gutter-md hover:bg-surface-container transition-colors duration-state-change">
+                <div className="flex items-center gap-gutter-sm min-w-0">
+                  <span className="w-2 h-2 rounded-full bg-primary shrink-0" aria-hidden="true" />
+                  <div className="min-w-0">
+                    <p className="font-body text-body-sm text-on-surface truncate">{String(s.product ?? "—")}</p>
+                    <p className="font-body text-[11px] text-outline truncate">{String(s.source ?? "")}</p>
+                  </div>
                 </div>
-                <span className="text-xs font-mono text-indigo-400 shrink-0 ml-2">
+                <span className="font-mono text-mono-sm text-primary shrink-0 tabular-nums">
                   {fmt(s.score as number)}
                 </span>
               </div>
             ))}
             {signals_.length === 0 && (
-              <div className="px-4 py-8 text-center text-zinc-600 text-xs">No signals yet</div>
+              <div className="px-gutter-lg py-8 text-center text-outline text-body-sm">No signals yet</div>
             )}
           </div>
-        </Card>
-      </div>
+        </Panel>
+      </section>
 
-      {/* Bottom row */}
-      <div className="grid grid-cols-3 gap-3">
-        {/* Playbooks */}
-        <Card className="col-span-2 overflow-hidden">
-          <div className="px-4 py-3 border-b border-white/[0.06]">
-            <p className="text-[11px] text-zinc-500 uppercase tracking-widest">Active Playbooks</p>
+      {/* Active Playbooks & Top Hooks */}
+      <section aria-label="Playbooks and creative hooks" className="grid grid-cols-1 lg:grid-cols-12 gap-gutter-md items-stretch">
+        <Panel className="lg:col-span-7 overflow-hidden flex flex-col">
+          <div className="px-gutter-lg py-gutter-md border-b border-outline-variant flex items-center justify-between gap-gutter-sm">
+            <span className="font-label text-[11px] uppercase tracking-wider text-outline">Active Playbooks</span>
+            <span className="font-mono text-mono-sm text-on-surface-variant tabular-nums">
+              {playbooks.slice(0, 8).length} active
+            </span>
           </div>
-          <div className="overflow-auto max-h-[220px]">
-            <table className="w-full text-xs">
+          <div className="overflow-auto max-h-[240px]">
+            <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="text-zinc-600 border-b border-white/[0.04]">
-                  {["Product","Phase","Est. ROAS","Confidence","Evidence"].map((h) => (
-                    <th key={h} className="text-left px-4 py-2 font-medium">{h}</th>
+                <tr className="text-outline border-b border-outline-variant">
+                  {["Product", "Phase", "Est. ROAS", "Confidence", "Evidence"].map((h) => (
+                    <th key={h} scope="col" className="px-gutter-md py-gutter-sm font-label text-[11px] uppercase tracking-wider">
+                      {h}
+                    </th>
                   ))}
                 </tr>
               </thead>
-              <tbody>
+              <tbody className="divide-y divide-outline-variant">
                 {playbooks.slice(0, 8).map((p: Record<string, unknown>, i: number) => (
-                  <tr key={i} className="border-b border-white/[0.03] hover:bg-white/[0.02]">
-                    <td className="px-4 py-2 text-zinc-200">{String(p.product ?? "—")}</td>
-                    <td className="px-4 py-2">
-                      <span className={cn("text-[10px] px-1.5 py-0.5 rounded", {
-                        "bg-emerald-500/10 text-emerald-400": p.phase === "SCALE",
-                        "bg-amber-500/10  text-amber-400":   p.phase === "EXPLORE",
-                        "bg-blue-500/10   text-blue-400":    p.phase === "RESEARCH",
-                        "bg-orange-500/10 text-orange-400":  p.phase === "VALIDATE",
-                      })}>
+                  <tr key={i} className="hover:bg-surface-container transition-colors duration-state-change">
+                    <td className="px-gutter-md py-gutter-sm font-body text-body-sm text-on-surface">
+                      {String(p.product ?? "—")}
+                    </td>
+                    <td className="px-gutter-md py-gutter-sm">
+                      <span className={cn(
+                        "inline-flex px-2 py-0.5 rounded-full font-mono text-[10px] uppercase",
+                        PHASE_BADGE[String(p.phase ?? "")] ?? "bg-surface-container-high text-on-surface-variant",
+                      )}>
                         {String(p.phase ?? "—")}
                       </span>
                     </td>
-                    <td className={cn("px-4 py-2 font-mono", (p.estimated_roas as number) >= 1.5 ? "text-emerald-400" : "text-zinc-400")}>
+                    <td className={cn("px-gutter-md py-gutter-sm font-mono text-mono-sm tabular-nums", (p.estimated_roas as number) >= 1.5 ? "text-success" : "text-on-surface-variant")}>
                       {fmt(p.estimated_roas as number)}×
                     </td>
-                    <td className="px-4 py-2">
+                    <td className="px-gutter-md py-gutter-sm">
                       <div className="flex items-center gap-2">
-                        <div className="w-16 h-1.5 bg-white/[0.08] rounded-full overflow-hidden">
+                        <div className="w-16 h-1.5 bg-surface-container-highest rounded-full overflow-hidden">
                           <div
-                            className="h-full bg-indigo-500 rounded-full"
+                            className="h-full bg-primary-container rounded-full"
                             style={{ width: `${((p.confidence as number) ?? 0) * 100}%` }}
                           />
                         </div>
-                        <span className="text-zinc-500 font-mono text-[10px]">
+                        <span className="text-on-surface-variant font-mono text-[11px] tabular-nums">
                           {(((p.confidence as number) ?? 0) * 100).toFixed(0)}%
                         </span>
                       </div>
                     </td>
-                    <td className="px-4 py-2 font-mono text-zinc-500">{String(p.evidence_count ?? "—")}</td>
+                    <td className="px-gutter-md py-gutter-sm font-mono text-mono-sm text-on-surface-variant tabular-nums">
+                      {String(p.evidence_count ?? "—")}
+                    </td>
                   </tr>
                 ))}
                 {playbooks.length === 0 && (
-                  <tr><td colSpan={5} className="px-4 py-8 text-center text-zinc-600 text-xs">No playbooks yet</td></tr>
+                  <tr>
+                    <td colSpan={5} className="px-gutter-md py-8 text-center text-outline text-body-sm">
+                      No playbooks yet
+                    </td>
+                  </tr>
                 )}
               </tbody>
             </table>
           </div>
-        </Card>
+        </Panel>
 
-        {/* Hook scores */}
-        <Card className="p-4">
-          <p className="text-[11px] text-zinc-500 uppercase tracking-widest mb-3">Top Hooks</p>
+        <Panel className="lg:col-span-5 p-gutter-lg flex flex-col gap-gutter-md">
+          <div className="flex items-center justify-between gap-gutter-sm">
+            <span className="font-label text-[11px] uppercase tracking-wider text-outline">Top Hooks</span>
+            <Link to="/creatives" className="font-mono text-mono-sm text-primary hover:underline">
+              View creatives →
+            </Link>
+          </div>
           {hookData.length > 0 ? (
-            <ResponsiveContainer width="100%" height={180}>
+            <ResponsiveContainer width="100%" height={190}>
               <BarChart data={hookData} layout="vertical" margin={{ left: 0, right: 8 }}>
                 <XAxis type="number" hide domain={[0, 1]} />
-                <YAxis type="category" dataKey="hook" width={100} tick={{ fontSize: 10, fill: "#71717a" }} />
+                <YAxis type="category" dataKey="hook" width={108} tick={{ fontSize: 10, fill: "#918FA1" }} />
                 <Tooltip content={<CUSTOM_TOOLTIP />} />
-                <Bar dataKey="score" name="score" fill="#6366f1" radius={[0, 3, 3, 0]} />
+                <Bar dataKey="score" name="score" fill="#4F46E5" radius={[0, 3, 3, 0]} />
               </BarChart>
             </ResponsiveContainer>
           ) : (
-            <div className="h-[180px] flex items-center justify-center text-xs text-zinc-600">
+            <div className="h-[190px] flex items-center justify-center rounded bg-surface-container border border-outline-variant text-body-sm text-outline">
               No pattern data yet
             </div>
           )}
-        </Card>
-      </div>
+        </Panel>
+      </section>
     </div>
   );
 }
