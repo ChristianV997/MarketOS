@@ -25,7 +25,7 @@ DEFAULT_OFFERING_KIND = "unknown"
 # collision detection); "stale"/"future" are read from the caller-supplied
 # report's own observed_at/as_of-shaped fields, never computed by comparing
 # against a live clock this service does not have.
-EVIDENCE_STATUSES = ("supplied", "missing", "stale", "future", "conflict")
+EVIDENCE_STATUSES = ("supplied", "missing", "stale", "future", "conflict", "unknown", "fixture")
 
 FIXTURE_LIKE_EVIDENCE_MODES = frozenset({"fixture", "fixture_demo", "manual_import", "manual"})
 # Only these make a supplied observation an observed fact. A sanitized report is an import, not a live read.
