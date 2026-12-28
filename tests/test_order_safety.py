@@ -579,3 +579,36 @@ def test_cj_requests_are_spaced_out(paid, cj, monkeypatch):
     monkeypatch.setattr(suppliers.time, "sleep", waits.append)
     process_new_orders()  # variant, freight, create
     assert len(cj.created) == 1 and len(waits) == 2 and all(0.5 < wait <= 2.3 for wait in waits)
+
+
+def test_a_batch_loaded_before_another_process_sent_the_order_does_not_send_it_again(paid, cj, monkeypatch):
+    stale = paid.orders_by_status("RECEIVED")
+    earlier_create(paid)  # another process sent it and died, longer ago than its claim lasts
+    cj.orders = [{"orderNum": "cs_1", "orderId": "cj_9"}]
+    with monkeypatch.context() as patch:
+        patch.setattr(paid, "orders_by_status", lambda *args, **kwargs: stale)
+        process_new_orders()
+    assert cj.created == []
+
+    process_new_orders()  # the next batch knows, looks it up and records it
+    assert cj.created == []
+    assert paid.get_order("cs_1").supplier_order_id == "cj_9"
+
+
+def test_an_order_from_before_the_upgrade_is_looked_up_before_it_is_sent(paid, cj, monkeypatch):
+    """The old version could die after sending and before counting the attempt."""
+    with sqlite3.connect(paid.db_path) as connection:
+        for column in ("create_sent", "create_sent_at"):
+            connection.execute(f"ALTER TABLE commerce_orders DROP COLUMN {column}")
+    upgraded = OrderRepository(paid.db_path)
+    monkeypatch.setattr(repo_module, "order_repository", upgraded)
+    cj.orders = [{"orderNum": "cs_1", "orderId": "cj_9"}]
+    process_new_orders()
+    assert cj.created == []
+    assert upgraded.get_order("cs_1").supplier_order_id == "cj_9"
+
+
+def test_a_refunded_order_cannot_be_claimed_for_sending(paid):
+    paid.update_fulfillment("cs_1", "REFUNDED")
+    assert paid.get_order("cs_1").fulfillment_status == "REFUNDED"
+    assert paid.mark_create_sent("cs_1") is False

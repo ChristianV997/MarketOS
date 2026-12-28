@@ -178,8 +178,11 @@ class OrderRepository:
         ):
             if column not in existing:
                 conn.execute(f"ALTER TABLE commerce_orders ADD COLUMN {column} {ddl}")
-                if column == "create_sent":  # an order already attempted may be at the supplier
-                    conn.execute("UPDATE commerce_orders SET create_sent = 1 WHERE fulfillment_attempts > 0")
+                if column == "create_sent":
+                    # An order already attempted may be at the supplier. So may one still open:
+                    # the old version counted the attempt only after sending.
+                    conn.execute("UPDATE commerce_orders SET create_sent = 1 "
+                                 "WHERE fulfillment_attempts > 0 OR fulfillment_status = 'RECEIVED'")
 
     # ── webhook dedupe ───────────────────────────────────────────────────
 
@@ -388,6 +391,7 @@ class OrderRepository:
         try:
             cursor = conn.execute(
                 "UPDATE commerce_orders SET create_sent = 1, create_sent_at = ? WHERE order_id = ? "
+                "AND fulfillment_status IN ('RECEIVED', 'FAILED') "  # not one refunded a moment ago
                 "AND (create_sent = 0 OR create_sent_at IS NULL OR create_sent_at < ?)",
                 (now.isoformat(), order_id, cutoff),
             )

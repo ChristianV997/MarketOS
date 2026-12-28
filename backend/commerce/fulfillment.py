@@ -173,6 +173,10 @@ def _place_one_order(order: Any) -> dict[str, Any]:
         latest = order_repository.get_order(order.order_id)
         if latest is None or latest.fulfillment_status != order.fulfillment_status:
             return "order_changed"
+        if latest.create_sent and not order.create_sent:
+            # Sent by another process since this batch was loaded, so the supplier's
+            # list was not checked for it. The next run does that first.
+            return "an_earlier_create_may_be_at_the_supplier"
         if not order_repository.mark_create_sent(order.order_id):
             return "an_earlier_create_may_still_be_on_its_way"
         sent.append(True)
