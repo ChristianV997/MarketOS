@@ -1,6 +1,7 @@
 """Two processes must not both spend the same room under the daily cap."""
 from __future__ import annotations
 
+import time
 import os
 import subprocess
 import sys
@@ -98,3 +99,38 @@ def test_a_mixed_transaction_refuses_its_live_leg_while_the_lock_is_unshared(mon
     tx.execute({"product": "p"}, budget_daily=5.0)
 
     assert launched == ["meta"]
+
+
+def test_an_onboarding_launch_waiting_for_the_lock_does_not_stall_other_requests(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    import backend.dropship
+    from api import onboarding
+
+    def slow_launch(product_ids, budget_daily):
+        time.sleep(0.5)  # as if another process held the spend lock
+        return {"launched": False, "reason": "none"}
+
+    monkeypatch.setattr(backend.dropship, "run_selected_products", slow_launch)
+    monkeypatch.setitem(onboarding._sessions, "s1", SimpleNamespace(
+        step=3, store_info=SimpleNamespace(budget_daily=5.0), launched_campaigns=0))
+
+    async def main():
+        ticks = 0
+
+        async def other_requests():
+            nonlocal ticks
+            while True:
+                await asyncio.sleep(0.05)
+                ticks += 1
+
+        ticker = asyncio.create_task(other_requests())
+        result = await onboarding.launch_campaigns(session_id="s1", product_ids=["p"])
+        ticker.cancel()
+        return result, ticks
+
+    result, ticks = asyncio.run(main())
+
+    assert result["reason"] == "none"
+    assert ticks >= 3

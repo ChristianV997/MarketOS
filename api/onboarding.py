@@ -6,6 +6,7 @@ Guides new customers through:
 3. First product discovery and validation
 4. Campaign launch and monitoring
 """
+import asyncio
 import logging
 from typing import Optional
 from pydantic import BaseModel
@@ -318,6 +319,9 @@ async def validate_selected_product(
         raise HTTPException(status_code=500, detail="Validation failed")
 
 
+_launch_turn = asyncio.Lock()  # one onboarding launch at a time, off the event loop
+
+
 @router.post("/step/4/launch")
 async def launch_campaigns(
     session_id: str = Body(...),
@@ -340,10 +344,12 @@ async def launch_campaigns(
     try:
         from backend.dropship import run_selected_products
 
-        result = run_selected_products(
-            product_ids,
-            budget_daily=state.store_info.budget_daily,
-        )
+        async with _launch_turn:  # the launch can wait for the spend lock
+            result = await asyncio.to_thread(
+                run_selected_products,
+                product_ids,
+                budget_daily=state.store_info.budget_daily,
+            )
 
         launches = result.get("launches", [])
         campaign_ids = [c.get("campaign_id") for l in launches
