@@ -35,7 +35,11 @@ curl --fail --silent --show-error --max-time 10 http://127.0.0.1:3000/ready >/de
 sleep 60
 
 errors='Permission denied|Conflicting lock|unable to open database file|routes unavailable|could not convert string'
-if docker compose logs --no-color api orchestrator | grep -E "$errors" | head -n 10; then
+# Read the logs first: a pipe into `head` would be cut short by a noisy fault, and
+# pipefail would then report that as "nothing found".
+logs="$(docker compose logs --no-color api orchestrator)"
+if found="$(grep -E "$errors" <<<"$logs")"; then
+  sed -n '1,10p' <<<"$found"
   fail "a service logged a wiring error"
 fi
 
