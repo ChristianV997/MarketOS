@@ -1,8 +1,8 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 
-import { apiJson } from "./apiRequest.ts";
+import { apiJson, readSignal } from "./apiRequest.ts";
 
-const get = <T>(path: string, signal?: AbortSignal) => apiJson<T>(path, signal ? { signal } : undefined);
+const get = <T>(path: string, signal?: AbortSignal) => apiJson<T>(path, { signal: readSignal(signal) });
 
 const post = <T>(path: string, body?: unknown) =>
   apiJson<T>(path, {

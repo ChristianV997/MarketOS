@@ -22,6 +22,8 @@ import { useWsStore } from "@/store/ws";
 import { useRuntimeStore } from "@/runtimeStore";
 import { useSnapshot } from "@/lib/api";
 import { AccessNotice } from "@/components/AccessNotice";
+import { LoadFailureNotice } from "@/components/LoadFailureNotice";
+import { isAccessRefusal } from "@/lib/apiRequest";
 import { cn } from "@/lib/utils";
 import { capturePageview } from "@/lib/posthog";
 import type { WsEvent } from "@/types";
@@ -237,7 +239,7 @@ export default function Shell() {
           className="min-w-0 flex-1 overflow-auto outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
         >
           <OperatorJourneyBar pathname={location.pathname} />
-          {snap ? null : <AccessNotice error={snapError} />}
+          {!snap && isAccessRefusal(snapError) ? <AccessNotice error={snapError} /> : <LoadFailureNotice />}
           <Outlet />
         </main>
       </div>
