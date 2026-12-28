@@ -146,3 +146,28 @@ class TestPause:
         graph.answer = {"9001": [requests.exceptions.ReadTimeout("no answer"), {"success": True}]}
         assert meta.pause_campaign("9001") is True
         assert len(graph.sent) == 2
+
+    @pytest.mark.parametrize("env, token", [("true", "FAKE"), ("false", "")])
+    def test_real_campaign_is_not_reported_paused_when_meta_is_not_called(self, graph, monkeypatch, env, token):
+        monkeypatch.setenv("META_DRY_RUN", env)
+        monkeypatch.setattr(meta, "ACCESS_TOKEN", token)
+        assert meta.pause_campaign("9001") is False
+        assert meta.pause_campaign("dry_meta_1_1") is True
+        assert graph.sent == []
+
+
+def test_unpaused_campaign_keeps_its_budget_committed(monkeypatch):
+    from backend.dropship import launch_policy as policy
+    from backend.optimization import budget_scaling as bs
+
+    monkeypatch.setenv("BUDGET_APPLY_LIVE", "true")
+    monkeypatch.setenv("META_DRY_RUN", "true")
+    policy.record_launch("Lamp", [{"campaign_id": "9001", "platform": "meta", "budget": 10.0}], dry_run=False)
+
+    result = bs.apply_scaling_decisions([
+        {"campaign_id": "9001", "platform": "meta", "action": "kill", "source": "dropship_trial",
+         "current_budget": 10.0, "new_budget": 0.0}])
+
+    assert result["not_actuated"] == ["9001"]
+    assert policy.launch_history()[0]["campaigns"][0]["status"] == "active"
+    assert policy.committed_daily_budget() == 10.0

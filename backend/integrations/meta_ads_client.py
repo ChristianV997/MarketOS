@@ -141,10 +141,14 @@ def create_campaign(name: str, objective: str = "OUTCOME_SALES",
 
 @safe_call(default=False)
 def pause_campaign(campaign_id: str) -> bool:
-    """Pause a campaign (used as launch-transaction compensation)."""
-    if not _live():
+    """Pause a campaign. True only when it is paused: a real campaign that Meta
+    was not asked to pause is still spending, so that is a failure."""
+    if str(campaign_id).startswith("dry"):
         _log.info("meta_dry_run op=pause_campaign id=%s", campaign_id)
         ok = True
+    elif not _live():
+        _log.error("meta_pause_not_sent id=%s reason=meta_not_live", campaign_id)
+        return False
     else:
         _ensure_api()
         _call_with_guards(campaign_id, lambda: Campaign(campaign_id).api_update(
