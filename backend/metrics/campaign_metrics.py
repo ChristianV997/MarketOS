@@ -50,11 +50,14 @@ class CampaignMetric:
     roas: float = 0.0            # revenue / spend at observation time
     timestamp: float = field(default_factory=time.time)
     obs_id: str = ""             # set for lifetime-total increments (replay-safe)
+    account: str = ""            # ad account / advertiser, when known
+    workspace: str = ""          # owning workspace, when known
 
     def to_dict(self) -> dict:
         d = asdict(self)
-        if not d.get("obs_id"):
-            d.pop("obs_id", None)
+        for key in ("obs_id", "account", "workspace"):
+            if not d.get(key):
+                d.pop(key, None)
         return d
 
 
@@ -82,6 +85,8 @@ def record_metric(
     impressions: int = 0,
     *,
     obs_id: str = "",
+    account: str = "",
+    workspace: str = "",
 ) -> bool:
     """Record one campaign observation with full product attribution.
 
@@ -101,6 +106,8 @@ def record_metric(
         impressions=int(impressions),
         roas=roas,
         obs_id=obs_id,
+        account=account or "",
+        workspace=workspace or "",
     ))
 
 
@@ -220,6 +227,7 @@ def _append_observation(row: dict) -> bool:
         spend_usd=row["spend_usd"], revenue_usd=row["revenue_usd"],
         conversions=row["conversions"], clicks=row["clicks"],
         impressions=row["impressions"], obs_id=row["obs_id"],
+        account=row.get("account", ""), workspace=row.get("workspace", ""),
     )
 
 
@@ -301,7 +309,7 @@ def record_lifetime_totals(
                    "conversions": int(round(delta.get("conversions", 0.0))),
                    "clicks": int(round(delta.get("clicks", 0.0))),
                    "impressions": int(round(delta.get("impressions", 0.0))),
-                   "obs_id": obs_id}
+                   "obs_id": obs_id, "account": account, "workspace": workspace}
             prev.update({"campaign_id": str(campaign_id), "platform": platform,
                          "account": account, "workspace": workspace,
                          "seq": int(prev.get("seq", 0)) + 1, "ts": now, "pending": row})
@@ -438,6 +446,14 @@ def campaign_performance(
     )
 
 
+def row_scope(row: dict) -> str:
+    """The scope a metric row belongs to (workspace, platform, account,
+    campaign): the same bare campaign id on two platforms or ad accounts is
+    two campaigns. Rows written without an account share "-"."""
+    return cursor_key(row.get("campaign_id", ""), row.get("platform", ""),
+                      row.get("account", ""), row.get("workspace", ""))
+
+
 def _campaign_performance_uncached(
     lookback_days: int,
     platform: Optional[str],
@@ -451,9 +467,12 @@ def _campaign_performance_uncached(
         cid = row.get("campaign_id", "")
         if not cid:
             continue
-        c = agg.setdefault(cid, {
+        scope = row_scope(row)
+        c = agg.setdefault(scope, {
             "campaign_id": cid,
             "platform": row.get("platform", ""),
+            "account": row.get("account", ""),
+            "workspace": row.get("workspace", ""),
             "product": row.get("product", ""),
             "spend": 0.0, "revenue": 0.0, "conversions": 0, "data_points": 0,
         })
@@ -464,13 +483,23 @@ def _campaign_performance_uncached(
         if not c["product"] and row.get("product"):
             c["product"] = row["product"]
 
-    result = []
+    scopes_per_id: dict[str, int] = {}
     for c in agg.values():
+        scopes_per_id[c["campaign_id"]] = scopes_per_id.get(c["campaign_id"], 0) + 1
+
+    result = []
+    for scope, c in agg.items():
         spend, revenue = c["spend"], c["revenue"]
         roas = revenue / spend if spend > 0 else 0.0
         result.append({
             "campaign_id": c["campaign_id"],
             "platform": c["platform"],
+            "account": c["account"],
+            "workspace": c["workspace"],
+            "scope": scope,
+            # More than one campaign shares this bare id: anything that looks
+            # a campaign up by id alone can't tell which one it is.
+            "ambiguous_id": scopes_per_id[c["campaign_id"]] > 1,
             "product": c["product"],
             "spend": round(spend, 2),
             "revenue": round(revenue, 2),
@@ -483,11 +512,19 @@ def _campaign_performance_uncached(
     return sorted(result, key=lambda x: x["roas"], reverse=True)
 
 
-def campaign_by_id(campaign_id: str) -> Optional[dict]:
-    """Aggregate every observation for one campaign; None if unseen."""
-    rows = [r for r in _read_rows() if r.get("campaign_id") == campaign_id]
+def campaign_by_id(campaign_id: str, platform: str | None = None) -> Optional[dict]:
+    """Aggregate every observation for one campaign; None if unseen. When the
+    bare id belongs to more than one campaign (platform or ad account) and
+    *platform* doesn't single one out, returns {"campaign_id", "ambiguous_id":
+    True, "platforms"} with no totals rather than adding them together."""
+    rows = [r for r in _read_rows() if r.get("campaign_id") == campaign_id
+            and (platform is None or r.get("platform") == platform)]
     if not rows:
         return None
+    scopes = sorted({row_scope(r) for r in rows})
+    if len(scopes) > 1:
+        return {"campaign_id": campaign_id, "ambiguous_id": True,
+                "platforms": sorted({r.get("platform", "") for r in rows})}
     spend = sum(r.get("spend_usd", 0) for r in rows)
     revenue = sum(r.get("revenue_usd", 0) for r in rows)
     return {
@@ -513,6 +550,7 @@ __all__ = [
     "spend_coverage",
     "cursor_key",
     "platform_account",
+    "row_scope",
     "ingest_campaign_metrics",
     "campaign_performance",
     "campaign_by_id",

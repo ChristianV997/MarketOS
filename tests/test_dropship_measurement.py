@@ -461,3 +461,25 @@ class TestCrashSafeCursors:
         monkeypatch.setitem(sys.modules, "msvcrt", fake)
         assert cm.record_lifetime_totals("w1", "meta", spend=2.0, account="")
         assert locked and locked[0] == 1 and locked[-1] == 0
+
+
+class TestScopedRanking:
+    def test_results_on_another_platform_get_no_decision(self):
+        from backend.dropship import launch_policy as policy
+        from backend.optimization import campaign_ranking as cr
+        policy.record_launch("Mug", [{"campaign_id": "x1", "platform": "meta",
+                                      "budget": 10.0}], dry_run=True)
+        perfs = [{"campaign_id": "x1", "platform": "tiktok", "product": "Mug", "spend": 20.0,
+                  "revenue": 0.0, "roas": 0.0, "conversions": 0, "profit": -20.0}]
+        assert cr.rank_dropship_decisions(perfs, {}) == []
+
+    def test_one_id_launched_for_two_products_gets_no_decision(self):
+        from backend.dropship import launch_policy as policy
+        from backend.optimization import campaign_ranking as cr
+        policy.record_launch("Mug", [{"campaign_id": "x2", "platform": "meta",
+                                      "budget": 10.0}], dry_run=True)
+        policy.record_launch("Lamp", [{"campaign_id": "x2", "platform": "meta",
+                                       "budget": 10.0}], dry_run=True)
+        perfs = [{"campaign_id": "x2", "platform": "meta", "product": "Mug", "spend": 20.0,
+                  "revenue": 0.0, "roas": 0.0, "conversions": 0, "profit": -20.0}]
+        assert cr.rank_dropship_decisions(perfs, {}) == []
