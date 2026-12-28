@@ -86,6 +86,8 @@ def test_a_budget_raised_after_launch_is_never_undercounted(monkeypatch):
 
 # ── orders that may raise the cap ───────────────────────────────────────────
 
+GOOD_ROW = '{"campaign_id": "c_1", "spend_usd": 5.0, "timestamp": 1.0}\n'
+
 @pytest.fixture
 def add_order(monkeypatch, tmp_path):
     from backend.commerce.catalog import product_catalog
@@ -108,7 +110,15 @@ def add_order(monkeypatch, tmp_path):
 @pytest.mark.parametrize("currency", ["usd", "USD"])
 def test_a_real_order_in_the_store_currency_raises_the_cap(add_order, currency):
     add_order(currency=currency)
+    campaign_metrics._METRICS_PATH.write_text(GOOD_ROW)  # spend proven, not assumed
     assert profit_budget.daily_cap() > 100.0
+
+
+def test_a_missing_metric_log_keeps_the_base_cap(add_order):
+    # No log is not proof of zero spend (review on PR 581).
+    add_order()
+    assert not campaign_metrics._METRICS_PATH.exists()
+    assert profit_budget.daily_cap() == 10.0
 
 
 @pytest.mark.parametrize("order_id", ["cs_test_a1", "dry_1", "test_1"])
@@ -132,8 +142,6 @@ def test_ingest_does_not_invent_a_missing_currency(add_order):
 
 
 # ── ad spend that can't be read ─────────────────────────────────────────────
-
-GOOD_ROW = '{"campaign_id": "c_1", "spend_usd": 5.0, "timestamp": 1.0}\n'
 
 
 def test_a_readable_metric_log_lets_the_cap_grow(add_order):

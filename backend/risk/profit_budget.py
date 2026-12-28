@@ -82,9 +82,17 @@ def _order_profit() -> tuple[float, float, float, int]:
 
 def _real_ad_spend() -> float:
     """Real ad spend to date: every row of the metric log is an increment,
-    so the total is their sum (dry-run campaigns left out). Raises when the log
-    can't be fully read: unknown spend is not zero spend."""
-    from backend.metrics.campaign_metrics import _read_rows
+    so the total is their sum (dry-run campaigns left out).
+
+    Raises SpendEvidenceUnavailable when spend can't be proven: no log or an
+    unreadable one, cursor state that can't be read, a real dropship campaign
+    whose spend was never read or still has a write pending, or a running one
+    whose latest reading is older than DROPSHIP_SPEND_MAX_AGE_S (default 3h).
+    Unknown spend is not zero spend, so the cap then stays at its base."""
+    from backend.metrics.campaign_metrics import _read_rows, spend_coverage
+    from backend.dropship.launch_policy import real_campaigns
+    max_age = float(os.getenv("DROPSHIP_SPEND_MAX_AGE_S", "10800"))
+    spend_coverage(real_campaigns(), max_age_s=max_age)
     total = 0.0
     for row in _read_rows(0.0, strict=True):
         cid = str(row.get("campaign_id", "") or "")

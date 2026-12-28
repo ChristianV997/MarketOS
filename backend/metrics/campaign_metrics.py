@@ -49,9 +49,13 @@ class CampaignMetric:
     impressions: int = 0
     roas: float = 0.0            # revenue / spend at observation time
     timestamp: float = field(default_factory=time.time)
+    obs_id: str = ""             # set for lifetime-total increments (replay-safe)
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        d = asdict(self)
+        if not d.get("obs_id"):
+            d.pop("obs_id", None)
+        return d
 
 
 def _append(metric: CampaignMetric) -> bool:
@@ -76,8 +80,13 @@ def record_metric(
     conversions: int = 0,
     clicks: int = 0,
     impressions: int = 0,
+    *,
+    obs_id: str = "",
 ) -> bool:
-    """Record one campaign observation with full product attribution."""
+    """Record one campaign observation with full product attribution.
+
+    *obs_id* names an observation that may be written more than once (a
+    replay after a crash); readers count each obs_id once."""
     if not campaign_id:
         return False
     roas = round(revenue_usd / spend_usd, 4) if spend_usd > 0 else 0.0
@@ -91,6 +100,7 @@ def record_metric(
         clicks=int(clicks),
         impressions=int(impressions),
         roas=roas,
+        obs_id=obs_id,
     ))
 
 
@@ -107,34 +117,129 @@ _CURSORS_PATH = Path(state_path("campaign_metric_cursors.json"))
 _CURSOR_FIELDS = ("spend", "revenue", "conversions", "clicks", "impressions")
 
 
+class SpendEvidenceUnavailable(RuntimeError):
+    """Spend can't be proven: the metric log or cursor state is missing,
+    unreadable or incomplete. Unknown spend is never zero spend."""
+
+
+def platform_account(platform: str) -> str:
+    """The ad account the platform client is configured for (Meta ad account,
+    TikTok advertiser); part of a cursor's identity."""
+    import os
+    if platform == "meta":
+        return os.getenv("META_AD_ACCOUNT_ID", "")
+    if platform == "tiktok":
+        return os.getenv("TIKTOK_ADVERTISER_ID", "")
+    return ""
+
+
+def cursor_key(campaign_id: str, platform: str, account: str = "", workspace: str = "") -> str:
+    """One cumulative-reading cursor per workspace, platform, ad account and
+    campaign: the same bare id on two platforms or accounts is two campaigns."""
+    return "|".join((workspace or "-", platform or "-", account or "-", str(campaign_id)))
+
+
+def _lock(f) -> None:
+    try:
+        import fcntl
+    except ImportError:  # Windows
+        import msvcrt
+        f.seek(0)
+        msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)  # retries ~10 s, then OSError
+        return
+    fcntl.flock(f, fcntl.LOCK_EX)
+
+
+def _unlock(f) -> None:
+    try:
+        import fcntl
+    except ImportError:  # Windows
+        import msvcrt
+        f.seek(0)
+        msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+        return
+    fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def _load_cursors() -> dict:
+    """Cursor state; {} only when the file has never been written. A file
+    that exists but can't be read raises, because starting over from {}
+    would log every campaign's lifetime totals again."""
+    if not _CURSORS_PATH.exists():
+        return {}
+    try:
+        data = json.loads(_CURSORS_PATH.read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        raise SpendEvidenceUnavailable("cursor state unreadable") from exc
+    if not isinstance(data, dict):
+        raise SpendEvidenceUnavailable("cursor state malformed")
+    return data
+
+
 def _locked_cursors():
     """Context manager: (cursors dict, save fn) under an exclusive file lock,
-    so the API and orchestrator processes never both log one increase."""
+    so the API and orchestrator processes never both log one increase
+    (flock on POSIX, msvcrt byte lock on Windows)."""
     import contextlib
-    import fcntl
 
     @contextlib.contextmanager
     def _cm():
         _CURSORS_PATH.parent.mkdir(parents=True, exist_ok=True)
         lock_path = _CURSORS_PATH.with_suffix(".lock")
         with open(lock_path, "a+") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            _lock(lock)
             try:
-                try:
-                    data = json.loads(_CURSORS_PATH.read_text()) if _CURSORS_PATH.exists() else {}
-                except (OSError, json.JSONDecodeError):
-                    data = {}
-                data = data if isinstance(data, dict) else {}
+                data = _load_cursors()
 
                 def _save(d: dict) -> None:
                     tmp = _CURSORS_PATH.with_suffix(".tmp")
-                    tmp.write_text(json.dumps(d))
+                    with open(tmp, "w") as f:
+                        f.write(json.dumps(d))
+                        f.flush()
+                        import os
+                        os.fsync(f.fileno())
                     tmp.replace(_CURSORS_PATH)
 
                 yield data, _save
             finally:
-                fcntl.flock(lock, fcntl.LOCK_UN)
+                _unlock(lock)
     return _cm()
+
+
+def _logged_obs_ids() -> set[str]:
+    ids: set[str] = set()
+    for row in _read_rows(0.0):
+        if row.get("obs_id"):
+            ids.add(row["obs_id"])
+    return ids
+
+
+def _append_observation(row: dict) -> bool:
+    return record_metric(
+        row["campaign_id"], platform=row["platform"], product=row.get("product", ""),
+        spend_usd=row["spend_usd"], revenue_usd=row["revenue_usd"],
+        conversions=row["conversions"], clicks=row["clicks"],
+        impressions=row["impressions"], obs_id=row["obs_id"],
+    )
+
+
+def _replay_pending(cursors: dict, save) -> bool:
+    """Finish observations a crash left between the cursor save and the log
+    append: append each one that isn't in the log yet, then clear it.
+    Returns False if one could not be written (it stays pending)."""
+    pending = [k for k, c in cursors.items() if isinstance(c, dict) and c.get("pending")]
+    if not pending:
+        return True
+    logged = _logged_obs_ids()
+    ok = True
+    for key in pending:
+        row = cursors[key]["pending"]
+        if row.get("obs_id") not in logged and not _append_observation(row):
+            ok = False
+            continue
+        cursors[key].pop("pending", None)
+    save(cursors)
+    return ok
 
 
 def record_lifetime_totals(
@@ -147,6 +252,8 @@ def record_lifetime_totals(
     conversions: int | None = None,
     clicks: int | None = None,
     impressions: int | None = None,
+    account: str | None = None,
+    workspace: str = "",
 ) -> dict[str, float] | None:
     """Log the increase since the last cumulative reading of this campaign.
 
@@ -155,14 +262,25 @@ def record_lifetime_totals(
     platform correction) logs a negative increment so the sum stays equal to
     the latest total. Returns the increments written, or None if nothing
     changed or the write failed. Never raises.
+
+    Crash-safe: the new cursor and the observation are saved together first
+    (as "pending"), then the observation is appended under its obs_id, then
+    the pending mark is cleared. A crash at any point is finished by the next
+    call (see _replay_pending), and readers count an obs_id once, so an
+    increase is never logged twice or lost.
     """
     if not campaign_id:
         return None
+    import hashlib
+    account = platform_account(platform) if account is None else account
+    key = cursor_key(campaign_id, platform, account, workspace)
     readings = {"spend": spend, "revenue": revenue, "conversions": conversions,
                 "clicks": clicks, "impressions": impressions}
     try:
         with _locked_cursors() as (cursors, save):
-            prev = dict(cursors.get(campaign_id) or {})
+            if not _replay_pending(cursors, save):
+                return None
+            prev = dict(cursors.get(key) or {})
             delta: dict[str, float] = {}
             for name in _CURSOR_FIELDS:
                 value = readings[name]
@@ -173,23 +291,52 @@ def record_lifetime_totals(
                 prev[name] = value
             if not any(abs(v) > 1e-9 for v in delta.values()):
                 return None
-            ok = record_metric(
-                campaign_id, platform=platform, product=product,
-                spend_usd=delta.get("spend", 0.0),
-                revenue_usd=delta.get("revenue", 0.0),
-                conversions=int(round(delta.get("conversions", 0.0))),
-                clicks=int(round(delta.get("clicks", 0.0))),
-                impressions=int(round(delta.get("impressions", 0.0))),
-            )
-            if not ok:
-                return None
-            prev["ts"] = time.time()
-            cursors[campaign_id] = prev
-            save(cursors)
+            now = time.time()
+            obs_id = hashlib.sha256(json.dumps(
+                [key, prev.get("seq", 0), {n: prev.get(n) for n in _CURSOR_FIELDS}],
+                sort_keys=True).encode()).hexdigest()[:32]
+            row = {"campaign_id": str(campaign_id), "platform": platform, "product": product,
+                   "spend_usd": delta.get("spend", 0.0),
+                   "revenue_usd": delta.get("revenue", 0.0),
+                   "conversions": int(round(delta.get("conversions", 0.0))),
+                   "clicks": int(round(delta.get("clicks", 0.0))),
+                   "impressions": int(round(delta.get("impressions", 0.0))),
+                   "obs_id": obs_id}
+            prev.update({"campaign_id": str(campaign_id), "platform": platform,
+                         "account": account, "workspace": workspace,
+                         "seq": int(prev.get("seq", 0)) + 1, "ts": now, "pending": row})
+            cursors[key] = prev
+            save(cursors)                      # 1. intent + new cursor, durably
+            if not _append_observation(row):   # 2. the observation
+                return None                    #    stays pending; next call replays it
+            prev.pop("pending", None)
+            save(cursors)                      # 3. done
             return delta
     except Exception as exc:
-        _log.error("campaign_lifetime_record_failed campaign=%s error=%s", campaign_id, exc)
+        _log.error("campaign_lifetime_record_failed campaign=%s error_type=%s",
+                   campaign_id, type(exc).__name__)
         return None
+
+
+def spend_coverage(campaigns: list[dict], *, max_age_s: float, now: float | None = None) -> None:
+    """Raise SpendEvidenceUnavailable unless every listed real campaign has a
+    committed spend reading (no pending write), and every active one a
+    reading newer than *max_age_s*. Each campaign: campaign_id, platform,
+    optional account/workspace, optional active flag."""
+    now = time.time() if now is None else now
+    cursors = _load_cursors()
+    for c in campaigns:
+        key = cursor_key(c["campaign_id"], c.get("platform", ""),
+                         c.get("account") if c.get("account") is not None
+                         else platform_account(c.get("platform", "")),
+                         c.get("workspace", ""))
+        cur = cursors.get(key)
+        if not isinstance(cur, dict) or "spend" not in cur:
+            raise SpendEvidenceUnavailable("campaign spend never read")
+        if cur.get("pending"):
+            raise SpendEvidenceUnavailable("campaign spend write pending")
+        if c.get("active", True) and now - float(cur.get("ts", 0) or 0) > max_age_s:
+            raise SpendEvidenceUnavailable("campaign spend reading stale")
 
 
 def ingest_campaign_metrics() -> dict[str, Any]:
@@ -235,9 +382,11 @@ def ingest_campaign_metrics() -> dict[str, Any]:
 
 
 def _read_rows(since_ts: float = 0.0, *, strict: bool = False) -> list[dict]:
-    """Read raw metric rows newer than since_ts. Skips what it can't read,
-    unless *strict*: then it raises. No log at all is no rows."""
+    """Read raw metric rows newer than since_ts, each obs_id once. Skips what
+    it can't read, unless *strict*: then it raises, also when there is no log
+    at all (strict callers need proven spend). Otherwise no log is no rows."""
     rows = []
+    seen: set[str] = set()
     try:
         with open(_METRICS_PATH) as f:
             for line in f:
@@ -250,9 +399,18 @@ def _read_rows(since_ts: float = 0.0, *, strict: bool = False) -> list[dict]:
                     if strict:
                         raise
                     continue
+                obs = row.get("obs_id")
+                if obs:
+                    if obs in seen:   # a replayed observation counts once
+                        continue
+                    seen.add(obs)
                 if row.get("timestamp", 0) >= since_ts:
                     rows.append(row)
     except FileNotFoundError:
+        if strict:
+            # No log is not proof of zero spend: it may never have been
+            # written, or may have been lost.
+            raise SpendEvidenceUnavailable("metric log missing")
         return []
     except Exception as exc:
         if strict:
@@ -351,6 +509,10 @@ __all__ = [
     "CampaignMetric",
     "record_metric",
     "record_lifetime_totals",
+    "SpendEvidenceUnavailable",
+    "spend_coverage",
+    "cursor_key",
+    "platform_account",
     "ingest_campaign_metrics",
     "campaign_performance",
     "campaign_by_id",

@@ -225,6 +225,28 @@ def unit_economics(verdict: dict) -> dict[str, float | None]:
             "gross_per_sale": round(gross, 2), "breakeven_roas": round(retail / gross, 3)}
 
 
+def _platform_account(platform: str) -> str:
+    from backend.metrics.campaign_metrics import platform_account
+    return platform_account(platform)
+
+
+def real_campaigns() -> list[dict[str, Any]]:
+    """Every real (non-dry-run) campaign the dropship path ever launched, with
+    the identity its spend cursor is kept under and whether it still runs."""
+    out: list[dict[str, Any]] = []
+    for launch in launch_history():
+        if launch.get("dry_run"):
+            continue
+        for c in launch.get("campaigns", []) or []:
+            cid = str(c.get("campaign_id", "") or "")
+            if not cid or cid.startswith("dry"):
+                continue
+            out.append({"campaign_id": cid, "platform": c.get("platform", ""),
+                        "account": c.get("account"), "workspace": c.get("workspace", ""),
+                        "active": c.get("status") != "killed"})
+    return out
+
+
 def record_launch(product: str, campaigns: list[dict], dry_run: bool,
                   rank: float | None = None, *, catalog_product_id: str = "",
                   economics: dict | None = None) -> None:
@@ -240,6 +262,7 @@ def record_launch(product: str, campaigns: list[dict], dry_run: bool,
                      "campaigns": [{"campaign_id": str(c.get("campaign_id", "")),
                                     "platform": c.get("platform", ""),
                                     "adgroup_id": str(c.get("adgroup_id", "") or ""),
+                                    "account": _platform_account(c.get("platform", "")),
                                     "hook": c.get("hook", ""), "angle": c.get("angle", ""),
                                     "budget": c.get("budget", 0.0),
                                     "status": "active", "budget_ts": now}
