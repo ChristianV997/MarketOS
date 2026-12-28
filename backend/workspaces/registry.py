@@ -1,16 +1,19 @@
 """backend.workspaces.registry — durable ClientWorkspace catalog.
 
-Single JSON file under state/ (state_path/save_json_atomic/load_json — the
-same idiom PatternStore/PlaybookMemory/CalibrationStore already use). No new
-persistence primitive, no database.
+Single JSON file under state/, read again on every call. The API, the orchestrator
+and operator commands all write it, so changes go through ``update_json``, which
+locks it across processes.
 """
 from __future__ import annotations
 
+import logging
 import threading
 
-from backend.core.persistence import load_json, save_json_atomic, state_path
+from backend.core.persistence import load_json, state_path, update_json
 
 from .client_workspace import ClientWorkspace
+
+_log = logging.getLogger(__name__)
 
 _DEFAULT_FILENAME = "workspaces.json"
 
@@ -22,13 +25,15 @@ def _without_timestamps(row: dict) -> dict:
 class WorkspaceRegistry:
     def __init__(self, path: str | None = None) -> None:
         self._path = path or state_path(_DEFAULT_FILENAME)
-        self._lock = threading.Lock()
 
     def _load(self) -> dict[str, dict]:
         return load_json(self._path, default={}) or {}
 
-    def _persist(self, all_data: dict[str, dict]) -> bool:
-        return save_json_atomic(self._path, all_data)
+    def _change(self, change) -> None:
+        try:
+            update_json(self._path, change)
+        except Exception as exc:  # callers read back what was stored; a lost write must be visible
+            _log.warning("workspace_not_saved error=%s", type(exc).__name__)
 
     def register(self, workspace: ClientWorkspace) -> ClientWorkspace:
         """Store ``workspace`` and return the canonical entry; use the return value.
@@ -38,15 +43,26 @@ class WorkspaceRegistry:
         invalidate the entry that overlapping requests are bound to (``ArtifactStore``
         requires an exact match).
         """
-        with self._lock:
-            data = self._load()
-            row = workspace.to_dict()
-            stored = data.get(workspace.workspace_id)
-            if stored is not None and _without_timestamps(stored) == _without_timestamps(row):
-                return ClientWorkspace.from_dict(stored)
+        row = workspace.to_dict()
+
+        def same(stored: dict | None) -> bool:
+            return stored is not None and _without_timestamps(stored) == _without_timestamps(row)
+
+        stored = self._load().get(workspace.workspace_id)
+        if same(stored):  # the usual case needs no lock
+            return ClientWorkspace.from_dict(stored)
+        canonical = row
+
+        def change(data: dict[str, dict]) -> bool:
+            nonlocal canonical
+            if same(data.get(workspace.workspace_id)):  # registered by someone else meanwhile
+                canonical = data[workspace.workspace_id]
+                return False
             data[workspace.workspace_id] = row
-            self._persist(data)
-        return workspace
+            return True
+
+        self._change(change)
+        return workspace if canonical is row else ClientWorkspace.from_dict(canonical)
 
     def get(self, workspace_id: str) -> ClientWorkspace | None:
         data = self._load()
@@ -64,10 +80,12 @@ class WorkspaceRegistry:
 
     def update(self, workspace: ClientWorkspace) -> ClientWorkspace:
         workspace.touch()
-        with self._lock:
-            data = self._load()
+
+        def change(data: dict[str, dict]) -> bool:
             data[workspace.workspace_id] = workspace.to_dict()
-            self._persist(data)
+            return True
+
+        self._change(change)
         return workspace
 
 

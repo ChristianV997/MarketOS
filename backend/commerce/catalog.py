@@ -5,7 +5,7 @@ sells: retail price, supplier binding, landed cost, live/paused status and
 stock health. The storefront layer renders from it; the inventory
 reconciler updates it; order ingestion joins against it.
 
-Persistence: state/catalog.json (save_json_atomic snapshot idiom).
+Persistence: state/catalog.json (save_snapshot).
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from threading import Lock
 
-from backend.core.persistence import load_json, save_json_atomic, state_path
+from backend.core.persistence import load_json, save_snapshot, state_path
 
 _log = logging.getLogger(__name__)
 
@@ -118,7 +118,7 @@ class ProductCatalog:
             }
 
     def _persist(self) -> None:
-        save_json_atomic(state_path(_CATALOG_FILE), self.snapshot())
+        save_snapshot(state_path(_CATALOG_FILE), self.snapshot)
 
     def reset(self) -> None:
         """Test helper — clear the catalog."""

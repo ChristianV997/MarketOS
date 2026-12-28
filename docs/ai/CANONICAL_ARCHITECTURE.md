@@ -73,6 +73,14 @@ paths, including the commerce cycle's launcher) or reads the switch (Adobe AJO
 scale-ups). Live TikTok launches are refused on every path until uploaded video
 ids can be supplied.
 
+JSON state files: `backend/core/persistence.py`. A store that keeps its state in memory
+saves with `save_snapshot`, which orders saves within one process only: such a store
+must have one writing process. A file that several processes change uses `update_json`,
+which locks it across processes; `state/workspaces.json` does. The lock is `filelock`
+4.x (MIT, no dependencies, POSIX and Windows; reviewed at 4.7.0, sdist sha256
+`e8bd243a446fc6d5b72beaf66ea9c8fe861b9c9282cd22866c41e9899182c076`). To remove it,
+replace the one `with` in `update_json`; no file format depends on it.
+
 Research-to-decision & service projections:
 `evaluation.commerce.opportunity_synthesis` is the canonical three-pillar fusion
 layer. Service projections in `evaluation.companyos.service_engagement` and

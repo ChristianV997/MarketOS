@@ -5,7 +5,7 @@ import os
 from collections import defaultdict
 from threading import Lock
 
-from backend.core.persistence import save_json_atomic, load_json
+from backend.core.persistence import load_json, save_snapshot
 
 _log = logging.getLogger(__name__)
 
@@ -170,7 +170,7 @@ class PatternStore:
 
     def _persist(self) -> None:
         """Write current snapshot to PATTERNSTORE_PATH (fail-silent)."""
-        save_json_atomic(_PATTERNSTORE_PATH, self.snapshot())
+        save_snapshot(_PATTERNSTORE_PATH, self.snapshot)
 
     def get_top_hooks(self, n: int = 3) -> list[str]:
         with self._lock:

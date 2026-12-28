@@ -1,6 +1,7 @@
 from __future__ import annotations
 import json,os,threading
 from pathlib import Path
+from backend.core.persistence import save_snapshot
 from .knowledge_graph import KnowledgeNode,KnowledgeEdge,KnowledgeGraphSnapshot
 class KnowledgeRegistry:
  def __init__(self,path=None):self.path=Path(path or os.getenv("MARKETOS_KNOWLEDGE_GRAPH_STATE","state/knowledge_graph_registry.json"));self.nodes={};self.edges={};self.snapshots={};self.load()
@@ -36,8 +37,7 @@ class KnowledgeRegistry:
     d=json.loads(self.path.read_text(encoding="utf-8"));self.nodes={k:KnowledgeNode.from_dict(v) for k,v in d.get("nodes",{}).items()};self.edges={k:KnowledgeEdge.from_dict(v) for k,v in d.get("edges",{}).items()};self.snapshots={k:KnowledgeGraphSnapshot.from_dict(v) for k,v in d.get("snapshots",{}).items()}
   except Exception:self.nodes,self.edges,self.snapshots={},{},{}
  def save(self):
-  try:self.path.parent.mkdir(parents=True,exist_ok=True);t=self.path.with_suffix(".tmp");t.write_text(json.dumps(self.to_dict(),indent=2,default=str),encoding="utf-8");t.replace(self.path)
-  except Exception:pass
+  save_snapshot(self.path, self.to_dict)
 _singleton=None;_lock=threading.Lock()
 def get_knowledge_registry():
  global _singleton
