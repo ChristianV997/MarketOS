@@ -7,6 +7,8 @@ import json
 import logging
 from typing import Any, Callable
 
+import requests
+
 from backend.core.persistence import state_path, update_json
 from evaluation.contracts import DataQuality
 
@@ -17,6 +19,9 @@ _log = logging.getLogger(__name__)
 # What each live launch has created so far. The artifact registry is rebuilt
 # from a capped event log and is empty in a new process, so it can't be the only record.
 _LAUNCHES_FILE = "commerce_launches.json"
+
+# Failures after which the platform may already hold the resource.
+_NO_ANSWER = (TimeoutError, ConnectionError, requests.Timeout, requests.ConnectionError)
 
 LaunchProvider = Callable[..., dict[str, Any]]
 MetricsProvider = Callable[[list[str]], dict[str, Any] | tuple[dict[str, Any], DataQuality]]
@@ -147,20 +152,23 @@ def _create_once(key: str | None, step: str, call: Callable[[], dict[str, Any]],
     """Run one platform create call and return the new id.
 
     With a *key* (a live launch), the step is marked before the call. If the
-    process dies during it, the resource may exist, so it is never retried
-    automatically. An ordinary provider error can be retried.
+    process dies during it, no answer comes back, or the new id can't be saved,
+    the resource may exist, so it is never retried automatically. Each step keeps
+    its own mark, which a later step can't overwrite. Other provider errors can
+    be retried.
     """
     field = f"{step}_id"
+    mark = f"{step}_status"
     if key is None:
         return str(call().get(field, "") or "")
 
     def claim(entry: dict[str, Any]) -> None:
-        if entry.get(field) or entry.get("status") == f"{step}_creating":
+        if entry.get(field) or entry.get(mark) == "creating":
             raise RuntimeError(
                 f"launch_unconfirmed: the {step} may already exist; check the ad account, "
                 f"then remove {key} from {_LAUNCHES_FILE}"
             )
-        entry["status"] = f"{step}_creating"
+        entry[mark] = "creating"
 
     try:
         _update_stored_launch(key, claim)
@@ -170,13 +178,15 @@ def _create_once(key: str | None, step: str, call: Callable[[], dict[str, Any]],
         raise RuntimeError("launch_state_unavailable") from exc
     try:
         created = str(call().get(field, "") or "")
+    except _NO_ANSWER:
+        raise
     except Exception:
-        _note_step(key, status=f"{step}_failed")
+        _note_step(key, **{mark: "failed"})
         raise
     if created:
-        _note_step(key, status=f"{step}_created", **{field: created}, **extra)
+        _note_step(key, **{mark: "created", field: created}, **extra)
     else:
-        _note_step(key, status=f"{step}_failed")
+        _note_step(key, **{mark: "failed"})
     return created
 
 

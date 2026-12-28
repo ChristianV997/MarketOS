@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import pytest
+import requests
 
 from backend.commerce import LaunchExecutor
 from backend.commerce import launch as launch_module
@@ -128,3 +129,41 @@ def test_simulated_launches_leave_no_record(monkeypatch, tmp_path, engine):
     LaunchExecutor().execute(_bundle(), budget=20.0, dry_run=False)
 
     assert not (tmp_path / "commerce_launches.json").exists()
+
+
+def test_a_lost_write_of_the_campaign_id_never_creates_a_second_campaign(monkeypatch, engine):
+    bundle, calls = _bundle(), []
+    real_update = launch_module._update_stored_launch
+    writes = []
+
+    def lose_second_write(key, change):
+        writes.append(key)
+        if len(writes) == 2:  # the write that records the new campaign id
+            raise OSError("disk full")
+        real_update(key, change)
+
+    monkeypatch.setattr(launch_module, "_update_stored_launch", lose_second_write)
+    _executor(calls).execute(bundle, budget=20.0, dry_run=False)
+    _restart(monkeypatch)
+
+    with pytest.raises(RuntimeError, match="launch_unconfirmed"):
+        _executor(calls).execute(bundle, budget=20.0, dry_run=False)
+    assert _names(calls) == ["campaign", "adgroup", "ad"]
+    assert engine.today_spend() == 20.0
+
+
+@pytest.mark.parametrize("error", [TimeoutError("sent, no answer"), requests.ReadTimeout("no answer"),
+                                   requests.ConnectionError("reset")])
+def test_a_call_that_may_have_reached_the_platform_is_not_retried(monkeypatch, engine, error):
+    bundle, calls = _bundle(), []
+
+    def no_answer(**_kwargs):
+        calls.append(("campaign", None))
+        raise error
+
+    with pytest.raises(type(error)):
+        _executor(calls, create_campaign=no_answer).execute(bundle, budget=20.0, dry_run=False)
+
+    with pytest.raises(RuntimeError, match="launch_unconfirmed"):
+        _executor(calls).execute(bundle, budget=20.0, dry_run=False)
+    assert _names(calls) == ["campaign"]
