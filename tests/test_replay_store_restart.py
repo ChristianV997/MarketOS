@@ -79,6 +79,36 @@ def test_prune_still_removes_sequenced_events_before_artifact_records(path, monk
     assert _ids(store.recent(100))[0] == "artifact"
 
 
+def test_old_events_without_a_sequence_number_do_not_crowd_out_new_ones(path, monkeypatch):
+    monkeypatch.setattr(replay_store_module, "_MAX_ROWS", 100)
+    first = RuntimeReplayStore(db_path=path)
+    for i in range(100):
+        first.append(_env(f"old-{i}", None, T0 + i))
+    _close(first)
+    store = _run(path, "new", 500, T0 + 1000)
+    assert _ids(store.recent(100)) == [f"new-{i}" for i in range(401, 501)]
+
+
+def test_artifact_records_beyond_their_cap_leave_room_for_new_events(path, monkeypatch):
+    monkeypatch.setattr(replay_store_module, "_MAX_ROWS", 100)
+    first = RuntimeReplayStore(db_path=path)
+    for i in range(200):
+        first.append(_env(f"art-{i}", None, T0 + i, type_="artifact.base.registered"))
+    _close(first)
+    store = _run(path, "new", 500, T0 + 1000)
+    assert _ids(store.recent(100)) == (
+        [f"art-{i}" for i in range(110, 200)] + [f"new-{i}" for i in range(491, 501)])
+
+
+def test_prune_keeps_new_events_after_the_clock_is_set_back(path, monkeypatch):
+    monkeypatch.setattr(replay_store_module, "_MAX_ROWS", 100)
+    store = RuntimeReplayStore(db_path=path)
+    for i in range(1000):
+        ts = T0 + i if i < 500 else T0 - 3600 + i
+        store.append(_env(f"e{i}", i + 1, ts))
+    assert _ids(store.recent(100)) == [f"e{i}" for i in range(900, 1000)]
+
+
 def test_sequence_still_decides_order_within_one_run(path):
     store = RuntimeReplayStore(db_path=path)
     # Concurrent publishers may reach the store out of order and with skewed timestamps.
