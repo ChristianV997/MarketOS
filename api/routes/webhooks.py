@@ -289,7 +289,8 @@ async def shopify_webhook(
                       for a in (order.get("note_attributes") or [])}
 
         payload = {
-            "order_id": order_id,
+            # A Shopify test order is marked so the profit cap and supplier skip it.
+            "order_id": f"test_{order_id}" if order.get("test") else order_id,
             "brand_id": str(note_attrs.get("brand_id", "")),
             "product_id": str(first_item.get("sku", first_item.get("product_id", ""))),
             "qty": int(first_item.get("quantity", 1) or 1),
