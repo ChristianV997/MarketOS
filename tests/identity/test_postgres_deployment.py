@@ -178,6 +178,39 @@ def test_bootstrap_to_authorized_request_expiry_and_revocation(production, capsy
     assert production("owner").status_code == 403
 
 
+def test_old_settings_move_only_when_asked_and_never_with_live_mode(production, capsys, tmp_path, monkeypatch):
+    import backend.workspaces.registry as workspaces
+    from backend.workspaces.client_workspace import ClientWorkspace
+
+    path = str(tmp_path / "workspaces.json")
+    registry = workspaces.WorkspaceRegistry(path)
+    monkeypatch.setattr(workspaces, "_registry", registry)
+    old = registry.register(ClientWorkspace(
+        name="my store", live_mode_enabled=True, dry_run_default=False, budget_ceiling_monthly=300.0))
+    workspace = admin(capsys, "create-workspace", "--type", "internal", "--name", "Mine", "--apply")[1]["workspace_id"]
+    adopt = ("adopt-settings", "--workspace", workspace, "--from", "my store")
+
+    code, preview = admin(capsys, *adopt)
+    assert code == 0 and preview["dry_run"] and preview["legacy_live_mode_enabled"] and registry.get(workspace) is None
+    assert admin(capsys, *adopt, "--apply")[1]["adopted"] is True
+    restarted = workspaces.WorkspaceRegistry(path)
+    moved = restarted.get(workspace)
+    assert moved.budget_ceiling_monthly == 300.0
+    assert moved.live_mode_enabled is False and moved.dry_run_default is True
+    assert restarted.get(old.workspace_id) == old
+    assert admin(capsys, *adopt, "--apply")[0] == 0, "running it again is safe"
+
+    other = admin(capsys, "create-workspace", "--type", "internal", "--name", "Other", "--apply")[1]["workspace_id"]
+    assert admin(capsys, "adopt-settings", "--workspace", other, "--from", workspace)[1] == {"error": "source_is_a_current_workspace"}
+    registry.register(ClientWorkspace(workspace_id=other, name=other, live_mode_enabled=True))
+    assert admin(capsys, "adopt-settings", "--workspace", other, "--from", "my store")[1] == {"error": "workspace_is_live"}
+
+    moved.budget_ceiling_monthly = 50.0
+    registry.update(moved)
+    assert admin(capsys, *adopt, "--apply") == (1, {"error": "workspace_already_has_settings"})
+    assert admin(capsys, "adopt-settings", "--workspace", "ws_none", "--from", "my store")[1] == {"error": "unknown_workspace"}
+
+
 def test_database_outage_is_503_without_detail(production, connect):
     with connect() as connection:
         connection.execute("DROP TABLE workspace_members")

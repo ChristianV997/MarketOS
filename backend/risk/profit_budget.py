@@ -18,18 +18,25 @@ grow on numbers that are not real money:
                metric log, whose rows are increments (platform lifetime
                totals are turned into increments before they are logged)
 
-Any error while computing profit yields 0, so the cap falls back to the
-base, never above it. This module only reads; the gate applies the cap.
+Test orders and orders not known to be in USD count for nothing (no FX here).
+Any error while computing profit, a damaged metric log included, yields 0,
+so the cap falls back to the base, never above it. This module only reads;
+the gate applies the cap.
 """
 from __future__ import annotations
 
 import logging
+import math
 import os
 from typing import Any
 
 _log = logging.getLogger(__name__)
 
 _COUNTED_STATUSES = ("PLACED", "SHIPPED", "DELIVERED")
+
+# The cap, ad spend and catalog costs are all in this currency.
+_BASE_CURRENCY = "USD"
+_NOT_REAL_ORDER_IDS = ("dry", "test", "cs_test_")  # cs_test_: Stripe test mode
 
 
 def base_daily_cap() -> float:
@@ -57,7 +64,8 @@ def _order_profit() -> tuple[float, float, float, int]:
     count = 0
     for status in _COUNTED_STATUSES:
         for order in order_repository.orders_by_status(status, limit=100_000):
-            if str(order.order_id).startswith("dry"):
+            if (str(order.order_id).lower().startswith(_NOT_REAL_ORDER_IDS)
+                    or str(order.currency or "").strip().upper() != _BASE_CURRENCY):
                 continue
             entry = product_catalog.get(order.product_id)
             landed = float(getattr(entry, "landed_cost", 0.0) or 0.0) if entry else 0.0
@@ -74,14 +82,26 @@ def _order_profit() -> tuple[float, float, float, int]:
 
 def _real_ad_spend() -> float:
     """Real ad spend to date: every row of the metric log is an increment,
-    so the total is their sum (dry-run campaigns left out)."""
-    from backend.metrics.campaign_metrics import _read_rows
+    so the total is their sum (dry-run campaigns left out).
+
+    Raises SpendEvidenceUnavailable when spend can't be proven: no log or an
+    unreadable one, cursor state that can't be read, a real dropship campaign
+    whose spend was never read or still has a write pending, or a running one
+    whose latest reading is older than DROPSHIP_SPEND_MAX_AGE_S (default 3h).
+    Unknown spend is not zero spend, so the cap then stays at its base."""
+    from backend.metrics.campaign_metrics import _read_rows, spend_coverage
+    from backend.dropship.launch_policy import real_campaigns
+    max_age = float(os.getenv("DROPSHIP_SPEND_MAX_AGE_S", "10800"))
+    spend_coverage(real_campaigns(), max_age_s=max_age)
     total = 0.0
-    for row in _read_rows(0.0):
+    for row in _read_rows(0.0, strict=True):
         cid = str(row.get("campaign_id", "") or "")
-        if not cid or cid.startswith("dry"):
+        if cid.startswith("dry"):
             continue
-        total += float(row.get("spend_usd", 0.0) or 0.0)
+        spend = float(row["spend_usd"])
+        if not math.isfinite(spend):
+            raise ValueError("metric_log_spend_not_finite")
+        total += spend
     return max(0.0, total)
 
 

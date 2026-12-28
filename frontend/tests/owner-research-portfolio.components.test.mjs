@@ -782,6 +782,7 @@ const OUTSIDE_ALLOWLIST = [
   /^features\/first-phase-cockpit\/hooks\/useFirstPhaseEvidenceCockpit$/,
   /^features\/first-phase-cockpit\/fixtures\/demoPacket$/,
   /^lib\/apiBase$/,
+  /^lib\/authToken$/,
 ];
 const ALLOWED_PACKAGES = new Set(["react"]);
 

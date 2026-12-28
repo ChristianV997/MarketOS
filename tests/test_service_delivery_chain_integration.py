@@ -14,12 +14,12 @@ from __future__ import annotations
 
 import json
 from decimal import Decimal
-from types import SimpleNamespace
 
 import pytest
 
 from backend.deliverables.registry import DeliverableRegistry
 from backend.economics import EvidenceRef, Money
+from backend.identity.workspaces import WorkspaceAccess
 from backend.workspaces.client_workspace import ClientWorkspace
 from evaluation.companyos.service_delivery import (
     ENGAGEMENT_STATES,
@@ -395,16 +395,8 @@ def test_real_route_loads_chain_projection_when_route_is_available(tmp_path, mon
     monkeypatch.setenv("MARKETOS_SERVICE_DELIVERY_PROJECTION", str(path))
 
     def request_for(workspace_id: str):
-        return SimpleNamespace(
-            client=SimpleNamespace(host="chain-integration-test"),
-            state=SimpleNamespace(marketos_authenticated_workspace_id=workspace_id),
-        )
+        return WorkspaceAccess("https://issuer.test", "operator", workspace_id, "internal", "n", "internal_operator")
 
-    # Without an authenticated workspace the live endpoint stays unavailable and serves nothing.
-    unauthenticated = route_mod.workbench()
-    assert unauthenticated["live_endpoint_status"] == "unavailable"
-    assert unauthenticated["diagnostics"] == ["service_delivery_workspace_identity_unavailable"]
-    assert unauthenticated["engagements"] == []
     # A different authenticated workspace cannot read this projection.
     other = route_mod.workbench(request_for("another-workspace"))
     assert other["live_endpoint_status"] == "unavailable"

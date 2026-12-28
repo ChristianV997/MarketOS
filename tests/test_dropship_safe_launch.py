@@ -179,7 +179,7 @@ class TestProfitBudget:
                 {"campaign_id": "c1", "timestamp": 1_000, "spend_usd": 4.0},
                 {"campaign_id": "c1", "timestamp": 2_000, "spend_usd": 6.0},
                 {"campaign_id": "c1", "timestamp": 90_000, "spend_usd": 5.0}]
-        monkeypatch.setattr("backend.metrics.campaign_metrics._read_rows", lambda since=0.0: rows)
+        monkeypatch.setattr("backend.metrics.campaign_metrics._read_rows", lambda since=0.0, strict=False: rows)
         assert pb._real_ad_spend() == 15.0
 
 

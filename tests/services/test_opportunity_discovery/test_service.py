@@ -670,3 +670,16 @@ def test_cli_executes_every_discovery_mode_with_deterministic_json(mode: str, tm
     assert output["execution_classification"] == "actual_executed"
     assert len(output["fingerprint"]) == 64
     assert output["safety"]["launch_authorized"] is False
+
+
+def test_markup_check_matches_the_expression_it_replaced():
+    import itertools
+    import re
+
+    from services.opportunity_discovery.service import _forbidden_value
+
+    markup = re.compile(r"</?[A-Z][^>]*>", re.IGNORECASE)
+    for size in range(1, 7):
+        for letters in itertools.product("<>/a ", repeat=size):
+            value = "".join(letters)
+            assert _forbidden_value(value) == bool(markup.search(value)), value

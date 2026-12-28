@@ -5,6 +5,7 @@ import os
 import threading
 from pathlib import Path
 
+from backend.core.persistence import save_snapshot
 from .calendar_artifacts import OperatingCalendar
 from .review_cadence import ProgressSnapshot, ReviewCadence
 from .task_models import OperatingPlan, OperatingTask, TaskPacket
@@ -20,9 +21,7 @@ class OperationsRegistry:
             raw = json.loads(self.path.read_text(encoding="utf-8")); self.plans = {k: OperatingPlan.from_dict(v) for k, v in raw.get("plans", {}).items()}; self.tasks = {k: OperatingTask.from_dict(v) for k, v in raw.get("tasks", {}).items()}; self.packets = {k: TaskPacket.from_dict(v) for k, v in raw.get("packets", {}).items()}; self.calendars = {k: OperatingCalendar.from_dict(v) for k, v in raw.get("calendars", {}).items()}; self.cadences = {k: ReviewCadence.from_dict(v) for k, v in raw.get("cadences", {}).items()}; self.progress_snapshots = {k: ProgressSnapshot.from_dict(v) for k, v in raw.get("progress_snapshots", {}).items()}
         except Exception: pass
     def save(self):
-        try:
-            self.path.parent.mkdir(parents=True, exist_ok=True); tmp = self.path.with_suffix(".tmp"); tmp.write_text(json.dumps(self.to_dict(), indent=2, default=str), encoding="utf-8"); tmp.replace(self.path)
-        except Exception: pass
+        save_snapshot(self.path, self.to_dict)
     def register_plan(self, x): self.plans[x.plan_id] = x; self.save(); return x
     def get_plan(self, x): return self.plans.get(x)
     def list_plans(self, workspace_id=None, horizon=None, status=None, limit=50): return sorted([x for x in self.plans.values() if (workspace_id is None or x.workspace_id == workspace_id) and (horizon is None or x.horizon == horizon) and (status is None or x.status == status)], key=lambda x: x.created_at, reverse=True)[:max(0, min(int(limit), 500))]

@@ -1,16 +1,16 @@
 # Owner research: opportunity review and curated portfolio (frontend slice)
 
 Status: **implemented, unit/component tested, browser-checked in a throwaway
-harness (not in CI), NOT mounted, NOT integration-tested against a backend, NOT
-live validated.**
+harness (not in CI), mounted, NOT browser-tested against a backend, NOT live
+validated.**
 
 | Capability level | State |
 |---|---|
 | Implemented | yes (isolated feature directory) |
 | Unit / component tested | yes (`npm test`; adapters, gate, listbox keys, live-region text, SSR of the real components, AST guards) |
 | Browser-checked (real Chromium, all network mocked) | yes, with a throwaway harness that is **not committed** and not in CI |
-| Integration-tested against a real backend | **no**: the portfolio route does not exist and the canonical reads were mocked |
-| Mounted / reachable in the app | **no** |
+| Integration-tested against a real backend | **no**: the portfolio route has backend tests, but the page itself was only checked with mocked reads |
+| Mounted / reachable in the app | yes (`/operator/research`, `/research`) |
 | Live validated | **no** |
 
 This is the owner's research-led workspace surface. It is separate from the
@@ -73,9 +73,9 @@ counted individually (a 205-row packet reports 5, not 1). The exact markers
 (`duplicate_candidate_id:<id>`, `rank_order_inconsistent:<id>`, ...) are listed
 in the collapsible ranking details.
 
-### 2. Portfolio read model (PROPOSED, not served by any route on main)
+### 2. Portfolio read model (`api/routes/owner_reports.py`)
 
-Schema `owner-research-portfolio-v1`, proposed path
+Schema `owner-research-portfolio-v1`, path
 `GET /api/owner-research/portfolio?workspace_id=<id>`.
 
 ```jsonc
@@ -94,6 +94,10 @@ Schema `owner-research-portfolio-v1`, proposed path
   "mutated": false
 }
 ```
+
+The backend lists the candidates in the signed-in operator's evidence store: `active` while unexpired evidence
+exists, otherwise `inactive`. `generated_at` is null, so freshness reads as not reported: an import date would make old observations look new. It never sends `draft_research`,
+because nothing decides that yet, so draft actions stay disabled. Another `workspace_id` is refused with 403.
 
 * A 404/405/501 is `unavailable` (`endpoint_not_available`); any other failure
   is `error`. Neither is ever rendered as an empty portfolio.
@@ -161,25 +165,14 @@ disables) without a refetch.
   horizontal scroll region at any width. Long backend tokens wrap.
 * Interactive targets are at least 44px tall.
 
-## Not mounted: integration dependencies
+## Integration dependencies
 
-Nothing imports this feature. It is **not routed and not in the sidebar**; the
-shared routing, Sidebar, Shell and API-origin files were intentionally not
-edited. To make it reachable:
-
-1. Add a route element for `OwnerResearchPortfolioPage` in
-   `frontend/src/main.tsx`, and a navigation entry in the shell (separate,
-   reviewed change). Render it inside the shell's `<main>` landmark: the feature
-   deliberately renders none of its own (an axe audit of a bare page flags
-   `landmark-one-main`; it is clean once wrapped in `<main>`).
-2. Backend: serve `owner-research-portfolio-v1` (above) with workspace scoping
-   and an explicit `draft_research.eligible` decision. Until then the portfolio
-   panel truthfully reports `unavailable`.
-3. Tenant identity: decide how a workspace is selected (`?workspace_id=` is read
+1. Backend: decide `draft_research.eligible`. Until then draft actions stay disabled.
+2. Tenant identity: decide how a workspace is selected (`?workspace_id=` is read
    today; there is no default). Workspace ids are currently name-derived.
-4. Draft research: provide a service and pass `onDraftResearch`; without it the
+3. Draft research: provide a service and pass `onDraftResearch`; without it the
    actions stay disabled even when the backend reports eligibility.
-5. Optional: `generatedAt` is `null` in the composed-live ranking packet, so
+4. Optional: `generatedAt` is `null` in the composed-live ranking packet, so
    ranking freshness reads "not reported" until the backend supplies it.
 
 ## Verification

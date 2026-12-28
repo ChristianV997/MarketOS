@@ -7,6 +7,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from backend.core.persistence import write_text_atomic
+
 
 class PublicSignalCache:
     def __init__(self, directory: str | Path):
@@ -26,10 +28,8 @@ class PublicSignalCache:
     def save(self, source: str, query: str, signals: list[dict[str, Any]], source_url: str, *, saved_at: float | None = None) -> None:
         self.directory.mkdir(parents=True, exist_ok=True)
         target = self._path(source, query)
-        temporary = target.with_suffix(".tmp")
         payload = {"saved_at": float(time.time() if saved_at is None else saved_at), "source_url": source_url, "signals": signals}
-        temporary.write_text(json.dumps(payload, sort_keys=True, ensure_ascii=False), encoding="utf-8")
-        temporary.replace(target)
+        write_text_atomic(target, json.dumps(payload, sort_keys=True, ensure_ascii=False))
 
     def readiness(self, source: str, query: str = "") -> dict[str, Any]:
         cached = self.load(source, query)

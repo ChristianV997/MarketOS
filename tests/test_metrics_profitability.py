@@ -1,5 +1,4 @@
 """Tests for backend.metrics — campaign metrics, profitability, forecast."""
-import json
 import uuid
 
 import pytest
@@ -271,3 +270,59 @@ def test_ingest_campaign_metrics(isolated_metrics):
     assert result["reason"] == "meta_not_live"
     assert result["num_campaigns"] == 0
     assert not isolated_metrics["metrics"].exists()
+
+
+# ── campaign ownership (financial review on PR 581) ──────────────────────────
+
+def test_a_campaign_listed_twice_in_one_launch_counts_once(isolated_metrics, monkeypatch):
+    monkeypatch.setattr(prof, "_shopify_ground_truth", lambda days: 20.0)
+    monkeypatch.setattr(prof, "_stripe_ground_truth", lambda days: None)
+    cm.record_metric("dup1", "tiktok", "Lamp", spend_usd=10.0, revenue_usd=30.0)
+    _write_snapshot(isolated_metrics["snapshot"], [_launch("Lamp", ["dup1", "dup1"])])
+    report = prof.calculate_profitability(lookback_days=1)
+    (lamp,) = report["products"]
+    assert lamp["spend"] == 10.0
+    assert lamp["revenue_reconciled"] == pytest.approx(20.0)
+    assert report["total_spend"] == 10.0
+    assert prof.revenue_forecast()["campaigns_live"] == 1
+
+
+def test_a_campaign_claimed_by_two_products_is_credited_to_neither(isolated_metrics, monkeypatch):
+    monkeypatch.setattr(prof, "_shopify_ground_truth", lambda days: None)
+    monkeypatch.setattr(prof, "_stripe_ground_truth", lambda days: None)
+    cm.record_metric("shared", "tiktok", "Lamp", spend_usd=10.0, revenue_usd=30.0)
+    cm.record_metric("own", "tiktok", "Mug", spend_usd=5.0, revenue_usd=5.0)
+    _write_snapshot(isolated_metrics["snapshot"], [_launch("Lamp", ["shared"]),
+                                                   _launch("Mug", ["shared", "own"])])
+    report = prof.calculate_profitability(lookback_days=1)
+    assert report["ambiguous_campaigns"] == ["shared"]
+    assert "Lamp" in report["awaiting_data"]
+    (mug,) = report["products"]
+    assert mug["spend"] == 5.0
+    assert report["total_spend"] == 5.0
+
+
+def test_one_bare_id_on_two_platforms_stays_two_campaigns(isolated_metrics, monkeypatch):
+    monkeypatch.setattr(prof, "_shopify_ground_truth", lambda days: None)
+    monkeypatch.setattr(prof, "_stripe_ground_truth", lambda days: None)
+    cm.record_metric("same", "meta", "Lamp", spend_usd=9.0, revenue_usd=0.0, account="act1")
+    cm.record_metric("same", "tiktok", "Lamp", spend_usd=4.0, revenue_usd=0.0, account="adv1")
+    perf = cm.campaign_performance(lookback_days=1)
+    assert sorted((p["platform"], p["spend"], p["ambiguous_id"]) for p in perf) == [
+        ("meta", 9.0, True), ("tiktok", 4.0, True)]
+    assert cm.campaign_by_id("same")["ambiguous_id"] is True
+    assert cm.campaign_by_id("same", platform="meta")["total_spend"] == 9.0
+    _write_snapshot(isolated_metrics["snapshot"], [_launch("Lamp", ["same"])])
+    report = prof.calculate_profitability(lookback_days=1)
+    assert report["ambiguous_campaigns"] == ["same"]
+    assert report["total_spend"] == 0.0
+
+
+def test_scaling_skips_an_ambiguous_campaign_id(isolated_metrics, monkeypatch):
+    from backend.optimization import budget_scaling as bs
+    cm.record_metric("same", "meta", "Lamp", spend_usd=50.0, revenue_usd=5.0, account="act1")
+    cm.record_metric("same", "tiktok", "Lamp", spend_usd=50.0, revenue_usd=5.0, account="adv1")
+    cm.record_metric("solo", "meta", "Mug", spend_usd=50.0, revenue_usd=5.0, account="act1")
+    monkeypatch.setattr(bs, "_current_budgets", lambda: {"same": 40.0, "solo": 40.0})
+    ids = [d["campaign_id"] for d in bs.compute_scaling_decisions(lookback_days=1)]
+    assert ids == ["solo"]

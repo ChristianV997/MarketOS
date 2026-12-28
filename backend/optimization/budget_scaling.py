@@ -238,6 +238,11 @@ def compute_scaling_decisions(
         spend = perf["spend"]
         if perf["campaign_id"] in dropship_ids:
             continue
+        if perf.get("ambiguous_id"):
+            # Budgets and platform calls are keyed by bare campaign id; with
+            # two campaigns behind one id, any action could hit the wrong one.
+            _log.warning("scaling_skipped_ambiguous campaign=%s", perf["campaign_id"])
+            continue
         if spend < min_spend_threshold:
             continue
 

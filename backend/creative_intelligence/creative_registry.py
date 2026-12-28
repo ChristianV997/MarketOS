@@ -1,6 +1,7 @@
 from __future__ import annotations
 import json, os, threading
 from pathlib import Path
+from backend.core.persistence import save_snapshot
 from .creative_models import BuyerPsychologyMap, CreativeAngle, CreativeHook, UGCBrief, StoryboardOutline, LandingPageClaimMap, CreativeTestMatrix, CreativeIntelligenceReport
 
 _KINDS={"buyer_maps":BuyerPsychologyMap,"angles":CreativeAngle,"hooks":CreativeHook,"ugc_briefs":UGCBrief,"storyboards":StoryboardOutline,"claim_maps":LandingPageClaimMap,"test_matrices":CreativeTestMatrix,"reports":CreativeIntelligenceReport}
@@ -13,9 +14,7 @@ class CreativeIntelligenceRegistry:
             for k,c in _KINDS.items(): setattr(self,k,{i:c.from_dict(v) for i,v in data.get(k,{}).items()})
         except Exception: pass
     def save(self):
-        try:
-            self.path.parent.mkdir(parents=True,exist_ok=True); tmp=self.path.with_suffix(".tmp"); tmp.write_text(json.dumps({k:{i:x.to_dict() for i,x in getattr(self,k).items()} for k in _KINDS},indent=2,default=str),encoding="utf-8");tmp.replace(self.path)
-        except Exception: pass
+        save_snapshot(self.path, lambda: {k:{i:x.to_dict() for i,x in getattr(self,k).items()} for k in _KINDS})
     def _reg(self,k,x): getattr(self,k)[getattr(x,next(i for i in x.__dataclass_fields__ if i.endswith("_id")))]=x;self.save();return x
     def _get(self,k,i): return getattr(self,k).get(i)
     def _list(self,k,workspace_id=None,opportunity_id=None,product_name=None,category_name=None,angle_id=None,limit=50):

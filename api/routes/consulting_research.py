@@ -1,21 +1,187 @@
-"""Owner-only stored market report lookup. No provider or execution authority."""
+"""Stored evidence to report, opportunity review and proposal draft. No provider, approval or execution authority.
+
+Evidence is always read from the owner workspace's store. A request names a subject and may add the operator's
+own costs; it can never supply evidence, and nothing here approves, sends or stores a result.
+"""
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from datetime import datetime, timezone
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
-from backend.identity.http import require_workspace_permission
-from backend.identity.repository import OWNER_TYPE
-from backend.identity.roles import INTELLIGENCE_RUN
+from api.routes._workspace_binding import bound_workspace, service_workspace
+from backend.identity.errors import WorkspaceAccessDenied
+from backend.identity.http import http_exception, require_workspace_permission, resolve_workspace_access
+from backend.identity.repository import CLIENT_TYPE, OWNER_TYPE
+from backend.identity.roles import INTELLIGENCE_RUN, role_grants
 from backend.identity.workspaces import WorkspaceAccess
 from services.market_research.evidence_store import MAX_BYTES, MarketEvidenceStore, get_market_evidence_store, storable
+from services.market_research.opportunity import review_stored_opportunity
 from services.market_research.snapshot import report_from_evidence
 
 router = APIRouter()
 _access = require_workspace_permission(OWNER_TYPE, INTELLIGENCE_RUN)
 _FIELDS = {"query", "candidate_id", "geography", "language", "category", "buyer_context"}
+_UNAVAILABLE = (OSError, ValueError, TypeError, AttributeError, RuntimeError, ArithmeticError, KeyError, IndexError)
+# Everything a proposal request may say. Component reports are referenced by id and resolved on the server.
+_PROPOSAL_FIELDS = {
+    "request_version", "workspace_id", "client_id", "client_objective", "geography", "language", "scope",
+    "offering_kind", "selected_offer_ids", "selected_deliverables", "pricing_currency", "evidence", "assumptions",
+    "conflicts", "missing_information", "linked_component_report_ids", "optional_upsell_offer_ids", "economics",
+    "research",
+}
+_CALLER_EVIDENCE = {"manual", "manual_import", "planned", "unavailable"}
+
+
+def _invalid() -> HTTPException:
+    return HTTPException(422, "invalid_research_request")
+
+
+def _too_deep(value: Any, levels: int = 32) -> bool:
+    """Refused before anything walks the payload, because deep nesting exhausts the stack."""
+    children = value.values() if isinstance(value, dict) else value if isinstance(value, list) else ()
+    return levels == 0 or any(_too_deep(child, levels - 1) for child in children)
+
+
+def _storable_json(value: Any) -> bool:
+    if isinstance(value, dict):
+        return all(storable(key) and _storable_json(item) for key, item in value.items())
+    if isinstance(value, list):
+        return all(_storable_json(item) for item in value)
+    return not isinstance(value, str) or storable(value)
+
+
+def _selectors(payload: Mapping[str, Any]) -> dict[str, str]:
+    selectors = {}
+    for key, value in payload.items():
+        if value is None:
+            continue
+        if not isinstance(value, str) or not value.strip() or len(value) > 512 or not storable(value):
+            raise _invalid()
+        selectors[key] = value.strip()
+    if "query" not in selectors:
+        raise _invalid()
+    return selectors
+
+
+def _split_subject(payload: Any) -> tuple[dict[str, str], dict[str, Any]]:
+    """Subject selectors and the operator's own costs."""
+    if not isinstance(payload, dict) or payload.keys() - _FIELDS - {"economics"}:
+        raise _invalid()
+    economics = payload.get("economics") or {}
+    if not isinstance(economics, dict) or not _storable_json(economics):
+        raise _invalid()
+    return _selectors({key: value for key, value in payload.items() if key != "economics"}), economics
+
+
+def _review(access: WorkspaceAccess, store: MarketEvidenceStore, subject: Any) -> dict[str, Any]:
+    from backend.commerce.owner_opportunity_read_model import OwnerOpportunityReadModelError
+    from backend.workspaces.registry import get_workspace_registry
+
+    selectors, economics = _split_subject(subject)
+    now = datetime.now(timezone.utc)
+    try:
+        return review_stored_opportunity(
+            store.resolve(access, selectors, now=now), workspace=service_workspace(access),
+            registry=get_workspace_registry(), now=now, economics=economics,
+        )
+    except LookupError as exc:
+        raise HTTPException(404, "review_unavailable") from exc
+    except OwnerOpportunityReadModelError as exc:
+        raise HTTPException(422, {"code": "review_rejected", "reason": exc.code}) from None
+    except _UNAVAILABLE as exc:
+        raise HTTPException(503, "review_unavailable") from exc
+
+
+def _json(result: Mapping[str, Any]) -> Response:
+    body = json.dumps(result, allow_nan=False).encode()
+    if len(body) > MAX_BYTES:
+        raise HTTPException(503, "review_unavailable")
+    return Response(body, media_type="application/json", headers={"Cache-Control": "no-store"})
+
+
+def client_operator_access(access: WorkspaceAccess = Depends(resolve_workspace_access)) -> WorkspaceAccess:
+    """An operator's own membership of a client workspace. The header only picks among the caller's memberships."""
+    if access.workspace_type != CLIENT_TYPE or not role_grants(access.role, INTELLIGENCE_RUN):
+        raise http_exception(WorkspaceAccessDenied("role_not_authorized"))
+    return access
+
+
+@router.post("/api/consulting-research/opportunity")
+def consulting_opportunity(
+    request: Request,
+    payload: dict,
+    access: WorkspaceAccess = Depends(_access),
+    store: MarketEvidenceStore = Depends(get_market_evidence_store),
+):
+    """Synthesis, unit economics and the client-safe projection for one stored subject. Always needs review."""
+    if (request.query_params or "x-marketos-workspace" in request.headers or _too_deep(payload)
+            or payload.pop("request_version", None) != "stored-opportunity-review-request-v1"):
+        raise _invalid()
+    return _json(_review(access, store, payload))
+
+
+@router.post("/api/consulting-research/proposal-draft")
+def consulting_proposal_draft(
+    request: Request,
+    payload: dict,
+    client: WorkspaceAccess = Depends(client_operator_access),
+    owner: WorkspaceAccess = Depends(_access),
+    store: MarketEvidenceStore = Depends(get_market_evidence_store),
+):
+    """A proposal draft for the verified client workspace. A person must still approve it elsewhere.
+
+    ``research`` names a subject in the operator's own evidence store. Its open gaps and blockers become
+    unknowns of the draft, so a draft can't be ready while the research behind it is not.
+    """
+    from backend.organization.report_registry import get_report_registry
+    from backend.workspaces.artifact_store import ArtifactStore
+    from backend.workspaces.registry import get_workspace_registry
+    from services.consulting_proposal_draft import ConsultingProposalDraftError, build_consulting_proposal_draft
+
+    if (request.query_params or payload.keys() - _PROPOSAL_FIELDS or _too_deep(payload)
+            or payload.pop("request_version", None) != "consulting-proposal-draft-request-v1"):
+        raise _invalid()
+    workspace_id = bound_workspace(payload, client)
+    evidence = payload.get("evidence", [])
+    if not isinstance(evidence, list) or any(
+        not isinstance(item, dict) or str(item.get("evidence_class")) not in _CALLER_EVIDENCE
+        or item.get("authoritative", False) is not False for item in evidence
+    ):
+        raise _invalid()
+    unknowns = payload.get("missing_information") or []
+    if not isinstance(unknowns, list) or not isinstance(payload.get("economics") or {}, dict):
+        raise _invalid()
+
+    subject, research = payload.pop("research", None), None
+    if subject is not None:
+        review = _review(owner, store, subject)
+        found = review["operator_view"]["opportunities"][0]
+        gaps = list(dict.fromkeys([*found["evidence_gaps"], *found["blockers"]]))
+        if found["readiness"] != "ready" or review["client_view"]["status"] != "requires_review":
+            gaps.append("research_not_ready")
+        unknowns = [*unknowns, *(f"research: {gap}" for gap in gaps)]
+        research = {key: found[key] for key in ("candidate_id", "readiness", "recommendation")}
+        research |= {"run_id": review["operator_view"]["run_id"], "open_items": gaps,
+                     "evidence_versions": review["evidence_versions"]}
+    economics = {**(payload.get("economics") or {}), "evidence_mode": "manual"}
+    workspace, registry = service_workspace(client), get_workspace_registry()
+    try:
+        draft = build_consulting_proposal_draft(
+            {**payload, "workspace_id": workspace_id, "missing_information": unknowns, "economics": economics},
+            workspace=workspace, artifact_store=ArtifactStore(workspace, registry),
+            workspace_registry=registry, report_registry=get_report_registry(),
+        )
+    except ConsultingProposalDraftError as exc:
+        # Another workspace's report must look exactly like one that doesn't exist.
+        reason = str(exc).replace("component_report_workspace_mismatch", "component_report_unavailable")
+        raise HTTPException(422, {"code": "proposal_rejected", "reason": reason}) from None
+    except _UNAVAILABLE as exc:
+        raise HTTPException(503, "proposal_unavailable") from exc
+    return _json({"draft": draft, "research": research, "review": {"status": "requires_review", "human_approved": False}})
 
 
 @router.post("/api/consulting-research/report")
@@ -29,15 +195,7 @@ def consulting_report(
             or payload.pop("request_version", None) != "consulting-live-research-request-v1"
             or payload.keys() - _FIELDS):
         raise HTTPException(422, "invalid_research_request")
-    selectors = {}
-    for key, value in payload.items():
-        if value is None:
-            continue
-        if not isinstance(value, str) or not value.strip() or len(value) > 512 or not storable(value):
-            raise HTTPException(422, "invalid_research_request")
-        selectors[key] = value.strip()
-    if "query" not in selectors:
-        raise HTTPException(422, "invalid_research_request")
+    selectors = _selectors(payload)
     try:
         now = datetime.now(timezone.utc)
         report = report_from_evidence(access.workspace_id, store.resolve(access, selectors, now=now), now=now)

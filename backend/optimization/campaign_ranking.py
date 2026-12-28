@@ -116,12 +116,15 @@ def dropship_campaigns() -> dict[str, dict[str, Any]]:
     status, last_boost_ts, economics} for every campaign the dropship cycle launched."""
     from backend.dropship.launch_policy import launch_history
     out: dict[str, dict[str, Any]] = {}
+    owners: dict[str, set] = {}
     for launch in launch_history():
         econ = dict(launch.get("economics") or {})
         dry = bool(launch.get("dry_run"))
         for c in launch.get("campaigns", []) or []:
             cid = c.get("campaign_id")
             if cid:
+                owners.setdefault(cid, set()).add(
+                    (launch.get("product", ""), c.get("platform", ""), c.get("account") or ""))
                 out[cid] = {"product": launch.get("product", ""),
                             "platform": c.get("platform", ""),
                             "real": not dry and not str(cid).startswith("dry"),
@@ -139,6 +142,11 @@ def dropship_campaigns() -> dict[str, dict[str, Any]]:
                                  "hook": "", "angle": "", "budget": 0.0,
                                  "status": "active", "last_boost_ts": 0.0,
                                  "economics": econ})
+    # One bare id launched for two products, platforms or accounts: which
+    # campaign a result belongs to can't be told, so it gets no decision.
+    for cid, who in owners.items():
+        if len(who) > 1:
+            out[cid]["ambiguous"] = True
     return out
 
 
@@ -242,11 +250,24 @@ def rank_dropship_decisions(perfs: list[dict], budgets: dict[str, float],
     known = dropship_campaigns()
     measured = {perf.get("campaign_id", "") for perf in perfs}
     perfs = perfs + [{"campaign_id": cid} for cid in running_campaigns() if cid not in measured]
+    per_id_platform: dict[tuple, int] = {}
+    for perf in perfs:
+        k = (perf.get("campaign_id", ""), perf.get("platform", ""))
+        per_id_platform[k] = per_id_platform.get(k, 0) + 1
     decisions: list[dict[str, Any]] = []
     for perf in perfs:
         cid = perf.get("campaign_id", "")
         meta = known.get(cid)
         if not meta or meta.get("status") == "killed":
+            continue
+        # Results must belong to exactly the launched campaign: same platform,
+        # one scope only. Ambiguous ownership gets no decision and no credit.
+        if meta.get("ambiguous") or (
+                meta.get("platform") and perf.get("platform") and meta["platform"] != perf["platform"]):
+            _log.warning("dropship_ranking_skipped_ambiguous campaign=%s", cid)
+            continue
+        if per_id_platform[(cid, perf.get("platform", ""))] > 1:
+            _log.warning("dropship_ranking_skipped_ambiguous campaign=%s", cid)
             continue
         # The launch record holds the budget actually running (updated after
         # each applied boost); fall back to the in-memory view.

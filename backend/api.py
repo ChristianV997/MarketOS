@@ -165,6 +165,11 @@ try:
     except ImportError:
         pass
     try:
+        from api.routes.owner_reports import router as _owner_reports_router
+        app.include_router(_owner_reports_router)
+    except ImportError:
+        pass
+    try:
         from api.routes.commerce_mvp import router as _commerce_mvp_router
         app.include_router(_commerce_mvp_router)
     except ImportError:

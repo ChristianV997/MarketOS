@@ -76,7 +76,7 @@ FRONTEND_SURFACES = (
     ("operator_events_ui", "/operator/events"),
 )
 
-# API surfaces. Workbench producer lives on PR #271; on main a 404 is honest.
+# API surfaces. The workbench needs a signed-in operator, so an unsigned probe reports it as unavailable.
 API_SURFACES = (
     ("health", "/health"),
     ("ready", "/ready"),
@@ -637,6 +637,8 @@ def http_get(url: str, timeout_s: float) -> dict[str, Any]:
         status = int(exc.code)
         if status == 404:
             kind = "surface_absent"
+        elif status in {401, 403, 503} and parsed.path == "/api/service-delivery/workbench":
+            kind = "unavailable"  # operator-only: the probe never signs in, and 503 means sign-in is not configured
         elif 300 <= status < 600:
             kind = "failed"
         else:
@@ -772,7 +774,7 @@ def _overall(rows: list[dict[str, Any]], *, backend_started: bool, frontend_star
             frontend_failed = any(row["classification"] == "failed" for row in rows if row["plane"] == "frontend")
             if not frontend_passed and frontend_failed:
                 return "failed"
-        if workbench and workbench["classification"] == "surface_absent":
+        if workbench and workbench["classification"] in {"surface_absent", "unavailable"}:
             return "partial"
         if frontend_started and not any(
             row["classification"] == "passed" for row in rows if row["plane"] == "frontend"

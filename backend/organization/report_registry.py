@@ -6,6 +6,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from backend.core.persistence import save_snapshot
 from .commercial_report import CommercialReport
 from .portfolio_report import PortfolioReport
 
@@ -87,13 +88,7 @@ class ReportRegistry:
             self.reports, self.portfolio_reports = {}, {}
 
     def save(self) -> None:
-        try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            temp = self.path.with_suffix(self.path.suffix + ".tmp")
-            temp.write_text(json.dumps(self.to_dict(), indent=2, default=str), encoding="utf-8")
-            temp.replace(self.path)
-        except Exception:
-            pass
+        save_snapshot(self.path, self.to_dict)
 
 
 _singleton: ReportRegistry | None = None

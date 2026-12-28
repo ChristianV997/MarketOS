@@ -52,6 +52,7 @@ _CONFLICT_ERRORS = frozenset({"IntegrityError"})
 
 _SQL = {
     "workspace_insert": "INSERT INTO workspaces (workspace_id, name) VALUES (?, ?)",
+    "identity_type": "SELECT workspace_type FROM workspace_identity WHERE workspace_id = ?",
     "identity_insert": "INSERT INTO workspace_identity (workspace_id, workspace_type, created_at) VALUES (?, ?, ?)",
     "member_insert": (
         "INSERT INTO workspace_members (issuer, subject, workspace_id, role, created_at) VALUES (?, ?, ?, ?, ?)"
@@ -264,6 +265,16 @@ class PostgresWorkspaceRepository:
             cursor.execute(self._q("identity_insert"), (workspace_id, workspace_type, now))
 
         self._run(operation, write=True)
+
+    def workspace_type(self, workspace_id: str) -> str | None:
+        """For operator tooling. Requests get the type from ``memberships_for``, together with the membership."""
+
+        def operation(cursor: Any) -> str | None:
+            cursor.execute(self._q("identity_type"), (workspace_id,))
+            row = cursor.fetchone()
+            return row[0] if row else None
+
+        return self._run(operation)
 
     def add_member(self, workspace_id: str, issuer: str, subject: str, role: str | None = None) -> None:
         if not isinstance(workspace_id, str) or not WORKSPACE_ID_PATTERN.fullmatch(workspace_id):

@@ -1,6 +1,7 @@
 from __future__ import annotations
 import json,os,threading
 from pathlib import Path
+from backend.core.persistence import save_snapshot
 from .package import DeliverablePackage,DeliverableArtifact
 class DeliverableRegistry:
  def __init__(self,path=None): self.path=Path(path or os.getenv("MARKETOS_DELIVERABLE_STATE","state/deliverable_registry.json")); self.packages={}; self.artifacts={}; self.load()
@@ -20,8 +21,7 @@ class DeliverableRegistry:
     d=json.loads(self.path.read_text(encoding="utf-8")); self.packages={k:DeliverablePackage.from_dict(v) for k,v in d.get("packages",{}).items()}; self.artifacts={k:{"package_id":v.get("package_id",""),"artifact":DeliverableArtifact.from_dict(v.get("artifact",{}))} for k,v in d.get("artifacts",{}).items()}
   except Exception: self.packages,self.artifacts={},{}
  def save(self):
-  try: self.path.parent.mkdir(parents=True,exist_ok=True); t=self.path.with_suffix(".tmp"); t.write_text(json.dumps(self.to_dict(),indent=2,default=str),encoding="utf-8"); t.replace(self.path)
-  except Exception: pass
+  save_snapshot(self.path, self.to_dict)
 _singleton=None; _lock=threading.Lock()
 def get_deliverable_registry():
  global _singleton

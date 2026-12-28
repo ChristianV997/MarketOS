@@ -233,6 +233,31 @@ class MarketEvidenceStore(PostgresWorkspaceRepository):
             versions.append(EvidenceVersion(pillar, version, digest, mode, recorded_at))
         return StoredEvidence(access.workspace_id, ResearchSubject(*row[1:]), pillars, tuple(versions))
 
+    def list_subjects(self, access: WorkspaceAccess, *, now: datetime, limit: int) -> list[tuple[ResearchSubject, tuple[str, ...]]]:
+        """Newest ``limit`` subjects, each with the evidence_mode of every pillar that has unexpired evidence."""
+        stamp = timestamp(now)
+
+        def operation(cursor: Any) -> list[Any]:
+            self._require_access(cursor, access, OWNER_TYPE, INTELLIGENCE_RUN)
+            newest = "SELECT subject_id FROM market_research_subjects WHERE workspace_id = ? ORDER BY created_at DESC, subject_id LIMIT ?"
+            # One statement, so a subject and its evidence come from the same committed state.
+            cursor.execute(self._sql(
+                f"SELECT s.subject_id, {_SUBJECT_COLUMNS}, e.evidence_mode "
+                f"FROM market_research_subjects s JOIN ({newest}) p ON p.subject_id = s.subject_id "
+                "LEFT JOIN market_evidence e ON e.workspace_id = s.workspace_id AND e.subject_id = s.subject_id "
+                "AND e.version = (SELECT MAX(n.version) FROM market_evidence n WHERE n.workspace_id = e.workspace_id "
+                "AND n.subject_id = e.subject_id AND n.pillar = e.pillar AND (n.expires_at IS NULL OR n.expires_at > ?)) "
+                "WHERE s.workspace_id = ? ORDER BY s.created_at DESC, s.subject_id, e.pillar"
+            ), (access.workspace_id, limit, stamp, access.workspace_id))
+            return cursor.fetchall()
+
+        found: dict[str, tuple[ResearchSubject, list[str]]] = {}
+        for subject_id, *columns, mode in self._run(operation):
+            entry = found.setdefault(subject_id, (ResearchSubject(*columns), []))
+            if mode is not None:
+                entry[1].append(mode)
+        return [(subject, tuple(current)) for subject, current in found.values()]
+
     def purge_expired(self, *, now: datetime) -> int:
         """Delete evidence past its retention limit, in every workspace."""
 

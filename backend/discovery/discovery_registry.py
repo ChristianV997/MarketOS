@@ -6,6 +6,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from backend.core.persistence import save_snapshot
 from .category_discovery import CategoryDiscoveryRun
 from .evidence_source_contract import EvidenceRecord
 from .product_hypothesis import ProductHypothesisRun
@@ -40,9 +41,7 @@ class DiscoveryRegistry:
             raw = json.loads(self.path.read_text(encoding="utf-8")); self.evidence = {key: EvidenceRecord.from_dict(value) for key, value in raw.get("evidence", {}).items() if isinstance(value, dict)}; self.categories = {key: CategoryDiscoveryRun.from_dict(value) for key, value in raw.get("categories", {}).items() if isinstance(value, dict)}; self.hypotheses = {key: ProductHypothesisRun.from_dict(value) for key, value in raw.get("hypotheses", {}).items() if isinstance(value, dict)}
         except Exception: self.evidence, self.categories, self.hypotheses = {}, {}, {}
     def save(self) -> None:
-        try:
-            self.path.parent.mkdir(parents=True, exist_ok=True); temp = self.path.with_suffix(self.path.suffix + ".tmp"); temp.write_text(json.dumps(self.to_dict(), indent=2, default=str), encoding="utf-8"); temp.replace(self.path)
-        except Exception: pass
+        save_snapshot(self.path, self.to_dict)
 
 
 _singleton: DiscoveryRegistry | None = None; _lock = threading.Lock()

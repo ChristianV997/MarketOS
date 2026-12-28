@@ -31,9 +31,13 @@ _VALID_TRANSITIONS = {
     "PLACED": {"SHIPPED", "DELIVERED", "FAILED", "REFUNDED"},
     "SHIPPED": {"DELIVERED", "FAILED", "REFUNDED"},
     "DELIVERED": {"REFUNDED"},
-    "FAILED": {"PLACED"},          # retry after failure is allowed
+    "FAILED": {"PLACED", "REFUNDED"},  # retried until placed; a refund must stop the retries
     "REFUNDED": set(),
 }
+
+
+def can_transition(current: str, target: str) -> bool:
+    return target in _VALID_TRANSITIONS.get(current, set())
 
 
 @dataclass
@@ -334,25 +338,26 @@ class OrderRepository:
         order = self.get_order(order_id)
         if order is None:
             return False
-        if status not in _VALID_TRANSITIONS.get(order.fulfillment_status, set()):
+        if not can_transition(order.fulfillment_status, status):
             _log.warning("illegal_fulfillment_transition order=%s %s->%s",
                          order_id, order.fulfillment_status, status)
             return False
 
         conn = self._connect()
         try:
-            conn.execute(
+            # Only from the state checked above: another process may have moved the order since.
+            moved = conn.execute(
                 """UPDATE commerce_orders SET
                      fulfillment_status = ?,
                      supplier_name = COALESCE(?, supplier_name),
                      supplier_order_id = COALESCE(?, supplier_order_id),
                      updated_at = ?
-                   WHERE order_id = ?""",
+                   WHERE order_id = ? AND fulfillment_status = ?""",
                 (status, supplier_name, supplier_order_id,
-                 datetime.now(timezone.utc).isoformat(), order_id),
-            )
+                 datetime.now(timezone.utc).isoformat(), order_id, order.fulfillment_status),
+            ).rowcount
             conn.commit()
-            return True
+            return moved == 1
         finally:
             conn.close()
 
@@ -419,7 +424,7 @@ class OrderRepository:
         return CommerceOrder(
             order_id=row[0], source=row[1] or "", brand_id=row[2] or "",
             product_id=row[3] or "", qty=int(row[4] or 1),
-            amount=float(row[5] or 0.0), currency=row[6] or "usd",
+            amount=float(row[5] or 0.0), currency=row[6] or "",
             customer_id=row[7] or "", utm=json.loads(row[8] or "{}"),
             fulfillment_status=row[9] or "RECEIVED",
             supplier_name=row[10] or "", supplier_order_id=row[11] or "",

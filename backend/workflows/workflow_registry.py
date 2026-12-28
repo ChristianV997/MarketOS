@@ -1,6 +1,7 @@
 from __future__ import annotations
 import json,os,threading
 from pathlib import Path
+from backend.core.persistence import save_snapshot
 from .workflow_models import WorkflowRun,WorkflowCheckpoint,WorkflowTimelineEvent
 class WorkflowRegistry:
  def __init__(self,path=None):self.path=Path(path or os.getenv("MARKETOS_WORKFLOW_STATE","state/workflow_registry.json"));self.workflows={};self.checkpoints={};self.timeline={};self.load()
@@ -24,8 +25,7 @@ class WorkflowRegistry:
     x=json.loads(self.path.read_text(encoding="utf-8"));self.workflows={k:WorkflowRun.from_dict(v) for k,v in x.get("workflows",{}).items()};self.checkpoints={k:WorkflowCheckpoint.from_dict(v) for k,v in x.get("checkpoints",{}).items()};self.timeline={k:WorkflowTimelineEvent.from_dict(v) for k,v in x.get("timeline",{}).items()}
   except Exception:self.workflows,self.checkpoints,self.timeline={},{},{}
  def save(self):
-  try:self.path.parent.mkdir(parents=True,exist_ok=True);t=self.path.with_suffix(".tmp");t.write_text(json.dumps(self.to_dict(),indent=2,default=str),encoding="utf-8");t.replace(self.path)
-  except Exception:pass
+  save_snapshot(self.path, self.to_dict)
 _singleton=None;_lock=threading.Lock()
 def get_workflow_registry():
  global _singleton
