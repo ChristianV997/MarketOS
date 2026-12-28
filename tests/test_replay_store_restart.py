@@ -166,3 +166,48 @@ def test_same_timestamp_events_keep_insertion_order(path):
     expected = [f"e{i}" for i in range(20)]
     assert _ids(store.recent(20)) == expected
     assert _ids(store.since(T0)) == expected
+
+
+def test_short_runs_do_not_grow_the_log_past_its_cap(path, monkeypatch):
+    monkeypatch.setattr(replay_store_module, "_MAX_ROWS", 100)
+    for run in range(6):  # no run reaches the every-500-appends prune
+        _close(_run(path, f"r{run}", 60, T0 + run * 1000))
+    store = RuntimeReplayStore(db_path=path)
+    assert store.count() == 100
+    assert _ids(store.recent(100))[-60:] == [f"r5-{i}" for i in range(1, 61)]
+
+
+@pytest.mark.parametrize("event_type", [None, "note"])
+def test_event_logged_without_a_sequence_number_is_the_newest(path, event_type):
+    store = _run(path, "new", 10, T0)
+    store.append(_env("logged", None, T0 + 100, type_="note"))
+    assert _ids(store.recent(1, event_type=event_type)) == ["logged"]
+    assert _ids(store.since(T0))[-1] == "logged"
+    store.append(_env("later", 11, T0 + 101))
+    assert _ids(store.recent(3)) == ["new-10", "logged", "later"]
+    assert _ids(store.since(T0))[-3:] == ["new-10", "logged", "later"]
+
+
+def test_events_dropped_while_another_process_holds_the_file_are_counted(path):
+    import subprocess
+    import sys
+
+    from backend.observability.metrics import event_log_write_failures_total
+
+    failures = event_log_write_failures_total.labels(backend="replay_store")
+    holder = subprocess.Popen(
+        [sys.executable, "-c",
+         "import duckdb, sys; c = duckdb.connect(sys.argv[1]); print(flush=True); sys.stdin.read()", path],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline() == "\n"
+        store = RuntimeReplayStore(db_path=path)
+        before = failures._value.get()
+        for i in range(3):
+            store.append(_env(f"lost-{i}", i + 1, T0 + i))
+        assert failures._value.get() - before == 3
+    finally:
+        holder.communicate(timeout=30)
+
+    store.append(_env("kept", 4, T0 + 4))  # recovers once the other process is gone
+    assert _ids(store.recent(10)) == ["kept"]

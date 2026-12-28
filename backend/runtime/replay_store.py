@@ -48,22 +48,28 @@ CREATE INDEX IF NOT EXISTS ix_runtime_events_sequence  ON runtime_events (sequen
 # run_id (one per opened store) orders the runs; it is internal and never changes sequence_id or replay_hash.
 # Rows written before run_id existed can hold several runs that only ts tells apart; they sort as the oldest run.
 # rowid is insertion order: it settles equal timestamps, so a later version of an artifact stays the later one.
+# Events written straight to the log have no sequence_id. They sit after the highest-numbered event
+# inserted before them in the same run (position), so the newest read includes them.
+_ORDERED_ROWS = (
+    "(SELECT *, rowid AS row_no, COALESCE(sequence_id, MAX(sequence_id) OVER "
+    "(PARTITION BY run_id ORDER BY rowid ROWS UNBOUNDED PRECEDING), 0) AS position "
+    "FROM runtime_events) AS ordered_events"
+)
 _OLDEST_FIRST = (
     "COALESCE(run_id, 0) ASC, CASE WHEN run_id IS NULL THEN ts END ASC, "
-    "sequence_id ASC NULLS LAST, ts ASC, rowid ASC"
+    "position ASC, (sequence_id IS NULL) ASC, ts ASC, row_no ASC"
 )
 _NEWEST_FIRST = (
     "COALESCE(run_id, 0) DESC, CASE WHEN run_id IS NULL THEN ts END DESC, "
-    "sequence_id DESC NULLS LAST, ts DESC, rowid DESC"
+    "position DESC, (sequence_id IS NULL) DESC, ts DESC, row_no DESC"
 )
 
 _MAX_ROWS    = int(os.getenv("RUNTIME_REPLAY_MAX_ROWS", "5000"))
 _PRUNE_EVERY = 500
 
-# Pruning goes by age: by run, then by insertion order. Not by sequence_id, because rows
-# without one sort last within a run above, which would let old ones outlive every newer
-# numbered event. Not by ts within a run either: a clock set back, or a ts taken from an
-# outside payload, would delete the newest events. Rows from before run_id have only ts.
+# Pruning goes by age: by run, then by insertion order. Not by sequence_id, which concurrent
+# publishers can deliver out of order and which unnumbered rows lack. Not by ts within a run either:
+# a clock set back, or a ts taken from an outside payload, would delete the newest events. Rows from before run_id have only ts.
 _PRUNE_OLDEST_FIRST = "COALESCE(run_id, 0) ASC, CASE WHEN run_id IS NULL THEN ts END ASC, rowid ASC"
 
 
@@ -101,6 +107,10 @@ class RuntimeReplayStore:
         except Exception as exc:
             _log.warning("runtime_replay_store_init_failed error=%s", exc)
             self._conn = None
+            return
+        # The every-N-appends prune counts this process only; runs shorter than N never reach it.
+        self._prune()
+        self._count = 0  # the every-N cadence still counts this process's appends
 
     @staticmethod
     def _add_missing_columns(conn) -> None:
@@ -121,6 +131,8 @@ class RuntimeReplayStore:
         """Persist one EventEnvelope. Called by broker.publish()."""
         self._ensure_init()
         if self._conn is None:
+            # Another process holds the file, or it cannot be opened: this event is not kept.
+            self._count_lost_event()
             return
 
         try:
@@ -163,6 +175,15 @@ class RuntimeReplayStore:
 
         except Exception as exc:
             _log.warning("runtime_replay_append_failed error=%s", exc)
+            self._count_lost_event()
+
+    @staticmethod
+    def _count_lost_event() -> None:
+        try:
+            from backend.observability.metrics import event_log_write_failures_total
+            event_log_write_failures_total.labels(backend="replay_store").inc()
+        except Exception:
+            pass
 
     def _prune(self) -> None:
         try:
@@ -179,7 +200,7 @@ class RuntimeReplayStore:
                     self._conn.execute(
                         "DELETE FROM runtime_events WHERE rowid IN "
                         "(SELECT rowid FROM runtime_events WHERE rowid NOT IN "
-                        "(SELECT rowid FROM runtime_events WHERE type LIKE 'artifact.%.registered' "
+                        f"(SELECT row_no FROM {_ORDERED_ROWS} WHERE type LIKE 'artifact.%.registered' "
                         f"ORDER BY {_NEWEST_FIRST} LIMIT ?) "
                         f"ORDER BY {_PRUNE_OLDEST_FIRST} LIMIT ?)",
                         [keep_artifacts, excess],
@@ -204,14 +225,14 @@ class RuntimeReplayStore:
             if event_type:
                 sql = (
                     "SELECT event_id,type,ts,source,event_version,correlation_id,sequence_id,payload "
-                    "FROM runtime_events WHERE type=? "
+                    f"FROM {_ORDERED_ROWS} WHERE type=? "
                     f"ORDER BY {_NEWEST_FIRST} LIMIT ?"
                 )
                 params = [event_type, n]
             else:
                 sql = (
                     "SELECT event_id,type,ts,source,event_version,correlation_id,sequence_id,payload "
-                    "FROM runtime_events "
+                    f"FROM {_ORDERED_ROWS} "
                     f"ORDER BY {_NEWEST_FIRST} LIMIT ?"
                 )
                 params = [n]
@@ -240,14 +261,14 @@ class RuntimeReplayStore:
             if event_type:
                 sql = (
                     "SELECT event_id,type,ts,source,event_version,correlation_id,sequence_id,payload "
-                    "FROM runtime_events WHERE ts>=? AND type=? "
+                    f"FROM {_ORDERED_ROWS} WHERE ts>=? AND type=? "
                     f"ORDER BY {_OLDEST_FIRST} LIMIT ?"
                 )
                 params = [ts, event_type, limit]
             else:
                 sql = (
                     "SELECT event_id,type,ts,source,event_version,correlation_id,sequence_id,payload "
-                    "FROM runtime_events WHERE ts>=? "
+                    f"FROM {_ORDERED_ROWS} WHERE ts>=? "
                     f"ORDER BY {_OLDEST_FIRST} LIMIT ?"
                 )
                 params = [ts, limit]
