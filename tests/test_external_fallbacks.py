@@ -8,12 +8,41 @@ from backend.core.state import ensure_state_shape
 from backend.decision.engine import decide
 
 
-def test_shopify_orders_fallback_without_credentials(monkeypatch):
+def _unconfigured_shopify(monkeypatch):
     monkeypatch.setattr(shopify_client, "SHOP_URL", None)
     monkeypatch.setattr(shopify_client, "ACCESS_TOKEN", None)
-    orders = shopify_client.get_orders(last_n_minutes=10)
-    assert len(orders) > 0
-    assert "total_price" in orders[0]
+
+
+def test_unconfigured_shopify_is_unavailable_not_made_up_sales(monkeypatch):
+    import backend.execution.loop as loop
+    from backend.metrics.profitability import _shopify_ground_truth
+    from orchestrator.main import _run_metrics_ingestion
+
+    _unconfigured_shopify(monkeypatch)
+    spend = {"total_spend": 100.0, "campaigns": [], "source": "live"}
+    monkeypatch.setattr(meta_ads_client, "get_ad_spend", lambda **k: spend)
+    monkeypatch.setattr(loop, "get_ad_spend", lambda **k: spend)
+    monkeypatch.setattr(loop, "_real_roas_cache", None)
+    monkeypatch.setattr(loop, "_real_data_counter", 9)
+
+    assert shopify_client.get_orders(last_n_minutes=10) is None
+    assert loop._refresh_real_roas() is None
+    assert _shopify_ground_truth(7) is None
+    metrics = _run_metrics_ingestion()["metrics"]
+    assert "real_roas" not in metrics
+    assert "shopify_revenue" not in metrics
+
+
+def test_placeholder_ad_spend_never_becomes_a_real_roas(monkeypatch):
+    import backend.execution.loop as loop
+
+    monkeypatch.setattr(loop, "get_orders", lambda **k: [{"total_price": 300.0}])
+    monkeypatch.setattr(loop, "get_ad_spend",
+                        lambda **k: {"total_spend": 120.0, "campaigns": [], "source": "fallback"})
+    monkeypatch.setattr(loop, "_real_roas_cache", None)
+    monkeypatch.setattr(loop, "_real_data_counter", 9)
+
+    assert loop._refresh_real_roas() is None
 
 
 def _broken_shopify(monkeypatch, sdk):

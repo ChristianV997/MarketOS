@@ -219,7 +219,8 @@ def _refresh_real_roas():
         meta = get_ad_spend(last_n_minutes=60)
         metrics = compute_metrics(orders)
         spend = meta.get("total_spend", 0.0)
-        if spend > 0:
+        # "fallback" marks the Meta client's placeholder figures, not real spend.
+        if spend > 0 and meta.get("source") != "fallback":
             _real_roas_cache = round(metrics["revenue"] / spend, 4)
     except Exception:
         pass  # keep cached value, also when Shopify orders are unavailable

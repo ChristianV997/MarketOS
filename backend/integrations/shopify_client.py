@@ -23,24 +23,17 @@ def init_shopify():
     return True
 
 
-def _mock_orders(since, now):
-    return [
-        {"id": "mock-1", "total_price": 120.0, "created_at": since.isoformat()},
-        {"id": "mock-2", "total_price": 80.0, "created_at": now.isoformat()},
-    ]
-
-
 def get_orders(last_n_minutes=60):
     """Orders of the last ``last_n_minutes``, or None if Shopify can't be read.
 
-    Mock orders are returned only when no credentials are set. With credentials,
-    a failed read must not look like sales, nor like an hour without sales.
+    Every caller treats the result as observed sales, so no credentials and a
+    failed read are both unavailable: neither sales nor a period without sales.
     """
     now = datetime.datetime.now(datetime.UTC)
     since = now - datetime.timedelta(minutes=last_n_minutes)
 
     if not SHOP_URL or not ACCESS_TOKEN:
-        return _mock_orders(since, now)
+        return None
 
     try:
         if not init_shopify():
