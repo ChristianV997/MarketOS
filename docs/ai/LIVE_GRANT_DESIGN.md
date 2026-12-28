@@ -1,8 +1,8 @@
 # Live ad spend: grant design (proposal, not built)
 
-Status: options for the owner to decide. Nothing here is implemented.
+Status: the owner chose **C now, B later**. C is implemented (`backend/risk/live_grant.py`); B is not built.
 
-## Where `main` stands (bfc518f)
+## Where `main` stood before C (bfc518f)
 
 - `/tiktok/launch` refuses unless the TikTok adapter is in dry run; `/commerce/*` refuses live dispatch
   (`backend/commerce/live_authority.py`); `backend/optimization/budget_actuator.py` allows only pauses and
@@ -47,3 +47,35 @@ C is a reasonable stopgap for one supervised test run by the owner on their own 
 3. Who may grant: `internal_operator`, or a new permission held by fewer people.
 4. Whether a grant and the launch may come from the same person.
 5. Whether #581, #592 and #593 wait for this, or merge with launches still off.
+
+## C as built
+
+`backend.risk.gate.live_action_approved` already guarded the TikTok and Meta writes and always said no. It now
+says yes only while `/etc/marketos/live_grant.json` covers the platform and budget. The design above missed
+that this check existed; it is the single place B would change too.
+
+The app ignores a grant it could have written. Run it as a non-root user with a root-owned file and directory
+(mode 644 and 755), or mount the directory read-only into the container. On Windows outside a container this
+check only sees the read-only attribute, which is weak.
+
+The file has exactly these fields; times carry a time zone and span at most 24 hours. Delete it to revoke.
+
+```json
+{
+  "version": 1,
+  "granted_by": "<your name>",
+  "platforms": ["tiktok"],
+  "max_daily_budget": 10,
+  "issued_at": "<ISO 8601, e.g. 2030-01-01T09:00:00+00:00>",
+  "expires_at": "<ISO 8601, within 24 hours of issued_at>"
+}
+```
+
+Budgets are in the ad account's currency.
+
+Limits of C:
+
+- It is a time window, not single use, and is not bound to a verified workspace.
+- The daily maximum applies to each write, and across launches only on paths that call `check_spend`, using a
+  spend log kept per process.
+- It does not set any dry-run flag, and `/tiktok/launch` and `/commerce/*` still refuse live on their own.

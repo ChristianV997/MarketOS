@@ -105,7 +105,7 @@ def _post(path: str, payload: dict) -> dict:
         path == "/campaign/status/update/" and payload.get("opt_status") != "DISABLE"
     ):
         from backend.risk.gate import require_live_approval
-        require_live_approval()
+        require_live_approval("tiktok", payload.get("budget"))
 
     from business_api_client.api.campaign_creation_api import CampaignCreationApi
     from business_api_client.api.adgroup_api import AdgroupApi
@@ -349,7 +349,7 @@ def scale_budget(campaign_id: str, new_budget: float, current_budget: float = 0.
 
         if not _DRY_RUN:
             from backend.risk.gate import live_action_approved
-            if not live_action_approved():
+            if not live_action_approved("tiktok", new_budget):
                 # current_budget is our own record and can be stale, so a cut
                 # is only a cut if TikTok's budget says so.
                 actual = _platform_budget(campaign_id)
