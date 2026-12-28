@@ -68,7 +68,8 @@ def evaluate_launch_readiness(
                 blocked_reasons.extend(f"live approval: {r}" for r in live_check["blocked_reasons"])
 
     ready = all(checklist.values())
-    result = LaunchReadiness(ready=ready, blocked_reasons=blocked_reasons, checklist=checklist, live_mode_checklist=live_check)
+    result = LaunchReadiness(ready=ready, blocked_reasons=blocked_reasons, checklist=checklist, live_mode_checklist=live_check,
+                             status="ready_for_client_service" if ready else "blocked")
 
     if not ready:
         envelope.mark_blocked(blocked_reasons)

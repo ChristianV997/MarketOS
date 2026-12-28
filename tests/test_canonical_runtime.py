@@ -1,6 +1,8 @@
 """Tests for the canonical RuntimeState + CalibrationStore + predictors."""
 import time
 
+import pytest
+
 
 # ── RuntimeState ──────────────────────────────────────────────────────────────
 
@@ -261,3 +263,30 @@ def test_with_retry_returns_error_after_exhausting_attempts():
         return {"status": "error", "error": "persistent"}
     result = _with_retry(always_fails, attempts=2)
     assert result["status"] == "error"
+
+
+@pytest.mark.parametrize("raises", [True, False])
+def test_repeated_failure_of_a_rate_limited_worker_raises_an_anomaly(monkeypatch, raises):
+    import orchestrator.main as om
+    from backend.patterns.worker import RateLimiter, worker_safe
+
+    limiter = RateLimiter(interval_s=900)
+    anomalies = []
+    monkeypatch.setattr("backend.events.emitter.emit_anomaly", lambda **kw: anomalies.append(kw))
+    monkeypatch.setattr(om.time, "sleep", lambda s: None)
+    monkeypatch.setattr(om, "_worker_error_counts", {})
+
+    @worker_safe(rate_limiter=limiter)
+    def failing_worker():
+        if raises:
+            raise RuntimeError("down")
+        return {"status": "error", "error": "down"}
+
+    assert om._with_retry(failing_worker) == {"status": "error", "error": "down"}
+    # Ticks inside the window do not run the worker, so they say nothing about it.
+    assert om._with_retry(failing_worker)["reason"] == "rate_limited"
+    assert anomalies == []
+    limiter.last_run = 0.0
+    assert om._with_retry(failing_worker)["status"] == "error"
+    assert len(anomalies) == 1
+    assert "consecutive=2" in anomalies[0]["message"]

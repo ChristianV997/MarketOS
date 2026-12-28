@@ -2,11 +2,11 @@ import type { ChangeEvent, ReactNode } from "react";
 import { fieldId } from "../lib/validateProfile.ts";
 
 export const INPUT_CLASS =
-  "block w-full min-h-[44px] rounded border border-zinc-500 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sky-400 aria-[invalid=true]:border-red-400";
+  "block w-full min-h-[44px] rounded border border-zinc-500 bg-[#0E0D16] px-3 py-2 text-sm text-[#E4E1EE] placeholder:text-[#918FA1] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[#C3C0FF] aria-[invalid=true]:border-[#FFB4AB]";
 export const BUTTON_PRIMARY =
-  "inline-flex min-h-[44px] items-center justify-center rounded bg-sky-700 px-4 py-2 text-sm font-medium text-white hover:bg-sky-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-300 disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-60";
+  "inline-flex min-h-[44px] items-center justify-center rounded bg-[#4F46E5] px-4 py-2 text-sm font-medium text-white hover:bg-[#4D44E3] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C3C0FF] disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-60";
 export const BUTTON_SECONDARY =
-  "inline-flex min-h-[44px] items-center justify-center rounded border border-zinc-600 bg-zinc-900 px-4 py-2 text-sm text-zinc-100 hover:border-zinc-400 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 disabled:cursor-not-allowed disabled:opacity-50";
+  "inline-flex min-h-[44px] items-center justify-center rounded border border-[#302F3E] bg-[#2A2933] px-4 py-2 text-sm text-[#E4E1EE] hover:bg-[#35343E] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C3C0FF] disabled:cursor-not-allowed disabled:opacity-50";
 export const WRAP = "[overflow-wrap:anywhere]";
 
 /** Label, hint and error wiring shared by every input so the aria links cannot drift. */

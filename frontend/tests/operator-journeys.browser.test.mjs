@@ -63,6 +63,8 @@ async function waitFor(fn, label, timeoutMs = 20_000) {
 }
 
 function startSyntheticOperatorBackend() {
+  let creativesFail500 = false;
+  let workbenchFail503 = false;
   const json = (res, status, payload) => {
     res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
     res.end(JSON.stringify(payload));
@@ -200,6 +202,9 @@ function startSyntheticOperatorBackend() {
       });
     }
     if (url.pathname === "/api/service-delivery/workbench") {
+      if (workbenchFail503) {
+        return json(res, 503, { detail: { code: "service_unavailable" } });
+      }
       return json(res, 200, {
         schema_version: "service-engagement-projection-v1",
         availability: "unavailable",
@@ -208,6 +213,24 @@ function startSyntheticOperatorBackend() {
         read_only: true,
         network_calls: false,
         mutated: false,
+      });
+    }
+    if (url.pathname === "/creatives") {
+      if (creativesFail500) {
+        return json(res, 500, { detail: "synthetic_backend_restart" });
+      }
+      return json(res, 200, {
+        variant_leaderboard: [
+          { variant: "hook-desk-lamp-v1", avg_roas: 2.35, count: 14 },
+        ],
+      });
+    }
+    if (url.pathname === "/api/services/unit-economics" && req.method === "POST") {
+      return json(res, 200, {
+        status: "ok",
+        dry_run: true,
+        workspace_id: workspaceId,
+        result: { product: url.searchParams.get("product") || "Widget", marker: `ue-${workspaceId}` },
       });
     }
     return json(res, 404, { detail: "not_mounted" });
@@ -219,7 +242,12 @@ function startSyntheticOperatorBackend() {
       const address = server.address();
       resolve({
         port: typeof address === "object" && address ? address.port : 0,
-        close: () => new Promise((done) => server.close(() => done())),
+        setCreativesFail500: (value) => { creativesFail500 = value; },
+        setWorkbenchFail503: (value) => { workbenchFail503 = value; },
+        close: () => new Promise((done) => {
+          server.closeAllConnections?.();
+          server.close(() => done());
+        }),
       });
     });
   });
@@ -235,6 +263,8 @@ test("Full-stack Operator Journeys in Headless Chrome (auth, 7 stages, workspace
     : process.cwd();
   const { createServer } = await import("vite");
   const backendOrigin = `http://127.0.0.1:${backend.port}`;
+  const prevTarget = process.env.VITE_DEV_BACKEND_TARGET;
+  process.env.VITE_DEV_BACKEND_TARGET = backendOrigin;
   const viteServer = await createServer({
     root: frontendDir,
     server: {
@@ -245,6 +275,7 @@ test("Full-stack Operator Journeys in Headless Chrome (auth, 7 stages, workspace
       proxy: {
         "/api": { target: backendOrigin, changeOrigin: true },
         "/snapshot": { target: backendOrigin, changeOrigin: true },
+        "/creatives": { target: backendOrigin, changeOrigin: true },
       },
     },
   });
@@ -286,6 +317,8 @@ test("Full-stack Operator Journeys in Headless Chrome (auth, 7 stages, workspace
     await sleep(300);
     await viteServer.close();
     await backend.close();
+    if (prevTarget === undefined) delete process.env.VITE_DEV_BACKEND_TARGET;
+    else process.env.VITE_DEV_BACKEND_TARGET = prevTarget;
     try {
       await rm(scratch, { recursive: true, force: true, maxRetries: 15, retryDelay: 200 });
     } catch (err) {
@@ -375,10 +408,48 @@ test("Full-stack Operator Journeys in Headless Chrome (auth, 7 stages, workspace
   await waitFor(() => cdp.eval(`(document.body?.innerText ?? "").includes("run-beta-99")`), "Beta event");
   assert.equal(await cdp.eval(`(document.body?.innerText ?? "").includes("run-alpha-01")`), false);
 
-  // 4. Viewer 403 -> Expired 401 -> Sign out
+  // 4. Service Delivery Workbench: 503 never silently substitutes demo rows; explicit opt-in works and clears on switch
+  backend.setWorkbenchFail503(true);
+  await cdp.eval(`document.querySelector('[data-testid="operator-journey-bar"] a[href="/operator/services"]').click()`);
+  await waitFor(
+    () => cdp.eval(`(document.body?.innerText ?? "").includes("No demo data was substituted")`),
+    "workbench 503 honest failure",
+  );
+  await cdp.eval(`[...document.querySelectorAll("button")].find(b => (b.textContent || "").includes("Load demo fixtures")).click()`);
+  await waitFor(
+    () => cdp.eval(`[...document.querySelectorAll("button")].some(b => (b.textContent || "").includes("Exit demo fixtures"))`),
+    "workbench explicit demo opt-in",
+  );
+  backend.setWorkbenchFail503(false);
+
+  // 5. Services mutation output clears on workspace switch (Outlet key={sessionEpoch})
+  await cdp.eval(`document.querySelector('#operator-sidebar a[href="/services"]').click()`);
+  await waitFor(
+    () => cdp.eval(`window.location.pathname === "/services" && (document.body?.innerText ?? "").includes("Run diagnostic")`),
+    "Services page",
+  );
+  await cdp.eval(`[...document.querySelectorAll("button")].find(b => (b.textContent || "").includes("Run diagnostic")).click()`);
+  await waitFor(() => cdp.eval(`(document.body?.innerText ?? "").includes("ue-ws-beta-internal")`), "Beta service result");
+  await setSessionToken("tok-ws-alpha-operator");
+  await waitFor(() => cdp.eval(`!(document.body?.innerText ?? "").includes("ue-ws-beta-internal")`), "Services wiped on workspace switch");
+
+  // 6. Creatives 500 error shows QueryErrorNotice + Retry recovers once backend is back
+  backend.setCreativesFail500(true);
+  await cdp.eval(`document.querySelector('#operator-sidebar a[href="/creatives"]').click()`);
+  await waitFor(
+    () => cdp.eval(`(document.body?.innerText ?? "").includes("Showing no fabricated fallback data")`),
+    "creatives 500 alert",
+  );
+  backend.setCreativesFail500(false);
+  await cdp.eval(`[...document.querySelectorAll('[role="alert"] button')].find(b => (b.textContent || "").includes("Retry")).click()`);
+  await waitFor(() => cdp.eval(`(document.body?.innerText ?? "").includes("hook-desk-lamp-v1")`), "creatives retry recovery");
+
+  // 7. Viewer 403 -> Expired 401 -> Sign out
+  await cdp.eval(`document.querySelector('#operator-sidebar a[href="/operator/events"]').click()`);
+  await waitFor(() => cdp.eval(`(document.body?.innerText ?? "").includes("run-alpha-01")`), "Alpha events");
   await setSessionToken("tok-ws-viewer-denied");
   await waitFor(() => cdp.eval(`(document.body?.innerText ?? "").includes("403, not permitted")`), "403 refusal");
-  assert.equal(await cdp.eval(`(document.body?.innerText ?? "").includes("run-beta-99")`), false);
+  assert.equal(await cdp.eval(`(document.body?.innerText ?? "").includes("run-alpha-01")`), false);
 
   await setSessionToken("tok-expired-999");
   await waitFor(() => cdp.eval(`(document.body?.innerText ?? "").includes("401, not signed in")`), "401 expired");
@@ -386,7 +457,7 @@ test("Full-stack Operator Journeys in Headless Chrome (auth, 7 stages, workspace
   await cdp.eval(`[...document.querySelectorAll("button")].find(b => (b.getAttribute("aria-label") || "").includes("Sign out")).click()`);
   await waitFor(() => cdp.eval(`[...document.querySelectorAll("button")].some(b => (b.textContent || "").includes("Sign in (token)"))`), "signed out");
 
-  // 5. Mobile 375x812 drawer inert/Escape + isolated Client Workspace
+  // 8. Mobile 375x812 drawer inert/Escape + isolated Client Workspace
   await cdp.send("Emulation.setDeviceMetricsOverride", { width: 375, height: 812, deviceScaleFactor: 2, mobile: true });
   await sleep(200);
   await cdp.eval(`document.querySelector("#operator-nav-toggle").click()`);

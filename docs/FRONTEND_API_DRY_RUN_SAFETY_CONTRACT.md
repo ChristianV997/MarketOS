@@ -42,7 +42,7 @@ environment and asserts it never appears in responses.
 
 When the backend is down, the existing UI must not invent live state:
 
-- `PhaseHeader` shows `reconnecting` rather than `live`
+- The `Shell` header shows `reconnecting` rather than `live`
 - `useWebSocket` reconnects with bounded backoff while mounted, stops after the cap,
   resets attempts only after a confirmed open, ignores malformed frames, and cancels
   pending reconnect timers on unmount

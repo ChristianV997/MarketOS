@@ -34,15 +34,22 @@ from backend.core.persistence import save_json_atomic, load_json, state_path
 _log = logging.getLogger(__name__)
 
 _MAX_RECORDS    = 2000
+_MAX_SEEN_KEYS  = 2000    # event rows remembered as already recorded
 _PAIR_TIMEOUT_S = 300.0   # seconds to wait for outcome before expiring prediction
 _CALIBRATION_PATH = state_path("calibration.json")
 
 
 class CalibrationRecord:
-    """One matched (predicted, actual) pair."""
-    __slots__ = ("product", "predicted", "actual", "error", "abs_error", "ts")
+    """One matched (predicted, actual) pair.
 
-    def __init__(self, product: str, predicted: float, actual: float, ts: float):
+    ``key`` identifies the event-log row the pair came from; it is empty for an
+    outcome observed on a platform.
+    """
+    __slots__ = ("product", "predicted", "actual", "error", "abs_error", "ts", "key")
+
+    def __init__(self, product: str, predicted: float, actual: float, ts: float,
+                 key: str = ""):
+        self.key       = key
         self.product   = product
         self.predicted = predicted
         self.actual    = actual
@@ -77,7 +84,9 @@ class CalibrationStore:
     """
 
     def __init__(self, max_records: int = _MAX_RECORDS):
-        self._records:  deque[CalibrationRecord] = deque(maxlen=max_records)
+        self._max_records = max_records
+        self._records:  list[CalibrationRecord] = []
+        self._seen:     deque[str] = deque(maxlen=_MAX_SEEN_KEYS)
         self._pending:  dict[str, list[dict]]    = {}   # product → [{predicted, ts}]
         self._lock      = threading.Lock()
         self.total_paired = 0
@@ -92,13 +101,30 @@ class CalibrationStore:
         predicted: float,
         actual: float,
         ts: float | None = None,
-    ) -> None:
-        """Close a pair directly (predicted + actual known simultaneously)."""
+        key: str = "",
+    ) -> bool:
+        """Close a pair directly (predicted + actual known simultaneously).
+
+        With ``key``, the same event row is recorded only once; returns False
+        if it was recorded before.
+        """
         rec = CalibrationRecord(product, float(predicted), float(actual),
-                                ts or time.time())
+                                ts or time.time(), key)
         with self._lock:
-            self._records.append(rec)
+            if key:
+                if key in self._seen:
+                    return False
+                self._seen.append(key)
+            self._append(rec)
             self.total_paired += 1
+        return True
+
+    def _append(self, rec: CalibrationRecord) -> None:
+        """Add *rec*; when full, drop event-log rows before observed outcomes."""
+        self._records.append(rec)
+        if len(self._records) > self._max_records:
+            oldest_row = next((i for i, r in enumerate(self._records) if r.key), 0)
+            del self._records[oldest_row]
 
     def record_prediction(self, product: str, predicted: float = 0.0,
                           predicted_roas: float | None = None) -> None:
@@ -132,7 +158,7 @@ class CalibrationStore:
             p = pending.pop()
             self._pending[product] = pending
             rec = CalibrationRecord(product, p["predicted"], float(value), now)
-            self._records.append(rec)
+            self._append(rec)
             self.total_paired += 1
         return True
 
@@ -207,6 +233,7 @@ class CalibrationStore:
         with self._lock:
             self._records.clear()
             self._pending.clear()
+            self._seen.clear()
             self.total_paired = 0
 
     # ------------------------------------------------------------------
@@ -216,28 +243,45 @@ class CalibrationStore:
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             return {
+                "version": 2,
                 "records": [
                     {"product": r.product, "predicted": r.predicted,
-                     "actual": r.actual, "ts": r.ts}
+                     "actual": r.actual, "ts": r.ts, "key": r.key}
                     for r in self._records
                 ],
+                "seen": list(self._seen),
                 "total_paired": self.total_paired,
             }
 
     def restore(self, data: dict[str, Any]) -> None:
         if not isinstance(data, dict):
             return
+        # Before version 2 the simulation worker stored event rows with the actual
+        # ROAS as the prediction. Those exact matches are not evidence of accuracy.
+        legacy = data.get("version", 1) < 2
+        dropped = 0
         with self._lock:
             self._records.clear()
+            self._seen.clear()
+            self._seen.extend(str(k) for k in data.get("seen", []))
             for d in data.get("records", []):
                 try:
-                    self._records.append(CalibrationRecord(
+                    rec = CalibrationRecord(
                         d["product"], float(d["predicted"]),
                         float(d["actual"]), float(d.get("ts", 0.0)),
-                    ))
+                        str(d.get("key") or ""),
+                    )
                 except Exception:
                     continue
-            self.total_paired = int(data.get("total_paired", len(self._records)))
+                if legacy and rec.predicted == rec.actual:
+                    dropped += 1
+                    continue
+                self._append(rec)
+            total = int(data.get("total_paired", len(self._records) + dropped))
+            # Evicted copies of those rows are in the old total too: start it again.
+            self.total_paired = len(self._records) if dropped else total
+        if dropped:
+            _log.warning("calibration_self_comparisons_dropped count=%d", dropped)
 
     def persist(self) -> bool:
         return save_json_atomic(_CALIBRATION_PATH, self.snapshot())

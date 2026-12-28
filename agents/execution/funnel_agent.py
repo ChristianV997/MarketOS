@@ -7,6 +7,6 @@ class FunnelAgent:
             "pod_id": pod.id,
             "url": f"/funnel/{pod.id}",
             "product": pod.product,
-            "headline": f"Get {pod.product} — Limited Time Offer",
+            "headline": f"Meet the {pod.product}",
             "platform": pod.platform,
         }

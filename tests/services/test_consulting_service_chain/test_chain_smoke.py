@@ -220,14 +220,18 @@ def test_full_chain_composes_under_one_workspace_identity(local_authorities, glo
 
 
 def _build_offer_and_engagement_fingerprints(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        return _build_fingerprints(tmp_path_factory, monkeypatch)
+
+
+def _build_fingerprints(tmp_path_factory, monkeypatch):
     """Runs the offer + engagement + economics stages from scratch against
     a brand-new, independent set of registries and returns their
     fingerprints. Used to prove the chain's output is deterministic across
     two fully independent runs, not just within one shared fixture."""
     tmp_path = tmp_path_factory.mktemp("chain-determinism")
-    import backend.core.persistence as persistence_module
-
-    persistence_module.STATE_DIR = str(tmp_path / "state")
+    # Restored afterwards: a later test must not write into this directory.
+    monkeypatch.setattr(persistence, "STATE_DIR", str(tmp_path / "state"))
     workspace_registry = WorkspaceRegistry(str(tmp_path / "workspaces.json"))
     workspace = workspace_registry.register(
         ClientWorkspace(

@@ -15,7 +15,8 @@ a typing mistake.
 
 adopt-settings copies budget ceilings and allowed integrations saved under an old
 workspace name (state/workspaces.json) to a workspace of this database. Live mode
-is never copied, and the old entry is kept.
+is never copied, and the old entry is kept. It refuses a name that several old
+entries share (pass the entry's id instead) and settings of the other workspace type.
 """
 from __future__ import annotations
 
@@ -23,6 +24,7 @@ import argparse
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -36,7 +38,13 @@ from backend.deployment.identity_wiring import (  # noqa: E402
 )
 from backend.identity.errors import IdentityFoundationError  # noqa: E402
 from backend.deployment.migrations import MigrationError, apply_migrations, pending_migrations, rollback_last  # noqa: E402
-from backend.identity.repository import WORKSPACE_TYPES, PostgresWorkspaceRepository, new_workspace_id  # noqa: E402
+from backend.identity.repository import (  # noqa: E402
+    CLIENT_TYPE,
+    OWNER_TYPE,
+    WORKSPACE_TYPES,
+    PostgresWorkspaceRepository,
+    new_workspace_id,
+)
 from backend.identity.roles import ROLES  # noqa: E402
 
 
@@ -67,36 +75,68 @@ def _parser() -> argparse.ArgumentParser:
 _ADOPTED = ("owner_label", "allowed_integrations", "budget_ceiling_monthly", "budget_ceiling_per_experiment")
 
 
+def _settings_kind(row: dict) -> str | None:
+    """Whose settings an old entry holds, or None when its labels don't say."""
+    if CLIENT_TYPE in (row.get("workspace_type"), row.get("mode")):
+        return CLIENT_TYPE
+    return OWNER_TYPE if row.get("workspace_type") == OWNER_TYPE else None
+
+
+def _plan_adoption(entries: dict[str, dict], workspace_id: str, workspace_type: str, source: str) -> tuple[dict, dict]:
+    """The values to copy and the old entry they come from. Raises ``ValueError`` with the reason to refuse."""
+    from backend.workspaces.client_workspace import ClientWorkspace
+
+    if source in entries:
+        found = [source]
+    else:
+        found = [key for key, row in entries.items() if row.get("name") == source and key != workspace_id]
+    if len(found) > 1:
+        raise ValueError("ambiguous_legacy_name")
+    if not found or found[0] == workspace_id:
+        raise ValueError("unknown_legacy_settings")
+    old = entries[found[0]]
+    if _settings_kind(old) not in (None, workspace_type):
+        raise ValueError("workspace_type_mismatch")
+    current, default = entries.get(workspace_id, {}), ClientWorkspace(workspace_id=workspace_id)
+    if current.get("live_mode_enabled"):  # a new ceiling could complete its live checklist
+        raise ValueError("workspace_is_live")
+    settings = {name: getattr(ClientWorkspace.from_dict(old), name) for name in _ADOPTED}
+    if any(current.get(name, getattr(default, name)) not in (getattr(default, name), value) for name, value in settings.items()):
+        raise ValueError("workspace_already_has_settings")
+    return settings, {"workspace_id": found[0], "live_mode_enabled": bool(old.get("live_mode_enabled"))}
+
+
 def _adopt_settings(repository: PostgresWorkspaceRepository, workspace_id: str, source: str, *, apply: bool) -> tuple[int, dict]:
+    from backend.core.persistence import load_json, update_json
     from backend.workspaces.client_workspace import ClientWorkspace
     from backend.workspaces.registry import get_workspace_registry
 
     workspace_type = repository.workspace_type(workspace_id)
     if workspace_type is None:
         return 1, {"error": "unknown_workspace"}
-    registry = get_workspace_registry()
-    old = registry.get(source) or registry.by_name(source)
-    if old is None or old.workspace_id == workspace_id:
-        return 1, {"error": "unknown_legacy_settings"}
-    if repository.workspace_type(old.workspace_id) is not None:
+    path = get_workspace_registry()._path
+    planned = _plan_adoption(load_json(path, default={}) or {}, workspace_id, workspace_type, source)
+    settings, old = planned
+    if repository.workspace_type(old["workspace_id"]) is not None:
         return 1, {"error": "source_is_a_current_workspace"}
-    default = ClientWorkspace(
-        workspace_id=workspace_id, name=workspace_id, workspace_type=workspace_type,
-        mode="client_service" if workspace_type == "client_service" else "internal_own_store")
-    current = registry.get(workspace_id) or default
-    if current.live_mode_enabled:  # a new ceiling could complete its live checklist
-        return 1, {"error": "workspace_is_live"}
-    settings = {name: getattr(old, name) for name in _ADOPTED}
-    if any(getattr(current, name) not in (getattr(default, name), value) for name, value in settings.items()):
-        return 1, {"error": "workspace_already_has_settings"}
-    report = {"workspace_id": workspace_id, "from": old.workspace_id, "settings": settings,
-              "live_mode_copied": False, "legacy_live_mode_enabled": old.live_mode_enabled}
+    report = {"workspace_id": workspace_id, "from": old["workspace_id"], "settings": settings,
+              "live_mode_copied": False, "legacy_live_mode_enabled": old["live_mode_enabled"]}
     if not apply:
         return 0, {"dry_run": True, **report}
-    for name, value in settings.items():
-        setattr(current, name, value)
-    registry.update(current)
-    if registry.get(workspace_id) != current:
+
+    def change(entries: dict[str, dict]) -> bool:
+        # Checked again under the file lock: another process may have changed either entry since the plan.
+        if _plan_adoption(entries, workspace_id, workspace_type, source) != planned:
+            raise ValueError("settings_changed_meanwhile")
+        row = entries.setdefault(workspace_id, ClientWorkspace(
+            workspace_id=workspace_id, name=workspace_id, workspace_type=workspace_type,
+            mode="client_service" if workspace_type == CLIENT_TYPE else "internal_own_store").to_dict())
+        row.update(settings, updated_at=time.time())
+        return True
+
+    try:
+        update_json(path, change)
+    except OSError:  # includes a lock that stays taken
         return 1, {"error": "settings_not_saved"}
     return 0, {"adopted": True, **report}
 
