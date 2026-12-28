@@ -8,6 +8,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { proposalRequestRefusal } from "./helpers/proposal-contract.mjs";
+
 const chromeBin = [
   "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
   "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
@@ -85,6 +87,7 @@ async function waitFor(fn, label, timeoutMs = 20_000) {
 function startFlagshipBackend() {
   let reportMode = "live_blocked_unknown";
   let serverPort = 0;
+  let proposalRequests = 0;
 
   const createServer = (portToBind) => {
     const readJsonBody = (req) => new Promise((resolve) => {
@@ -173,23 +176,17 @@ function startFlagshipBackend() {
         });
       }
       if (url.pathname === "/api/consulting-research/proposal-draft" && req.method === "POST") {
+        proposalRequests += 1;
         const body = await readJsonBody(req);
-        if (!body || body.request_version !== "consulting-proposal-draft-request-v1" || !body.client_objective) {
-          return json(422, { detail: "invalid_research_request" });
-        }
-        if (body.research && typeof body.research === "object") {
-          const allowed = new Set(["query", "candidate_id", "geography", "language", "category", "buyer_context", "economics"]);
-          if (Object.keys(body.research).some((k) => !allowed.has(k))) {
-            return json(422, { detail: "invalid_research_request" });
-          }
-        }
         const selectedClient = String(req.headers["x-marketos-workspace"] ?? "").trim();
         if (!selectedClient || !/^[A-Za-z0-9._:-]{1,128}$/.test(selectedClient)) {
           return json(400, { detail: { code: "workspace_selection_required" } });
         }
+        const refusal = proposalRequestRefusal(body);
+        if (refusal) return json(422, { detail: refusal });
         return json(200, {
           draft: {
-            status: "draft",
+            status: "blocked",
             workspace_id: selectedClient,
             missing_information: ["research: missing_supplier_quote"],
           },
@@ -272,6 +269,7 @@ function startFlagshipBackend() {
       activeServer = await createServer(serverPort);
     },
     setReportMode(mode) { reportMode = mode; },
+    proposalRequests: () => proposalRequests,
     async close() {
       if (activeServer) {
         await new Promise((done) => { activeServer.closeAllConnections?.(); activeServer.close(() => done()); });
@@ -410,21 +408,30 @@ test("Flagship operator journeys in Headless Chrome (consulting research, opport
   })()`), "blocked report with undated unknown manual row (not conflict/stale) and observed live_readonly supplier row");
   await cdp.eval(`[...document.querySelectorAll("button")].find(b => (b.textContent || "").includes("Review stored opportunity")).click()`);
   await waitFor(() => cdp.eval(`(document.body?.innerText || "").includes("requires_review")`), "opportunity review response");
-  // Missing X-MarketOS-Workspace returns honest 400 workspace_selection_required copy.
-  await cdp.eval(`(() => {
-    const obj = document.querySelector('input[placeholder*="Validate demand"]');
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(obj, "Validate Desk Clamp");
-    obj.dispatchEvent(new Event("input", { bubbles: true }));
-    [...document.querySelectorAll("button")].find(b => (b.textContent || "").includes("Generate proposal draft")).click();
+  // The browser holds back a proposal form with required fields still empty.
+  const fillProposal = (fields) => cdp.eval(`(() => {
+    const form = document.querySelector('form[aria-labelledby="proposal-draft-heading"]');
+    for (const [label, value] of Object.entries(${JSON.stringify(fields)})) {
+      const input = [...form.querySelectorAll("label")].find((l) => l.textContent.trim() === label).querySelector("input");
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, value);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    }
   })()`);
-  await waitFor(() => cdp.eval(`(document.body?.innerText || "").includes("X-MarketOS-Workspace") && (document.body?.innerText || "").includes("HTTP 400")`), "400 workspace_selection_required copy");
-  // Supplying client membership selector + subject (no request_version) succeeds with { draft, research, review }.
-  await cdp.eval(`(() => {
-    const sel = document.querySelector('input[placeholder="client-alpha"]');
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(sel, "client-alpha");
-    sel.dispatchEvent(new Event("input", { bubbles: true }));
-    [...document.querySelectorAll("button")].find(b => (b.textContent || "").includes("Generate proposal draft")).click();
-  })()`);
+  const generateProposal = () => cdp.eval(`[...document.querySelectorAll("button")].find(b => (b.textContent || "").includes("Generate proposal draft")).click()`);
+  await fillProposal({ "Client objective": "Validate Desk Clamp" });
+  await generateProposal();
+  await sleep(150);
+  assert.equal(backend.proposalRequests(), 0, "an incomplete proposal form sends nothing");
+  // With every field the backend needs, it answers with { draft, research, review }.
+  await fillProposal({
+    "Client workspace (X-MarketOS-Workspace)": "ws_client",
+    "Client id": "client-alpha",
+    "Client geography": "Mexico",
+    "Proposal language": "es-MX",
+    Scope: "Product research and evidence-gap review.",
+  });
+  await cdp.eval(`[...document.querySelectorAll("label")].find((l) => l.textContent.trim() === "Diagnostic Audit").querySelector("input").click()`);
+  await generateProposal();
   await waitFor(() => cdp.eval(`(document.body?.innerText || "").includes("missing_supplier_quote") && (document.body?.innerText || "").includes("\\"human_approved\\": false")`), "proposal draft response");
   backend.setReportMode("not_found_stored");
   await cdp.eval(`[...document.querySelectorAll("button")].find(b => (b.textContent || "").includes("Request live report")).click()`);

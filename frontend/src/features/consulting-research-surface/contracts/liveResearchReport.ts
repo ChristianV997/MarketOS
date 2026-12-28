@@ -78,16 +78,35 @@ export interface StoredResearchSubjectV1 {
   economics?: Record<string, unknown>;
 }
 
-/** Exact request contract accepted by `POST /api/consulting-research/proposal-draft`. */
+/** Offer ids and names from `services/consulting_offers`; the server refuses any other id. */
+export const CONSULTING_OFFERS = [
+  { id: "diagnostic-audit", name: "Diagnostic Audit" },
+  { id: "market-research-sprint", name: "Market-Research Sprint" },
+  { id: "unit-service-economics", name: "Unit and Service Economics" },
+  { id: "supplier-logistics-feasibility", name: "Supplier and Logistics Feasibility" },
+  { id: "marketing-publicity-strategy", name: "Marketing and Publicity Strategy" },
+  { id: "full-commercial-assessment", name: "Full Commercial Assessment" },
+] as const;
+
+export const PROPOSAL_CURRENCIES = ["CAD", "EUR", "GBP", "MXN", "USD"] as const;
+
+const CLIENT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+/**
+ * Exact request contract accepted by `POST /api/consulting-research/proposal-draft`.
+ * `geography` and `language` describe the client's proposal. The ones inside
+ * `research` are exact-match filters on stored evidence, so the two can differ.
+ */
 export interface ConsultingProposalDraftRequestV1 {
   request_version: typeof LIVE_PROPOSAL_DRAFT_REQUEST_VERSION;
+  client_id: string;
   client_objective: string;
-  geography?: string | null;
-  language?: string | null;
-  scope?: string | null;
-  offering_kind?: string | null;
-  selected_offer_ids?: string[];
-  pricing_currency?: string | null;
+  geography: string;
+  language: string;
+  scope: string;
+  selected_offer_ids: string[];
+  pricing_currency: string;
+  offering_kind?: string;
   research?: StoredResearchSubjectV1 | null;
   economics?: Record<string, unknown>;
   missing_information?: string[];
@@ -144,6 +163,51 @@ export function buildLiveResearchRequest(input: {
     language: input.language?.trim() || null,
     buyer_context: input.buyer_context?.trim() || null,
     candidate_id: input.candidate_id?.trim() || null,
+  };
+}
+
+/** Builds the proposal request, or says which required field the server would refuse. */
+export function buildProposalDraftRequest(input: {
+  clientId: string;
+  objective: string;
+  geography: string;
+  language: string;
+  scope: string;
+  offerIds: readonly string[];
+  currency: string;
+  research: StoredResearchSubjectV1 | null;
+}): { ok: true; request: ConsultingProposalDraftRequestV1 } | { ok: false; message: string } {
+  const clientId = input.clientId.trim();
+  if (!CLIENT_ID.test(clientId)) {
+    return { ok: false, message: "Enter a client id: letters, numbers, '.', '_' or '-', starting with a letter or number." };
+  }
+  const objective = input.objective.trim();
+  if (!objective) return { ok: false, message: "Enter a client objective first." };
+  const geography = input.geography.trim();
+  if (!geography) return { ok: false, message: "Enter the client geography." };
+  const language = input.language.trim();
+  if (!language) return { ok: false, message: "Enter the proposal language." };
+  const scope = input.scope.trim();
+  if (!scope) return { ok: false, message: "Enter the proposal scope." };
+  const currency = input.currency.trim().toUpperCase();
+  if (!PROPOSAL_CURRENCIES.some((item) => item === currency)) {
+    return { ok: false, message: `Pricing currency must be one of ${PROPOSAL_CURRENCIES.join(", ")}.` };
+  }
+  const offerIds = CONSULTING_OFFERS.map((offer) => offer.id).filter((id) => input.offerIds.includes(id));
+  if (!offerIds.length) return { ok: false, message: "Select at least one offer." };
+  return {
+    ok: true,
+    request: {
+      request_version: LIVE_PROPOSAL_DRAFT_REQUEST_VERSION,
+      client_id: clientId,
+      client_objective: objective,
+      geography,
+      language,
+      scope,
+      selected_offer_ids: offerIds,
+      pricing_currency: currency,
+      research: input.research,
+    },
   };
 }
 

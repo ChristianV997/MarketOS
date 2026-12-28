@@ -55,7 +55,6 @@ export async function fetchOwnerPortfolioPayload(options: PortfolioFetchOptions)
       method: "GET",
       headers,
       credentials: "same-origin",
-      mode: "same-origin",
       cache: "no-store",
       redirect: token ? "error" : "follow",
       signal: options.signal,

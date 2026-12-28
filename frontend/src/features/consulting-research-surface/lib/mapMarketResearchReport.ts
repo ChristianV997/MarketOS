@@ -15,7 +15,7 @@ export type MapMarketResearchResult =
 
 const OBSERVED_LIVE_STATUSES = new Set(["supplied", "fresh", "stale", "future", "conflict"]);
 
-function modeToClass(mode: unknown, status: unknown): EvidenceClass {
+function modeToClass(mode: unknown, status: unknown, fromServer: boolean): EvidenceClass {
   const statusRaw = String(status ?? "").toLowerCase();
   if (statusRaw === "missing" || statusRaw === "unavailable") return "unavailable";
   if (statusRaw === "fixture") return "fixture";
@@ -27,8 +27,8 @@ function modeToClass(mode: unknown, status: unknown): EvidenceClass {
   if (raw === "manual" || raw === "manual_import") return "manual";
   if (raw === "assumption" || raw === "assumed" || raw === "planning_assumption") return "assumed";
   if (raw === "observed" || raw === "public_observed") return "observed";
-  // Server-stored read-only evidence maps to observed only for recognized dated/conflict statuses.
-  if (raw === "live_readonly") return OBSERVED_LIVE_STATUSES.has(statusRaw) ? "observed" : "unavailable";
+  // Only a report the server just returned can claim stored read-only evidence. A local file cannot.
+  if (raw === "live_readonly") return fromServer && OBSERVED_LIVE_STATUSES.has(statusRaw) ? "observed" : "unavailable";
   if (raw === "live" || raw === "live_validated" || raw === "success") {
     return "unavailable";
   }
@@ -70,8 +70,14 @@ const SECTION_SOURCE: Record<SectionId, string> = {
  * Reshape an offline `market-research-service-v1` report into a
  * `consulting-research-surface-v1` packet. Does not score, fuse, or invent
  * evidence — only projects already-composed report fields for the UI.
+ *
+ * `fromServer` is for the authenticated live response only. Without it,
+ * `live_readonly` rows stay unavailable.
  */
-export function mapMarketResearchReport(raw: unknown): MapMarketResearchResult {
+export function mapMarketResearchReport(
+  raw: unknown,
+  { fromServer = false }: { fromServer?: boolean } = {},
+): MapMarketResearchResult {
   const report = record(raw);
   if (!report) return { ok: false, reason: "malformed_report" };
   if (String(report.report_version ?? "") !== MARKET_RESEARCH_REPORT_VERSION) {
@@ -128,7 +134,7 @@ export function mapMarketResearchReport(raw: unknown): MapMarketResearchResult {
         return {
           evidence_id: `${sectionId}-${String(row.pillar ?? "row")}-${index}`,
           title: String(row.pillar ?? sectionId),
-          evidence_class: modeToClass(row.evidence_mode, status),
+          evidence_class: modeToClass(row.evidence_mode, status, fromServer),
           summary,
           source_label: "market-research-service-v1",
           captured_at: row.observed_at == null || String(row.observed_at).trim() === ""
@@ -141,7 +147,7 @@ export function mapMarketResearchReport(raw: unknown): MapMarketResearchResult {
       : [{
         evidence_id: `${sectionId}-summary`,
         title: sectionId,
-        evidence_class: modeToClass(report.evidence_class, record(block)?.status ?? "supplied"),
+        evidence_class: modeToClass(report.evidence_class, record(block)?.status ?? "supplied", fromServer),
         summary: summarizeBlock(block),
         source_label: "market-research-service-v1",
         captured_at: null,

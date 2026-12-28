@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -179,6 +180,29 @@ def test_proposal_draft_carries_the_research_gaps_and_no_approval(client):
     assert not any(body["draft"]["authority"].values())
     assert body["review"] == {"status": "requires_review", "human_approved": False}
     assert "ws_a" not in json.dumps(body["draft"]), "the operator's own workspace never reaches the client's draft"
+
+
+def form_body():
+    """The exact request the operator page sends; its own test asserts the page produces this file."""
+    path = Path(__file__).parents[2] / "frontend/tests/fixtures/proposal-draft-request.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_the_operator_pages_proposal_request_is_accepted(client):
+    response = client.post(PROPOSAL, headers=CLIENT, json=form_body())
+    assert response.status_code == 200, response.text
+    assert response.json()["draft"]["workspace_id"] == "ws_client"
+    assert response.json()["research"]["candidate_id"] == "cand-1"
+
+
+@pytest.mark.parametrize("change,reason", [
+    ({"client_id": ""}, "invalid_client_id"), ({"client_objective": ""}, "invalid_client_objective"),
+    ({"geography": None}, "invalid_geography"), ({"language": None}, "invalid_language"),
+    ({"scope": None}, "invalid_scope"), ({"selected_offer_ids": []}, "invalid_selected_offer"),
+    ({"selected_offer_ids": ["other"]}, "invalid_selected_offer"), ({"pricing_currency": None}, "invalid_pricing_currency")])
+def test_the_fields_the_operator_page_requires_are_the_ones_the_route_refuses_without(client, change, reason):
+    response = client.post(PROPOSAL, headers=CLIENT, json={**form_body(), **change})
+    assert (response.status_code, response.json()["detail"]["reason"]) == (422, reason)
 
 
 def test_proposal_needs_the_operators_own_client_workspace(client, store):  # noqa: F811

@@ -243,7 +243,6 @@ async function postConsultingJson(options: {
       method: "POST",
       headers,
       credentials: "same-origin",
-      mode: "same-origin",
       redirect: "error",
       body: JSON.stringify(options.body),
       signal: options.signal,
