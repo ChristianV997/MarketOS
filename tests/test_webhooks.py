@@ -406,7 +406,15 @@ class TestShopifyWebhook:
             "line_items": [{"sku": "jade-roller", "quantity": 1}],
             "note_attributes": [{"name": "brand_id", "value": "beauty"},
                                 {"name": "utm_source", "value": "organic"}],
+            "financial_status": "paid",
+            "cancelled_at": None,
         }
+
+    def _send(self, client, payload, topic):
+        body = json.dumps(payload).encode()
+        return client.post("/webhooks/shopify", content=body,
+                           headers={"X-Shopify-Hmac-Sha256": _shopify_signature(body, "shpss_test_secret"),
+                                    "X-Shopify-Topic": topic})
 
     def test_missing_secret_returns_503(self, commerce, client, monkeypatch):
         monkeypatch.delenv("SHOPIFY_WEBHOOK_SECRET", raising=False)
@@ -442,3 +450,22 @@ class TestShopifyWebhook:
                                    "X-Shopify-Topic": "orders/updated"})
         assert resp.json().get("ignored") == "orders/updated"
         assert commerce.get_order("555") is None
+
+    @pytest.mark.parametrize("status", ["pending", "authorized", "partially_paid", "voided", "refunded", "", None])
+    def test_an_order_that_is_not_paid_is_never_open_for_the_supplier(self, commerce, client, status):
+        resp = self._send(client, {**self._order_payload(), "financial_status": status}, "orders/create")
+        assert resp.status_code == 200
+        assert resp.json()["ignored"] == "not_paid"
+        assert commerce.get_order("555") is None
+
+    def test_a_cancelled_order_is_not_ingested(self, commerce, client):
+        payload = {**self._order_payload(), "cancelled_at": "2026-12-28T00:00:00Z"}
+        assert self._send(client, payload, "orders/create").json()["ignored"] == "cancelled"
+        assert commerce.get_order("555") is None
+
+    def test_an_order_paid_later_is_ingested_once(self, commerce, client):
+        self._send(client, {**self._order_payload(), "financial_status": "pending"}, "orders/create")
+        assert self._send(client, self._order_payload(), "orders/paid").json()["is_new"] is True
+        assert commerce.get_order("555").amount == 24.50
+        assert self._send(client, self._order_payload(), "orders/paid").json()["duplicate"] is True
+        assert self._send(client, self._order_payload(), "orders/create").json()["duplicate"] is True

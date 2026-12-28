@@ -43,7 +43,8 @@ def test_a_shopify_test_order_is_stored_as_one(monkeypatch):
     monkeypatch.setattr(repo_module.order_repository, "mark_event_seen", lambda key, source="": None)
     client = TestClient(app)
     for order in ({"id": 1, "test": True}, {"id": 2}):
-        body = json.dumps({**order, "total_price": "10.00", "line_items": [{"sku": "p"}]}).encode()
+        body = json.dumps({**order, "financial_status": "paid", "total_price": "10.00",
+                           "line_items": [{"sku": "p"}]}).encode()
         signature = base64.b64encode(hmac.new(b"s3cret", body, hashlib.sha256).digest()).decode()
         response = client.post("/webhooks/shopify", content=body,
                                headers={"X-Shopify-Hmac-Sha256": signature, "X-Shopify-Topic": "orders/create"})
