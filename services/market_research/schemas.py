@@ -28,7 +28,8 @@ DEFAULT_OFFERING_KIND = "unknown"
 EVIDENCE_STATUSES = ("supplied", "missing", "stale", "future", "conflict")
 
 FIXTURE_LIKE_EVIDENCE_MODES = frozenset({"fixture", "fixture_demo", "manual_import", "manual"})
-LIVE_EVIDENCE_MODES = frozenset({"observed", "live_readonly", "verified", "sanitized_report"})
+# Only these make a supplied observation an observed fact. A sanitized report is an import, not a live read.
+LIVE_EVIDENCE_MODES = frozenset({"observed", "live_readonly", "verified"})
 
 
 @dataclass(frozen=True)
@@ -131,7 +132,7 @@ class MarketResearchResult:
     read_only: bool = True
     network_calls: bool = False
     mutated: bool = False
-    status: str = "ready_for_client_service"
+    status: str = "blocked"  # the builder raises it only when nothing blocks the report
     generated_at: float = field(default_factory=time.time)
     disclaimer: str = (
         "This report is offline validation guidance composed from the evidence supplied. "

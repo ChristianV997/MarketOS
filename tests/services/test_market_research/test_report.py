@@ -238,10 +238,13 @@ def test_conflicting_evidence_is_surfaced_via_the_conflict_fixture():
 
 
 def test_assumptions_and_observed_facts_are_kept_distinct():
-    result = build_market_research_report(_request(marketplace_report=_MARKETPLACE, supplier_report=_SUPPLIER, consumer_report=_CONSUMER))
+    marketplace = {**_MARKETPLACE, "evidence_mode": "live_readonly"}
+    result = build_market_research_report(_request(marketplace_report=marketplace, supplier_report=_SUPPLIER, consumer_report=_CONSUMER))
     assert "shipping_cost_missing" in result.assumptions
     assert "ebay" in result.observed_facts or "amazon" in result.observed_facts
     assert set(result.assumptions).isdisjoint(result.observed_facts)
+    # A sanitized report is an import: what it lists is not an observed fact.
+    assert any(item.startswith("unverified (sanitized_report): ") for item in result.assumptions)
 
 
 def test_one_prioritized_next_action_is_always_a_single_string():
@@ -691,7 +694,8 @@ def test_candidate_bound_product_validation_is_preserved():
     row = next(item for item in result.evidence_matrix if item.pillar == "product_validation")
     assert row.status == "supplied"
     assert "product_validation_candidate_binding_unavailable" not in result.blockers
-    assert "selected_risk" in result.observed_facts
+    assert "unverified (sanitized_report): selected_risk" in result.assumptions
+    assert "selected_risk" not in result.observed_facts
     assert "selected_question" in result.assumptions
 
 
