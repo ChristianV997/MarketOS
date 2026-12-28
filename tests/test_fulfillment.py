@@ -415,19 +415,22 @@ class TestRefundDuringABatch:
         assert (event, data["reason"], data["supplier_order_id"]) == (
             "step_failed", "order_changed_while_placing", "so_order_1")
 
-    def test_an_order_another_process_placed_meanwhile_is_not_reported(self, setup, supplier, monkeypatch, caplog):
+    @pytest.mark.parametrize("other_id, status", [("so_order_1", "placed"), ("so_other", "placed_after_change")])
+    def test_an_order_another_process_placed_meanwhile_is_reported_only_if_sent_twice(
+            self, setup, supplier, monkeypatch, caplog, other_id, status):
         from backend.commerce.fulfillment import process_new_orders
         _, _, order_repo = setup
         place = supplier.place_order
 
         def place_twice(order):
-            order_repo.update_fulfillment(order["order_id"], "PLACED", supplier_order_id="so_same")
+            if order["order_id"] == "order_1":
+                order_repo.update_fulfillment("order_1", "PLACED", supplier_order_id=other_id)
             return place(order)
 
         supplier.refund_when_placing = ("none", "none")
         monkeypatch.setattr(supplier, "place_order", place_twice)
-        assert [r["status"] for r in process_new_orders()["results"]] == ["placed", "placed"]
-        assert "changed_order" not in caplog.text
+        assert [r["status"] for r in process_new_orders()["results"]] == [status, "placed"]
+        assert ("so_order_1" in caplog.text) == (status != "placed")
 
     def test_a_state_that_cannot_be_saved_leaves_no_stuck_workflow(self, setup, supplier, monkeypatch):
         from backend.commerce.fulfillment import process_new_orders

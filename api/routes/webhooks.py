@@ -179,10 +179,17 @@ def _handle_stripe_order_event(event_type: str, event: dict, event_id: str) -> d
 
     from backend.commerce.orders import ingest_order, reverse_order
     from backend.data.repositories.order_repository import order_repository
+    reversal_key = _early_reversal_key(payload["payment_intent_id"])
+    # Recorded as refunded from the start, so no batch can pick it up in between.
+    payload["already_refunded"] = order_repository.event_already_seen(reversal_key)
     result = ingest_order("stripe", payload)
     if result.get("status") != "ok":
         raise RuntimeError(f"ingest_order_failed: {result.get('error')}")
-    if order_repository.event_already_seen(_early_reversal_key(payload["payment_intent_id"])):
+    # Checked again: the refund may have arrived since. This also books it in the ledger.
+    if order_repository.event_already_seen(reversal_key):
+        stored = order_repository.get_order(payload["order_id"])
+        if stored is None or not stored.side_effects_done:
+            raise RuntimeError("order_revenue_not_recorded")  # the refund alone would leave it negative
         reverse_order(payload["order_id"], reason="reversed_before_order")
     return result
 

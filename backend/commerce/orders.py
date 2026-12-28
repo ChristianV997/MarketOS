@@ -61,6 +61,8 @@ def ingest_order(source: str, payload: dict[str, Any]) -> dict[str, Any]:
           "payment_intent_id": str (optional, Stripe only — needed to map a
                                      later refund/dispute event back to this
                                      order; see reverse_order()),
+          "already_refunded": bool (optional) — record it as REFUNDED, never
+                                     open for placement,
         }
 
     Returns {status, order_id, is_new} on success, or {status: "error", ...}
@@ -106,6 +108,7 @@ def ingest_order(source: str, payload: dict[str, Any]) -> dict[str, Any]:
             customer_id=customer_id,
             utm=dict(payload.get("utm") or {}),
             payment_intent_id=str(payload.get("payment_intent_id", "")),
+            fulfillment_status="REFUNDED" if payload.get("already_refunded") else "RECEIVED",
         )
         is_new = order_repository.record_order(order)
     except Exception as exc:

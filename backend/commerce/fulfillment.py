@@ -150,9 +150,10 @@ def _place_one_order(order: Any) -> dict[str, Any]:
         ):
             current = order_repository.get_order(order.order_id)
             state = current.fulfillment_status if current else "missing"
-            if state != "PLACED":  # PLACED: another process placed the same order, under the same id
-                # Refunded during the supplier call. The order row can't hold the
-                # supplier's id any more, so this is what a person cancels it from.
+            # Another process placing it at the same moment is fine if the supplier gave both the same id.
+            if state != "PLACED" or current.supplier_order_id != result["supplier_order_id"]:
+                # Refunded during the supplier call, or sent twice. The order row can't
+                # hold this id, so this is what a person cancels it from.
                 _log.error("supplier_order_placed_for_a_changed_order order=%s state=%s supplier=%s "
                            "supplier_order_id=%s", order.order_id, state, client.name,
                            result["supplier_order_id"])

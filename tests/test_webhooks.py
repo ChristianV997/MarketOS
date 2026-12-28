@@ -276,6 +276,28 @@ class TestStripeWebhook:
         assert order.fulfillment_status == "REFUNDED"
         assert self._ledger()["refund_cs_test_1"] == -order.amount
 
+    def test_an_order_refunded_early_is_never_open_to_a_batch(self, commerce, client, monkeypatch):
+        import backend.commerce.orders as orders_mod
+        self._refund(client, "evt_full", 1999, True)
+        with monkeypatch.context() as broken:  # the refund can't be booked yet: the event fails and is sent again
+            broken.setattr(orders_mod, "reverse_order", lambda *a, **k: (_ for _ in ()).throw(OSError("locked")))
+            with pytest.raises(AssertionError):
+                self._paid_order(client)
+        assert commerce.orders_by_status("RECEIVED") == []
+        self._paid_order(client)
+        assert sum(self._ledger().values()) == 0
+
+    def test_an_early_refund_is_not_booked_against_missing_revenue(self, commerce, client, monkeypatch):
+        import backend.commerce.orders as orders_mod
+        self._refund(client, "evt_full", 1999, True)
+        with monkeypatch.context() as broken:
+            broken.setattr(orders_mod, "_mirror_to_attribution",
+                           lambda *a: (_ for _ in ()).throw(OSError("locked")))
+            with pytest.raises(AssertionError):
+                self._paid_order(client)
+        self._paid_order(client)
+        assert len(self._ledger()) == 2 and sum(self._ledger().values()) == 0
+
     def test_an_order_recorded_while_its_refund_is_handled_is_still_stopped(self, commerce, client, monkeypatch):
         find, looked = commerce.get_order_by_payment_intent, []
 
