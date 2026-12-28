@@ -17,6 +17,7 @@ import json
 import logging
 import math
 import os
+import sys
 import time
 from pathlib import Path
 from typing import Any, Mapping
@@ -67,6 +68,17 @@ def _finite(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
+def _orchestrator_campaigns() -> dict:
+    """The running orchestrator's campaign registry. Under
+    `python -m orchestrator.main` that module is __main__, and importing it by
+    name would load a second copy that has no campaigns."""
+    main = sys.modules.get("__main__")
+    if getattr(getattr(main, "__spec__", None), "name", "") == "orchestrator.main":
+        return main._campaign_artifacts
+    from orchestrator.main import _campaign_artifacts
+    return _campaign_artifacts
+
+
 def _current_budgets() -> dict[str, float]:
     """campaign_id → daily budget.
 
@@ -86,8 +98,7 @@ def _current_budgets() -> dict[str, float]:
                 budgets[cid] = float(c.get("budget", 0.0))
 
     try:
-        from orchestrator.main import _campaign_artifacts
-        for cid, artifact in _campaign_artifacts.items():
+        for cid, artifact in _orchestrator_campaigns().items():
             if cid not in budgets:
                 budgets[cid] = float(artifact.budget)
     except Exception:
@@ -112,8 +123,7 @@ def _adgroup_ids() -> dict[str, str]:
     except Exception:
         pass
     try:
-        from orchestrator.main import _campaign_artifacts
-        for cid, artifact in _campaign_artifacts.items():
+        for cid, artifact in _orchestrator_campaigns().items():
             if artifact.adgroup_id:
                 out.setdefault(cid, artifact.adgroup_id)
     except Exception:

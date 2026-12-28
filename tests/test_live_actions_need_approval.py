@@ -62,10 +62,12 @@ def live_meta(monkeypatch):
         def api_update(self, params):
             sent.append(f"update {params}")
 
-        def api_create(self, **_kwargs):
+        def create_campaign(self, **_kwargs):
             sent.append("create")
 
-    for name in ("Campaign", "AdSet", "Ad"):
+        create_ad_set = create_ad = create_ad_creative = create_campaign
+
+    for name in ("Campaign", "AdSet", "AdAccount"):
         monkeypatch.setattr(meta_ads_client, name, Stub)
     monkeypatch.setattr(meta_ads_client, "_is_dry_run", lambda: False)
     monkeypatch.setattr(meta_ads_client, "_live", lambda: True)
