@@ -70,10 +70,7 @@ export default function Campaigns() {
             className="px-2 py-1.5 text-xs bg-white/[0.04] border border-white/[0.08] rounded-lg text-zinc-200"
           />
           <button
-            onClick={() => {
-              const product = launchProduct.trim();
-              confirmCampaignAction("launch", product, () => tikTokLaunch.mutate(product));
-            }}
+            onClick={() => confirmCampaignAction("launch", launchProduct.trim(), () => tikTokLaunch.mutate(launchProduct.trim()))}
             disabled={tikTokLaunch.isPending || !launchProduct.trim()}
             className="flex items-center gap-1.5 px-3 py-1.5 text-xs bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg transition-colors disabled:opacity-50"
           >

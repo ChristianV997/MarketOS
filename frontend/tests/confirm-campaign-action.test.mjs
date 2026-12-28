@@ -28,7 +28,7 @@ test("pause and hold stay one click", async () => {
 
 test("the campaigns screen sends both controls through the confirm step", async () => {
   const page = await readFile(new URL("../src/pages/Campaigns.tsx", import.meta.url), "utf8");
-  assert.match(page, /confirmCampaignAction\("launch", product, \(\) => tikTokLaunch\.mutate\(product\)\)/);
+  assert.match(page, /confirmCampaignAction\("launch", launchProduct\.trim\(\), \(\) => tikTokLaunch\.mutate\(/);
   assert.match(page, /confirmCampaignAction\(action, id, \(\) => override\.mutate\(\{ id, action \}\)\)/);
   assert.equal(page.match(/\.mutate\(/g).length, 2);
 });
