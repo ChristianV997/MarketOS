@@ -1248,6 +1248,15 @@ _PHASE_WORKERS: dict[Phase, list[Any]] = {
 }
 
 
+# Held while the checkpoint is unreadable. The execution cycle is the only worker that
+# changes backend.api._state, which a late restore replaces; the others can spend, and
+# their drawdown check would read the blank state. Everything else keeps running, so
+# stop-losses, metrics, alerts and paid orders do not wait for the file.
+_NEEDS_RESTORED_STATE = frozenset({
+    _run_execution_cycle, _run_commerce_cycle, _run_dropship_pipeline, _run_scaling,
+})
+
+
 # ── metrics collection ────────────────────────────────────────────────────────
 
 def _collect_metrics() -> dict[str, Any]:
@@ -1366,6 +1375,8 @@ def run() -> None:
                 break
 
             tick_count += 1
+            if _checkpoint_unreadable:
+                _restore_state(attempts=1)
             metrics = _collect_metrics()
             phase   = phase_controller.tick(metrics)
             alloc   = resource_allocator.describe(phase, TOTAL_BUDGET)
@@ -1401,7 +1412,10 @@ def run() -> None:
 
             _pause_ads_while_halted()  # first, so a stop does not wait for the workers
             for worker_fn in _PHASE_WORKERS.get(phase, []):
-                result = _with_retry(worker_fn)
+                if _checkpoint_unreadable and worker_fn in _NEEDS_RESTORED_STATE:
+                    result = {"status": "skipped", "reason": "checkpoint_unreadable"}
+                else:
+                    result = _with_retry(worker_fn)
                 _record_worker(worker_fn.__name__)
                 if result.get("status") not in ("ok", "skipped"):
                     _log.warning("worker_error worker=%s result=%s", worker_fn.__name__, result)
