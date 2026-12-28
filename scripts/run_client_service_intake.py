@@ -284,7 +284,10 @@ def run(
 
     workspace_name = str(raw.get("workspace_name") or client_id)
     registry = workspace_registry
-    workspace = registry.by_name(workspace_name)
+    try:
+        workspace = registry.by_name(workspace_name)
+    except ValueError as exc:
+        raise IntakeError(f"workspace {workspace_name!r} can't be selected by name: {exc}") from None
     if workspace is None:
         workspace = registry.register_if_absent(ClientWorkspace(name=workspace_name, workspace_type="client_service", dry_run_default=True))
     if workspace.workspace_type != "client_service":
