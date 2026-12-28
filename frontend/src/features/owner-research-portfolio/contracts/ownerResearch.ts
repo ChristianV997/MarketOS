@@ -14,9 +14,9 @@
  *    Product Opportunity Synthesis stays the ranking authority: this UI
  *    preserves backend order and never computes, blends or backfills a score.
  *
- * 2. PORTFOLIO read model - `owner-research-portfolio-v1`. NO backend route
- *    serves this contract on main. It is a typed adapter boundary: until a
- *    backend implements it the surface reports `unavailable`, never `0/3`.
+ * 2. PORTFOLIO read model - `owner-research-portfolio-v1`. Served by
+ *    `api/routes/owner_reports.py` from the workspace's stored research evidence.
+ *    A server without the route reads as `unavailable`, never `0/3`.
  */
 
 import type {
@@ -29,14 +29,14 @@ export type { EvidenceClass, EvidenceMode, PillarId };
 export { MAX_PROJECTION_CANDIDATES as MAX_RANKED_ROWS } from "../../first-phase-cockpit/contracts/firstPhaseEvidencePacket";
 
 // ---------------------------------------------------------------------------
-// Portfolio read-model contract (PROPOSED - not served by any route on main)
+// Portfolio read-model contract (served by api/routes/owner_reports.py)
 // ---------------------------------------------------------------------------
 
 export const OWNER_PORTFOLIO_SCHEMA_VERSION = "owner-research-portfolio-v1" as const;
 
 /**
- * Proposed read-only path. It does not exist on main; a 404/405/501 is surfaced
- * as `unavailable` (endpoint_not_available), not as an empty portfolio.
+ * Read-only path, operator sign-in required. A 404/405/501 is surfaced as
+ * `unavailable` (endpoint_not_available), not as an empty portfolio.
  */
 export const OWNER_PORTFOLIO_ENDPOINT = "/api/owner-research/portfolio" as const;
 

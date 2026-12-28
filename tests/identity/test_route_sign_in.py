@@ -29,7 +29,6 @@ PUBLIC = {
     "/api/setup/credentials/status": "setup before sign-in exists; booleans only",
     "/api/setup/instructions": "setup before sign-in exists; static text",
     "/api/setup/instructions/{service}": "setup before sign-in exists; static text",
-    "/api/service-delivery/workbench": "answers 'unavailable' unless the server bound a workspace",
 }
 
 

@@ -1,6 +1,6 @@
 # Owner performance dashboard (frontend slice)
 
-Status: implemented, contract-tested, adapter-tested, unavailable by default. The performance-report endpoint remains unmounted, and canonical events are not requested in the owner view until workspace access is server-bound.
+Status: implemented, contract-tested, adapter-tested, unavailable until the operator asks for it. The backend serves the report from `api/routes/owner_reports.py`; canonical events are not requested in the owner view.
 
 Pinned contract: PR #368 `owner-performance-report-v1` at `339f58e95f94b1f64d4afa7a978592196a221592`.
 Canonical endpoint: `GET /api/owner/performance` (consumed through `fetchOwnerPerformanceReport` and `useOwnerPerformance` without workspace selector).
@@ -21,7 +21,7 @@ Canonical endpoint: `GET /api/owner/performance` (consumed through `fetchOwnerPe
 - **States covered**:
   - `loading`: accessible loading status note.
   - `auth`: `role="alert"` notification when HTTP 401/403 is received, stating authentication is required.
-  - `unavailable`: fail-closed message stating `"Backend route GET /api/owner/performance is not yet mounted. Contract dependency: owner-performance-report-v1 (PR #368)."`.
+  - `unavailable`: fail-closed message stating `"The server has no owner performance report to show. It needs operator sign-in and a configured event source."`.
   - `empty`: accessible note `"No in-period lines. Empty is not zero revenue."`.
   - `stale`: cached report timestamp banner with note that data may be stale.
   - `error`: `role="alert"` for unrecoverable errors or contract rejection.
@@ -33,10 +33,10 @@ Canonical endpoint: `GET /api/owner/performance` (consumed through `fetchOwnerPe
 ## Canonical event activity
 The dashboard now contains an activity/freshness panel and a pure adapter for the existing `GET /api/events` response. The adapter uses a bounded first page (`limit=10`, `offset=0`), preserves each `event_id`, server response order, event `source`, read-only/advisory/dry-run qualifiers, and `authority_flags`, and labels freshness as applying only to that returned page. The current query service defaults to ascending event order, so offset 0 is the oldest page, not the newest activity. It adds no route, store, cursor, sorting, or financial calculation.
 
-The route is mounted, but `api/routes/canonical_events.py` accepts an optional `workspace_id` selector without a server-verified principal or owner-workspace check; `RequestContextMiddleware` only adds request correlation/read-only metadata. The owner dashboard therefore does not call `fetchEvents`/`useEventRecords` or send an unscoped request. Its panel honestly remains `unavailable` until the canonical route enforces caller-bound workspace access. The adapter distinguishes an empty configured page from source warnings/unavailability; source labels are never promoted to live validation, and fixture/manual labels remain explicit.
+The route is bound to the signed-in operator's workspace. The owner dashboard does not yet call `fetchEvents`/`useEventRecords` so its panel remains `unavailable`. The adapter distinguishes an empty configured page from source warnings/unavailability; source labels are never promoted to live validation, and fixture/manual labels remain explicit.
 
 ## Backend dependency
-`GET /api/owner/performance` is not yet mounted in the backend. The dashboard does not probe this absent route by default and remains in the `unavailable` phase. The reusable hook and adapter retain an explicit opt-in for the future mounted route, where they fail closed on 404/503, authentication errors, network failures, and contract violations. No fake or mock backend route is invented in production code.
+`GET /api/owner/performance` builds the report from the signed-in operator's canonical events (last 30 days, USD, unless `period_start`, `period_end` or `currency` say otherwise). It needs `MARKETOS_EVENT_READ_JSONL_PATH`; without a readable source it answers 503, never an empty report. `event_coverage` lists what was left out. The page still asks only when the operator clicks, and fails closed on 401/403, 404/503 and contract violations.
 
 ## Integration boundaries
 Do not edit `frontend/src/main.tsx`, `frontend/src/components/layout/Shell.tsx`, or `Sidebar` in this lane (owned by PR #370 / shell lanes). The dashboard exports `<OwnerPerformanceDashboard />` ready for mounting inside any view.

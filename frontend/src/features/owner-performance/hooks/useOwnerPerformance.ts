@@ -30,8 +30,7 @@ export function useOwnerPerformance(
   const query = useQuery<OwnerPerformanceReport, Error>({
     queryKey: ["owner-performance-report"],
     queryFn: ({ signal }) => fetchOwnerPerformanceReport(fetch, { signal }),
-    // The canonical backend route is not mounted on this branch. Live reads
-    // remain an explicit integration opt-in instead of probing a phantom URL.
+    // The operator starts the read; it answers 503 until sign-in and an event source are configured.
     enabled: options.enabled ?? false,
     retry: false,
     refetchOnWindowFocus: false,
@@ -104,7 +103,7 @@ export function useOwnerPerformance(
       phase: "unavailable",
       report: null,
       unavailableReason:
-        "Backend route GET /api/owner/performance is not yet mounted. Contract dependency: owner-performance-report-v1 (PR #368).",
+        "The server has no owner performance report to show. It needs operator sign-in and a configured event source.",
       isStale: false,
       isLoading: false,
       refetch: query.refetch,

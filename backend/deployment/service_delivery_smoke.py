@@ -479,6 +479,15 @@ def probe_service_delivery_workbench(
                     "reason": "rate_limited_ok",
                     "detail": "Rate limit middleware active and responding.",
                 }
+            elif exc.code in (401, 403, 503):
+                return {
+                    "mode": "http",
+                    "status": "unavailable",
+                    "status_code": exc.code,
+                    "url": url,
+                    "reason": "operator_sign_in_required",
+                    "detail": "The route answers signed-in operators only; 503 means sign-in is not configured.",
+                }
             return {
                 "mode": "http",
                 "status": "failed",
@@ -510,17 +519,14 @@ def probe_service_delivery_workbench(
     try:
         import importlib
         mod = importlib.import_module("api.routes.service_delivery_workbench")
-        workbench_fn = getattr(mod, "workbench", None)
-        if callable(workbench_fn):
-            result = workbench_fn()
-            availability = result.get("availability", result.get("live_endpoint_status", "available_read_only")) if isinstance(result, dict) else "unknown"
+        if callable(getattr(mod, "workbench", None)):
             return {
                 "mode": "in_process",
                 "status": "passed",
                 "status_code": 200,
                 "url": ENDPOINT_PATH,
                 "reason": "in_process_router_verified",
-                "live_endpoint_status": availability,
+                "live_endpoint_status": "unavailable",  # it answers signed-in operators only, and this probe is not one
                 "detail": "api.routes.service_delivery_workbench is installed and callable.",
             }
     except ModuleNotFoundError as exc:
