@@ -187,10 +187,11 @@ def _handle_stripe_order_event(event_type: str, event: dict, event_id: str) -> d
         raise RuntimeError(f"ingest_order_failed: {result.get('error')}")
     # Checked again: the refund may have arrived since. This also books it in the ledger.
     if order_repository.event_already_seen(reversal_key):
+        reverse_order(payload["order_id"], reason="reversed_before_order")
         stored = order_repository.get_order(payload["order_id"])
         if stored is None or not stored.side_effects_done:
-            raise RuntimeError("order_revenue_not_recorded")  # the refund alone would leave it negative
-        reverse_order(payload["order_id"], reason="reversed_before_order")
+            # The refund alone would leave revenue negative: have the event sent again.
+            raise RuntimeError("order_revenue_not_recorded")
     return result
 
 

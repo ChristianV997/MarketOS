@@ -298,6 +298,24 @@ class TestStripeWebhook:
         self._paid_order(client)
         assert len(self._ledger()) == 2 and sum(self._ledger().values()) == 0
 
+    def test_a_refund_during_the_save_stops_the_order_even_if_revenue_fails(self, commerce, client, monkeypatch):
+        import backend.commerce.orders as orders_mod
+        save = commerce.record_order
+
+        def refunded_just_before_saving(order):
+            self._refund(client, "evt_full", 1999, True)
+            return save(order)
+
+        with monkeypatch.context() as broken:
+            broken.setattr(commerce, "record_order", refunded_just_before_saving)
+            broken.setattr(orders_mod, "_mirror_to_attribution",
+                           lambda *a: (_ for _ in ()).throw(OSError("locked")))
+            with pytest.raises(AssertionError):
+                self._paid_order(client)
+        assert commerce.orders_by_status("RECEIVED") == []
+        self._paid_order(client)
+        assert len(self._ledger()) == 2 and sum(self._ledger().values()) == 0
+
     def test_an_order_recorded_while_its_refund_is_handled_is_still_stopped(self, commerce, client, monkeypatch):
         find, looked = commerce.get_order_by_payment_intent, []
 
