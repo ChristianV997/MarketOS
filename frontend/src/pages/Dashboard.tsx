@@ -208,7 +208,7 @@ export default function Dashboard() {
             <table className="w-full text-xs">
               <thead>
                 <tr className="text-zinc-600 border-b border-white/[0.04]">
-                  {["Variant","ROAS","CTR","CVR","Regime","Label"].map((h) => (
+                  {["Product","ROAS","CTR","CVR","Regime","Label"].map((h) => (
                     <th key={h} className="text-left px-4 py-2 font-medium">{h}</th>
                   ))}
                 </tr>
@@ -216,7 +216,7 @@ export default function Dashboard() {
               <tbody>
                 {decisions.slice(0, 15).map((d: Record<string, unknown>, i: number) => (
                   <tr key={i} className="border-b border-white/[0.03] hover:bg-white/[0.02] transition-colors">
-                    <td className="px-4 py-2 font-mono text-zinc-300">{String(d.variant ?? d.action ?? "—").slice(0, 18)}</td>
+                    <td className="px-4 py-2 font-mono text-zinc-300">{String(d.product || "—").slice(0, 18)}</td>
                     <td className={cn("px-4 py-2 font-mono", (d.roas as number) >= 1.2 ? "text-emerald-400" : "text-red-400")}>
                       {fmt(d.roas as number)}
                     </td>
