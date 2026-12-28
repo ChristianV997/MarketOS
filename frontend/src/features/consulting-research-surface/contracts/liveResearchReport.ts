@@ -20,10 +20,14 @@
 import { RESEARCH_SURFACE_VERSION } from "./researchSurface.ts";
 import { MARKET_RESEARCH_REPORT_VERSION } from "../lib/mapMarketResearchReport.ts";
 
-/** Proposed same-origin path. Absent (404/405/501) → `unavailable`, not success. */
+/** Same-origin authenticated routes served by `api/routes/consulting_research.py`. */
 export const LIVE_RESEARCH_REPORT_ENDPOINT = "/api/consulting-research/report" as const;
+export const LIVE_OPPORTUNITY_REVIEW_ENDPOINT = "/api/consulting-research/opportunity" as const;
+export const LIVE_PROPOSAL_DRAFT_ENDPOINT = "/api/consulting-research/proposal-draft" as const;
 
 export const LIVE_RESEARCH_REQUEST_VERSION = "consulting-live-research-request-v1" as const;
+export const LIVE_OPPORTUNITY_REVIEW_REQUEST_VERSION = "stored-opportunity-review-request-v1" as const;
+export const LIVE_PROPOSAL_DRAFT_REQUEST_VERSION = "consulting-proposal-draft-request-v1" as const;
 
 /** Bound the JSON body we are willing to parse from a live response. */
 export const MAX_LIVE_RESEARCH_RESPONSE_CHARS = 512 * 1024;
@@ -49,6 +53,45 @@ export interface LiveResearchReportRequestV1 {
   /** Free-text buyer context; never treated as credentials. */
   buyer_context?: string | null;
   candidate_id?: string | null;
+}
+
+/** Exact request contract accepted by `POST /api/consulting-research/opportunity`. */
+export interface StoredOpportunityReviewRequestV1 {
+  request_version: typeof LIVE_OPPORTUNITY_REVIEW_REQUEST_VERSION;
+  query: string;
+  candidate_id?: string | null;
+  geography?: string | null;
+  language?: string | null;
+  category?: string | null;
+  buyer_context?: string | null;
+  economics?: Record<string, unknown>;
+}
+
+/** Stored research subject selectors accepted inside proposal-draft `research` (no `request_version`). */
+export interface StoredResearchSubjectV1 {
+  query: string;
+  candidate_id?: string | null;
+  geography?: string | null;
+  language?: string | null;
+  category?: string | null;
+  buyer_context?: string | null;
+  economics?: Record<string, unknown>;
+}
+
+/** Exact request contract accepted by `POST /api/consulting-research/proposal-draft`. */
+export interface ConsultingProposalDraftRequestV1 {
+  request_version: typeof LIVE_PROPOSAL_DRAFT_REQUEST_VERSION;
+  client_objective: string;
+  geography?: string | null;
+  language?: string | null;
+  scope?: string | null;
+  offering_kind?: string | null;
+  selected_offer_ids?: string[];
+  pricing_currency?: string | null;
+  research?: StoredResearchSubjectV1 | null;
+  economics?: Record<string, unknown>;
+  missing_information?: string[];
+  assumptions?: string[];
 }
 
 export type LiveResearchTransportKind =
@@ -104,7 +147,11 @@ export function buildLiveResearchRequest(input: {
   };
 }
 
-export function liveResearchBoundaryCopy(kind: LiveResearchTransportKind, reason?: string | null): {
+export function liveResearchBoundaryCopy(
+  kind: LiveResearchTransportKind,
+  reason?: string | null,
+  endpointPath: string = LIVE_RESEARCH_REPORT_ENDPOINT,
+): {
   title: string;
   body: string;
 } {
@@ -131,14 +178,21 @@ export function liveResearchBoundaryCopy(kind: LiveResearchTransportKind, reason
       return {
         title: "Live research unavailable",
         body:
-          reason === "endpoint_not_available"
-            ? `No authenticated route serves ${LIVE_RESEARCH_REPORT_ENDPOINT} yet. Backend must expose a principal-gated Market Research report before this panel can show operational results.`
-            : "Live research is unavailable. Demo/fixture packets are not substituted automatically.",
+          reason === "no_stored_evidence"
+            ? "The authenticated route responded (404), but no stored market evidence exists for this query in your workspace yet. Store research evidence first; demo/fixture packets are not substituted."
+            : reason === "endpoint_not_available"
+              ? `No authenticated route serves ${endpointPath} yet. Backend must expose a principal-gated Market Research route before this panel can show operational results.`
+              : "Live research is unavailable. Demo/fixture packets are not substituted automatically.",
       };
     case "error":
       return {
         title: "Live research request failed",
-        body: "The request failed safely. Payload contents are not shown. Demo/fixture mode was not activated.",
+        body:
+          reason === "workspace_selection_required"
+            ? "Select one of your client memberships in X-MarketOS-Workspace before requesting a proposal draft (HTTP 400)."
+            : reason === "invalid_client_selector"
+              ? "Client membership selector must be 1–128 characters using letters, numbers, '.', '_', ':', or '-'."
+              : "The request failed safely. Payload contents are not shown. Demo/fixture mode was not activated.",
       };
     case "loading":
       return {

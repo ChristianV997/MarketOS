@@ -23,6 +23,8 @@ type PageMode = "review" | "loading" | "invalid";
 export function ApprovalLedgerReviewPage() {
   const fileInputId = useId();
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const generationRef = useRef(0);
+  const [epoch, setEpoch] = useState(0);
   const [source, setSource] = useState<LocalReportSource>("demo_fixture");
   const [packet, setPacket] = useState<unknown>(() => buildApprovalLedgerFixture());
   const [mode, setMode] = useState<PageMode>("review");
@@ -30,6 +32,8 @@ export function ApprovalLedgerReviewPage() {
   const [fileLabel, setFileLabel] = useState<string | null>(null);
 
   const useDemoFixture = useCallback(() => {
+    generationRef.current += 1;
+    setEpoch((value) => value + 1);
     setSource("demo_fixture");
     setPacket(buildApprovalLedgerFixture());
     setMode("review");
@@ -44,11 +48,13 @@ export function ApprovalLedgerReviewPage() {
 
   const onFileChosen = useCallback(async (file: File | undefined) => {
     if (!file) return;
+    const gen = ++generationRef.current;
     setMode("loading");
     setErrorMessage(null);
     setFileLabel(safeDisplayText(file.name, 120) || "local-report.json");
 
     const loaded = await readLocalApprovalLedgerFile(file);
+    if (gen !== generationRef.current) return;
     if (!loaded.ok) {
       setSource("local_file");
       setPacket(null);
@@ -163,6 +169,7 @@ export function ApprovalLedgerReviewPage() {
       </section>
 
       <ApprovalLedgerReview
+        key={epoch}
         packet={reviewPacket}
         loading={loading}
         errorMessage={reviewError}

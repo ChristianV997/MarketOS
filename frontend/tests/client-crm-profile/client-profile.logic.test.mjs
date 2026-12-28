@@ -180,7 +180,9 @@ test("tags: each entry is length-checked, credential-checked and limited", () =>
   assert.equal(validateTag("  Coffee   gear ", "Category"), null);
   const many = Array.from({ length: 11 }, (_, i) => `Category ${i}`);
   assert.equal(paths(productDraft({ categories: many })).includes("categories"), true);
-  assert.match(messageFor(productDraft({ categories: ["ok fine", "password: abc123"] }), "categories"), /"password: abc123": This looks like a password/);
+  const secretMsg = messageFor(productDraft({ categories: ["ok fine", "password: abc123"] }), "categories");
+  assert.match(secretMsg, /Category entry 2: This looks like a password/);
+  assert.doesNotMatch(secretMsg, /abc123/, "secret-shaped tags must never be echoed back");
 });
 
 test("prepareTags splits on commas/newlines, de-duplicates and is all-or-nothing", () => {
@@ -208,6 +210,7 @@ test("credential-shaped text is detected; ordinary business text is not", () => 
     "xoxb-1234567890-abcdefghij",
     "AKIAABCDEFGHIJKLMNOP",
     "Bearer abcdefghijklmnop.qrstuvw",
+    ["eyJ" + "hbGciOiJIUzI1NiJ9", "eyJ" + "zdWIiOiIxMjM0NTY3ODkwIn0", "sig12345678"].join("."),
     "password: hunter2",
     "api_key=abc123",
     "token = xyz",

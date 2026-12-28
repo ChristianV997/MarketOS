@@ -17,6 +17,7 @@ const CREDENTIAL_PATTERNS: readonly RegExp[] = [
   /\bEA[A-Za-z]{1,3}[A-Za-z0-9]{40,}/, // Meta/Facebook access tokens
   /\bbearer\s+[A-Za-z0-9._~+/-]{10,}/i,
   /\b(pass(word|wd)?|pwd|secret|token|api[_ -]?key|access[_ -]?key|client[_ -]?secret|2fa|otp)\b\s*[:=]\s*\S+/i,
+  /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/, // JWT tokens
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
   /\b[A-Za-z0-9_-]{32,}\b/, // long unbroken token-shaped run in a short free-text field
 ];

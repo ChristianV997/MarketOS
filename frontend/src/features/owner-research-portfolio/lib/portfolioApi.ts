@@ -32,20 +32,21 @@ export const MAX_PORTFOLIO_RESPONSE_CHARS = 1_000_000;
 
 const ABSENT_STATUSES = new Set([404, 405, 501]);
 
-export function buildPortfolioUrl(workspaceId: string, options: Pick<PortfolioFetchOptions, "baseUrl" | "endpoint"> = {}): string {
+export function buildPortfolioUrl(workspaceId: string | null, options: Pick<PortfolioFetchOptions, "baseUrl" | "endpoint"> = {}): string {
   const base = options.baseUrl ?? resolveApiBaseUrl();
   const path = joinApiPath(base, options.endpoint ?? OWNER_PORTFOLIO_ENDPOINT);
-  return `${path}?workspace_id=${encodeURIComponent(workspaceId)}`;
+  const trimmed = workspaceId?.trim();
+  return trimmed ? `${path}?workspace_id=${encodeURIComponent(trimmed)}` : path;
 }
 
 export async function fetchOwnerPortfolioPayload(options: PortfolioFetchOptions): Promise<PortfolioFetchResult> {
-  const workspaceId = options.workspaceId?.trim() ? options.workspaceId : null;
-  if (!workspaceId) return { kind: "unavailable", reason: "workspace_not_selected" };
+  const workspaceId = options.workspaceId?.trim() ? options.workspaceId.trim() : null;
+  const token = await readAuthToken();
+  if (!workspaceId && !token) return { kind: "unavailable", reason: "workspace_not_selected" };
 
   const fetchImpl = options.fetchImpl ?? (typeof fetch === "function" ? fetch : undefined);
   if (!fetchImpl) return { kind: "unavailable", reason: "fetch_unavailable" };
 
-  const token = await readAuthToken();
   const headers: Record<string, string> = { Accept: "application/json" };
   if (token) headers.Authorization = `Bearer ${token}`;
   let response: Response;
@@ -53,6 +54,9 @@ export async function fetchOwnerPortfolioPayload(options: PortfolioFetchOptions)
     response = await fetchImpl(buildPortfolioUrl(workspaceId, options), {
       method: "GET",
       headers,
+      credentials: "same-origin",
+      mode: "same-origin",
+      cache: "no-store",
       redirect: token ? "error" : "follow",
       signal: options.signal,
     });

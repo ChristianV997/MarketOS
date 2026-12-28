@@ -1,4 +1,5 @@
-import { useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { onAuthTokenProviderChange } from "../../../lib/authToken.ts";
 import {
   Bar,
   BarChart,
@@ -87,6 +88,13 @@ export function OwnerPerformanceDashboardView({
   const [showDemo, setShowDemo] = useState(false);
   const [selected, setSelected] = useState(0);
   const rowRefs = useRef<(HTMLTableRowElement | null)[]>([]);
+  // Never keep sticky demo mode after live data loads, fails on refresh, or session changes.
+  useEffect(() => {
+    if (phase === "loading" || phase === "ready" || phase === "empty" || phase === "error" || phase === "auth") {
+      setShowDemo(false);
+    }
+  }, [phase]);
+  useEffect(() => onAuthTokenProviderChange(() => setShowDemo(false)), []);
   const active = phase === "ready" && report ? report : showDemo && allowDemo ? DEMO_OBSERVED_REPORT : null;
   const contractError = useMemo(() => {
     if (!active) return null;
