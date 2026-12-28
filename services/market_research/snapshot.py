@@ -83,11 +83,15 @@ def build_report(workspace_id: str, subject: ResearchSubject, pillars: Mapping[s
     )).to_dict()
 
 
-def report_from_evidence(workspace_id: str, stored: StoredEvidence, *, now: datetime | None = None) -> dict:
+def verify_stored(workspace_id: str, stored: StoredEvidence) -> None:
     """Re-check stored rows before use: the version row, not the body, says whether evidence was granted."""
     if stored.workspace_id != workspace_id:
         raise ValueError("evidence belongs to another workspace")
     for item in stored.versions:
         allowed = frozenset({LIVE_MODE}) if item.evidence_mode == LIVE_MODE else IMPORT_MODES
         check_pillars(stored.subject, {item.pillar: stored.pillars[item.pillar]}, allowed)
+
+
+def report_from_evidence(workspace_id: str, stored: StoredEvidence, *, now: datetime | None = None) -> dict:
+    verify_stored(workspace_id, stored)
     return build_report(workspace_id, stored.subject, stored.pillars, now=now)

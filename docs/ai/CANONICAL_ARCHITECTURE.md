@@ -28,11 +28,16 @@ operator-gated in `api/ws.py` before `accept()`: identity comes only from the
 `bearer.` subprotocol, never from a query string or `Authorization` header.
 
 Route authorization: operator, event, intelligence and commerce-execution gates
-come from `backend.identity.http.require_workspace_permission`. This repository
-wires no token verifier or workspace repository, so every gated route answers 503
-until deployment wiring supplies both. Not every mutating route depends on a gate
-(for example the POSTs under `/api/governance` and `/api/operations`), so check the
-route before assuming it does.
+come from `backend.identity.http.require_workspace_permission`. The verifier,
+workspace repository and evidence store are installed by `backend/deployment/identity_wiring.py`; until that is
+configured (`docs/IDENTITY_DEPLOYMENT.md`) every gated route answers 503. The only ungated routes are the `PUBLIC`
+list in `tests/identity/test_route_sign_in.py`. PostgreSQL membership is the workspace authority; the JSON
+`WorkspaceRegistry` holds only service settings and is keyed by the verified workspace id.
+
+Research to proposal: `api/routes/consulting_research.py` serves the report, the opportunity review and the
+proposal draft from the workspace's evidence store (`docs/MARKET_EVIDENCE_STORE.md`). A review always needs a
+person; a draft binds to the operator's own client workspace and copies in only the research's open items. Owner
+performance and the research portfolio are in `api/routes/owner_reports.py`.
 
 Export & isolation contract: `evaluation.trustos.client_workspace_isolation` is
 the canonical export boundary for client-facing artifacts (`check_workspace_leakage`).

@@ -55,7 +55,10 @@ def service_workspace(access: WorkspaceAccess) -> ClientWorkspace:
 
     registry = get_workspace_registry()
     return registry.get(access.workspace_id) or registry.register(
-        ClientWorkspace(workspace_id=access.workspace_id, name=access.workspace_id, workspace_type="internal")
+        ClientWorkspace(
+            workspace_id=access.workspace_id, name=access.workspace_id, workspace_type=access.workspace_type,
+            mode="client_service" if access.workspace_type == "client_service" else "internal_own_store",
+        )
     )
 
 

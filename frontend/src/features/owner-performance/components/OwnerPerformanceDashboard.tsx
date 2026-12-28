@@ -153,7 +153,7 @@ export function OwnerPerformanceDashboardView({
       )}
       {phase === "unavailable" && (
         <StatusNote tone="unavailable">
-          Unavailable. {unavailableReason ?? "Backend route GET /api/owner/performance is not yet mounted. Contract dependency: owner-performance-report-v1 (PR #368)."}
+          Unavailable. {unavailableReason ?? "The server has no owner performance report to show. It needs operator sign-in and a configured event source."}
         </StatusNote>
       )}
       {phase === "empty" && <StatusNote tone="empty">No in-period lines. Empty is not zero revenue.</StatusNote>}

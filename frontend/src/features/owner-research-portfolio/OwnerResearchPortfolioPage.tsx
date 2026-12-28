@@ -78,9 +78,8 @@ function FixtureOwnerResearch({ onDraftResearch }: { onDraftResearch?: (request:
 }
 
 /**
- * Owner research page container. NOT mounted anywhere yet: routing, Sidebar and
- * Shell are intentionally untouched. To mount it, add a route element for this
- * default export (see docs/FRONTEND_OWNER_RESEARCH_PORTFOLIO.md).
+ * Owner research page container, mounted at `/operator/research` and `/research`
+ * (see docs/FRONTEND_OWNER_RESEARCH_PORTFOLIO.md).
  */
 export default function OwnerResearchPortfolioPage({
   workspaceId,

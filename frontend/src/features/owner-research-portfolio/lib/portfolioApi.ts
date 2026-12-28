@@ -1,5 +1,5 @@
 /**
- * Read-only browser client for the PROPOSED owner portfolio read model.
+ * Read-only browser client for the owner portfolio read model.
  *
  * - GET only; never sends a body, never mutates.
  * - API origin comes from `frontend/src/lib/apiBase.ts` (the sole authority);
@@ -9,6 +9,7 @@
  */
 
 import { joinApiPath, resolveApiBaseUrl } from "../../../lib/apiBase";
+import { readAuthToken } from "../../../lib/authToken";
 import { OWNER_PORTFOLIO_ENDPOINT } from "../contracts/ownerResearch";
 
 export type PortfolioFetchResult =
@@ -44,11 +45,15 @@ export async function fetchOwnerPortfolioPayload(options: PortfolioFetchOptions)
   const fetchImpl = options.fetchImpl ?? (typeof fetch === "function" ? fetch : undefined);
   if (!fetchImpl) return { kind: "unavailable", reason: "fetch_unavailable" };
 
+  const token = await readAuthToken();
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (token) headers.Authorization = `Bearer ${token}`;
   let response: Response;
   try {
     response = await fetchImpl(buildPortfolioUrl(workspaceId, options), {
       method: "GET",
-      headers: { Accept: "application/json" },
+      headers,
+      redirect: token ? "error" : "follow",
       signal: options.signal,
     });
   } catch (error) {
