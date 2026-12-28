@@ -1,3 +1,4 @@
+# ruff: noqa: F811 - pytest fixtures are imported and then named as parameters
 """Paid orders are not lost, and the profit that raises the ad cap is not overstated."""
 import json
 import sqlite3
