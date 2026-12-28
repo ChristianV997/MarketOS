@@ -402,10 +402,9 @@ def run_cycle(state):
     # backend.optimization.budget_scaling — AJO campaigns never appear in
     # campaign_metrics.jsonl (no record_metric() call site emits platform
     # "ajo"), and AJO's scale_campaign() takes a budget_multiplier with no
-    # absolute dollar figure exposed, so there's nothing to gate against
-    # backend.risk.gate the way TikTok/Meta spend is. Rather than force a
-    # fake dollar amount through the shared gate, this stays a separate,
-    # narrower decision path — but its actuation failures must be visible,
+    # absolute dollar figure exposed here, so scale_campaign() refuses the
+    # increase rather than put a fake amount through backend.risk.gate.
+    # This stays a separate, narrower decision path — but its actuation failures must be visible,
     # not silently swallowed (a failed pause here means a flagged-for-kill
     # campaign keeps spending with zero signal anywhere).
     _cycle_kill = {
