@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -201,21 +202,42 @@ def evaluate_alerts() -> list[dict]:
         _log.debug("alert_drawdown_check_failed error=%s", exc)
 
     # Persist fired alerts + cooldown state
-    if alerts:
-        try:
-            _ALERTS_PATH.parent.mkdir(parents=True, exist_ok=True)
-            with open(_ALERTS_PATH, "a") as f:
-                for a in alerts:
-                    f.write(json.dumps(a) + "\n")
-            for a in alerts:
-                _log.warning("ALERT [%s] %s", a["level"], a["message"])
-                if a["level"] == "error":
-                    _notify_critical(a)
-        except Exception as exc:
-            _log.error("alert_write_failed error=%s", exc)
+    _publish(alerts)
     save_json_atomic(_COOLDOWN_STATE, cooldowns)
 
     return alerts
+
+
+def raise_alert(key: str, message: str, **data: Any) -> None:
+    """Report one event that needs a person now, such as a paid order that failed.
+
+    Unlike the checks above it has no cooldown: call it once per event. It is logged
+    at once and sent to Slack/Telegram on a thread, so a webhook doesn't wait for
+    them. Never raises."""
+    _publish([{"key": key, "level": "error", "message": message, "ts": time.time(), **data}], wait=False)
+
+
+def _publish(alerts: list[dict], wait: bool = True) -> None:
+    if not alerts:
+        return
+    for a in alerts:
+        _log.warning("ALERT [%s] %s", a["level"], a["message"])
+    try:
+        _ALERTS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with open(_ALERTS_PATH, "a") as f:
+            for a in alerts:
+                f.write(json.dumps(a) + "\n")
+    except Exception as exc:
+        _log.error("alert_write_failed error=%s", exc)
+    for a in alerts:
+        if a["level"] == "error":
+            if wait:
+                _notify_critical(a)
+                continue
+            try:
+                threading.Thread(target=_notify_critical, args=(a,)).start()
+            except RuntimeError:  # no new threads while the process is shutting down
+                _notify_critical(a)
 
 
 def _notify_critical(alert: dict) -> None:
@@ -265,4 +287,4 @@ def alert_summary(lookback_hours: int = 24) -> dict[str, Any]:
     }
 
 
-__all__ = ["evaluate_alerts", "alert_summary"]
+__all__ = ["evaluate_alerts", "alert_summary", "raise_alert"]
