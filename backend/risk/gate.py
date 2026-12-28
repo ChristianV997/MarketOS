@@ -22,6 +22,8 @@ import logging
 import threading
 from typing import Any
 
+from backend.risk.live_grant import current_grant
+
 _log = logging.getLogger(__name__)
 
 # Live paths hold this from check_spend to record_spend, so two of them cannot
@@ -52,26 +54,47 @@ def _capital_context() -> tuple[float, float]:
 NOT_APPROVED = "live_action_not_approved"
 
 
-def live_action_approved() -> bool:
-    """No approval step exists yet, so no live ad launch or scale-up is approved.
+def live_action_approved(platform: str | None = None, daily_budget: float | None = None) -> bool:
+    """Whether the operator's grant (``backend.risk.live_grant``) covers this platform write.
 
-    Replace the body with a lookup that binds a recorded human approval to the
-    action. Do not turn it into a flag or an environment variable.
+    A caller that names no platform is never approved, so only writes that say where the money goes can pass.
+    A write that carries a budget must give it, and it must not exceed the grant's daily maximum.
+    Do not turn this into a flag or an environment variable.
     """
-    return False
+    if platform is None:
+        return False
+    grant = current_grant()
+    if grant is None or platform not in grant.platforms:
+        return False
+    if daily_budget is not None and not 0 < daily_budget <= grant.max_daily_budget:
+        return False
+    _log.warning("live_grant used platform=%s daily_budget=%s granted_by=%s", platform, daily_budget, grant.granted_by)
+    return True
 
 
-def require_live_approval() -> None:
+def spend_approved(total_today: float) -> bool:
+    """Whether the operator's grant covers this much recorded daily spend, on any platform.
+
+    The platform write still asks ``live_action_approved`` for its own platform.
+    """
+    grant = current_grant()
+    return grant is not None and total_today <= grant.max_daily_budget
+
+
+def require_live_approval(platform: str | None = None, daily_budget: float | None = None) -> None:
     """Call before any platform write that creates ads or raises a budget."""
-    if not live_action_approved():
+    if not live_action_approved(platform, daily_budget):
         raise RuntimeError(NOT_APPROVED)
 
 
 def check_spend(proposed_amount: float) -> dict[str, Any]:
-    """Gate a real-money launch or scale-up: the caps in check_caps, then
-    approval. Pausing and budget cuts do not come through here."""
+    """Gate a real-money launch or scale-up: the caps in check_caps, then the grant's
+    daily maximum across what has already been recorded today. The platform write
+    still asks for approval itself. Pausing and budget cuts do not come through here."""
     verdict = check_caps(proposed_amount)
-    if verdict["allowed"] and not live_action_approved():
+    if not verdict["allowed"]:
+        return verdict
+    if not spend_approved(_engine().today_spend() + verdict["adjusted_amount"]):
         _log.warning("risk_gate proposed=%.2f allowed=False reason=%s", proposed_amount, NOT_APPROVED)
         return {"allowed": False, "adjusted_amount": 0.0,
                 "reason": NOT_APPROVED, "triggered_cap": "approval"}

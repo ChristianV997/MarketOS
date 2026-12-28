@@ -95,11 +95,12 @@ def pytest_collection_modifyitems(config, items):
 def live_approved(monkeypatch):
     """Pretend a live action was approved, to test what happens after approval.
 
-    Nothing approves one today: backend.risk.gate.live_action_approved is False.
+    Nothing approves one without an operator's grant file, which tests never have.
     """
     from backend.risk import gate
 
-    monkeypatch.setattr(gate, "live_action_approved", lambda: True)
+    monkeypatch.setattr(gate, "live_action_approved", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(gate, "spend_approved", lambda *_args, **_kwargs: True)
 
 
 @pytest.fixture

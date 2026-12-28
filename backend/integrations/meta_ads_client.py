@@ -144,7 +144,7 @@ def create_campaign(name: str, objective: str = "OUTCOME_SALES",
         _log.info("meta_dry_run op=create_campaign")
         cid = _next_dry_id("dry_meta")
     else:
-        require_live_approval()
+        require_live_approval("meta")
         _ensure_api()
         obj = _call_with_guards("campaigns", lambda: _account().create_campaign(
             params={
@@ -217,7 +217,7 @@ def update_ad_set_budget(ad_set_id: str, new_budget: float, current_budget: floa
             ok = True
         else:
             _ensure_api()
-            if not live_action_approved():
+            if not live_action_approved("meta", new_budget):
                 # current_budget is our own record and can be stale, so a cut
                 # is only a cut if Meta's budget says so.
                 actual = _platform_daily_budget(ad_set_id)
@@ -252,7 +252,7 @@ def create_ad_set(campaign_id: str, name: str, daily_budget: float = 50.0,
         _log.info("meta_dry_run op=create_ad_set")
         asid = _next_dry_id("dry_meta")
     else:
-        require_live_approval()
+        require_live_approval("meta", daily_budget)
         _ensure_api()
         params = {
             "name": name,
@@ -303,7 +303,7 @@ def create_ad(ad_set_id: str, name: str, headline: str = "",
         _log.info("meta_dry_run op=create_ad")
         ad_id = _next_dry_id("dry_meta")
     else:
-        require_live_approval()
+        require_live_approval("meta")
         _ensure_api()
         creative = _call_with_guards("adcreatives", lambda: _account().create_ad_creative(
             params=_creative_params({"headline": headline, "body": body, "link_url": link_url}),
@@ -338,7 +338,7 @@ def create_ads_batch(ad_set_id: str, ads: list[dict]) -> list[str]:
                           headline=a.get("headline", ""), body=a.get("body", ""),
                           link_url=a.get("link_url", "")) for a in ads]
 
-    require_live_approval()
+    require_live_approval("meta")
     _ensure_api()
     def run_batch(label: str, queue: dict[int, tuple]) -> dict[int, str]:
         """Send {position: (create method, params)} as one request; {position: new id}."""
