@@ -185,13 +185,10 @@ def test_workbench_rejects_internal_fields(monkeypatch, tmp_path):
 
 @pytest.mark.anyio
 async def test_workbench_route_is_registered(monkeypatch):
-    from pathlib import Path
+    from backend import api as backend_api
 
     monkeypatch.delenv("MARKETOS_SERVICE_DELIVERY_PROJECTION", raising=False)
-    api_source = Path(__file__).resolve().parents[2] / "backend" / "api.py"
-    text = api_source.read_text(encoding="utf-8")
-    assert "api.routes.service_delivery_workbench" in text
-    assert "include_router(_service_delivery_workbench_router)" in text
+    assert "/api/service-delivery/workbench" in backend_api.app.openapi()["paths"]
     app = _app_with_workspace()
     response = await _http_request(app, "GET", "/api/service-delivery/workbench")
     assert response.status_code == 200

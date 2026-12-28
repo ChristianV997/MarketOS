@@ -11,7 +11,7 @@ import backend.learning.calibration as cal
 import backend.learning.calibration_log as cal_log
 import backend.regime.confidence as rc
 from backend.execution.loop import ENV
-from backend.core.state import SystemState
+from backend.core.state import SystemState, peak_capital
 
 STATE_PATH = "state/state.db"
 
@@ -26,6 +26,7 @@ def save(state, path=STATE_PATH):
             if is_configured():
                 payload = {
                     "capital": state.capital,
+                    "peak_capital": peak_capital(state),
                     "regime": state.regime,
                     "detected_regime": state.detected_regime,
                     "energy": state.energy,
@@ -40,6 +41,7 @@ def save(state, path=STATE_PATH):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     payload = {
         "capital": state.capital,
+        "peak_capital": peak_capital(state),
         "regime": state.regime,
         "detected_regime": state.detected_regime,
         "energy": state.energy,
@@ -71,6 +73,7 @@ def load(path=STATE_PATH, read_only=False):
 
     state = SystemState()
     state.capital = d.get("capital", 1000.0)
+    state._peak_capital = max(state.capital, d.get("peak_capital") or 0.0)
     state.regime = d.get("regime", "neutral")
     state.detected_regime = d.get("detected_regime", "unknown")
     state.energy = d.get("energy", {"fatigue": 0.1, "load": 0.2})

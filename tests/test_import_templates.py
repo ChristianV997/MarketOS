@@ -1,7 +1,8 @@
 from backend.discovery.import_templates import create_import_template
 
 
-def test_template_is_placeholder_and_safe():
+def test_template_is_placeholder_and_safe(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)  # the default output directory is relative to it
     item = create_import_template("supplier_catalog_csv")
     assert item.file_path.endswith("supplier_catalog_csv.csv")
     assert item.example_rows[0]["category"] == "PLACEHOLDER_CATEGORY"

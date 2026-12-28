@@ -364,6 +364,7 @@ def _run_budget_scaling() -> dict[str, Any]:
     Kills and cuts are applied and mirrored onto the in-memory campaign
     artifacts, so spend proration uses the reduced budgets. Increases are held
     for review, and a budget that was refused or failed is never mirrored.
+    Runs in every phase: a first campaign loses money long before SCALE.
     """
     from backend.optimization.budget_scaling import (
         apply_scaling_decisions, compute_scaling_decisions)
@@ -376,6 +377,9 @@ def _run_budget_scaling() -> dict[str, Any]:
             # A budget the platform did not accept is not the campaign's budget.
             if artifact is not None and d["campaign_id"] not in refused:
                 artifact.budget = d["new_budget"]
+    _alert_unpaused_kills(decisions, refused)
+    from backend.optimization.campaign_ranking import alert_unread_spend
+    alert_unread_spend()
     kills = sum(1 for d in decisions if d["action"] == "kill")
     ups   = sum(1 for d in decisions if d["action"] == "scale_up")
     if decisions:
@@ -384,6 +388,40 @@ def _run_budget_scaling() -> dict[str, Any]:
     return {"status": "ok", "decisions": len(decisions),
             "scale_up": ups, "kills": kills,
             "budget_change": result.get("budget_change", 0.0)}
+
+
+def _alert_unpaused_kills(decisions: list[dict], refused: set) -> None:
+    """A campaign the stop-loss gave up on but could not pause keeps spending."""
+    from backend.optimization import budget_actuator, campaign_ranking
+    running = campaign_ranking.running_campaigns()
+    unpaused = [d["campaign_id"] for d in decisions
+                if d.get("action") == "kill" and d.get("campaign_id") in running
+                and (not budget_actuator.live() or d["campaign_id"] in refused)]
+    if unpaused:
+        campaign_ranking._alert(f"stop-loss could not pause campaign(s) {', '.join(unpaused)}; "
+                                "pause them on the ad platform"
+                                + ("" if budget_actuator.live() else " (BUDGET_APPLY_LIVE is not true)"))
+
+
+_kill_switch_pause_limiter = RateLimiter(interval_s=float(os.getenv("KILL_SWITCH_PAUSE_INTERVAL_S", "60")))
+
+
+@worker_safe(rate_limiter=_kill_switch_pause_limiter)
+def _pause_ads_while_halted() -> dict[str, Any]:
+    """While the kill switch is on, however it was turned on (the API, the
+    KILL_SWITCH file or the environment), pause every running campaign."""
+    from core.risk.global_risk_engine import global_risk_engine
+    if not global_risk_engine.kill_switch_active:
+        return {"status": "skipped", "reason": "kill_switch_off"}
+    from backend.optimization import campaign_ranking
+    try:
+        outcome = campaign_ranking.pause_running_campaigns("kill switch")
+    except Exception as exc:
+        # The campaigns could not even be listed: ads may still be spending.
+        campaign_ranking._alert("the kill switch is on but the running campaigns could not be paused "
+                                f"({type(exc).__name__}); pause them on the ad platforms")
+        raise
+    return {"status": "ok", "paused": len(outcome["paused"]), "failed": len(outcome["failed"])}
 
 
 _ALERTING_MIN_INTERVAL_S = float(os.getenv("ALERTING_MIN_INTERVAL_S", "600"))
@@ -466,6 +504,17 @@ def _wait_for_next_tick() -> None:
 
 def _write_checkpoint(tick: int) -> None:
     """Best-effort periodic state save. Never raises out to the tick loop."""
+    if _checkpoint_unreadable:
+        _restore_state(attempts=1)
+    if _checkpoint_unreadable:
+        # Saving now would replace the history that could not be read.
+        _log.warning("orchestrator_checkpoint_skipped tick=%s unreadable=%s", tick, STATE_PATH)
+        try:
+            from backend.aws.heartbeat import push_heartbeat
+            push_heartbeat(node=_NODE_NAME)  # still alive: the standby must not take over
+        except Exception as exc:
+            _log.debug("heartbeat_push_skipped error=%s", exc)
+        return
     try:
         import backend.api as _api
         from backend.core.serializer import save
@@ -494,6 +543,34 @@ def _write_checkpoint(tick: int) -> None:
         _log.warning("orchestrator_checkpoint_failed tick=%s error=%s", tick, exc)
 
 
+_RESTORE_ATTEMPTS = 5
+_RESTORE_RETRY_S = 0.5
+# Set when a checkpoint exists but cannot be read; no checkpoint is written until it can.
+_checkpoint_unreadable = False
+
+
+def _restore_state(attempts: int = _RESTORE_ATTEMPTS) -> str:
+    """Adopt the saved state, retrying while another process holds the file."""
+    global _checkpoint_unreadable
+    for attempt in range(1, attempts + 1):
+        try:
+            import backend.api as _api
+            from backend.core.serializer import load
+
+            loaded = load(STATE_PATH)
+            if loaded:
+                _api._state = loaded
+            _checkpoint_unreadable = False
+            return "restored" if loaded else "none"
+        except Exception as exc:
+            if attempt == attempts:
+                _checkpoint_unreadable = True
+                _log.warning("orchestrator_checkpoint_restore_failed error=%s", exc)
+            else:
+                time.sleep(_RESTORE_RETRY_S)
+    return "none"
+
+
 def _restore_checkpoint() -> None:
     """Best-effort startup restore, plus a one-shot incomplete-workflow scan.
 
@@ -501,17 +578,7 @@ def _restore_checkpoint() -> None:
     already loaded state in this process (the common co-deployed case) —
     load() is idempotent and simply re-reads the same file.
     """
-    outcome = "none"
-    try:
-        import backend.api as _api
-        from backend.core.serializer import load
-
-        loaded = load(STATE_PATH)
-        if loaded:
-            _api._state = loaded
-            outcome = "restored"
-    except Exception as exc:
-        _log.warning("orchestrator_checkpoint_restore_failed error=%s", exc)
+    outcome = _restore_state()
     try:
         from backend.observability.metrics import checkpoint_recoveries_total
         checkpoint_recoveries_total.labels(outcome=outcome).inc()
@@ -599,13 +666,20 @@ def _run_execution_cycle() -> dict[str, Any]:
     # Import the module (not a destructured `from ... import _state`) so we
     # see the live current value and can publish the updated state back to
     # it — a destructured import captures a snapshot at import time.
+    cycle_failed = False
     try:
         import backend.api as _api
         with _api._lock:
             state = _api._state
-            updated = run_cycle(state)
+            try:
+                updated = run_cycle(state)
+            except Exception:
+                cycle_failed = True
+                raise
             _api._state = updated
     except Exception:
+        if cycle_failed:
+            raise  # worker_safe reports it; a blank-state rerun would report success
         updated = run_cycle(SystemState())
     return {
         "status":  "ok",
@@ -618,9 +692,7 @@ def _run_execution_cycle() -> dict[str, Any]:
 @worker_safe()
 def _run_feedback_collection() -> dict[str, Any]:
     """Classify recent content events, extract patterns, and update playbooks."""
-    from core.content.feedback import batch_classify
-    from core.content.patterns import extract_patterns, pattern_store
-    from core.content.playbook import generate_playbook, playbook_memory
+    from core.content.feedback_ledger import collect_feedback
     try:
         from backend.api import _state  # type: ignore[attr-defined]
         rows = list(_state.event_log.rows[-50:])
@@ -628,21 +700,13 @@ def _run_feedback_collection() -> dict[str, Any]:
         rows = []
     if not rows:
         return {"status": "skipped", "reason": "no_events"}
-    classified = batch_classify(rows)
-    winners = [e for e in classified if e.get("label") == "WINNER"]
-    if winners:
-        patterns = extract_patterns(winners)
-        pattern_store.update(patterns)
-        products = {e.get("product", "") for e in winners if e.get("product")}
-        for product in products:
-            product_events = [e for e in classified if e.get("product") == product]
-            try:
-                from core.system.phase_controller import phase_controller
-                phase = phase_controller.current.value
-            except Exception:
-                phase = "EXPLORE"
-            playbook_memory.upsert(generate_playbook(product, product_events, phase))
-    return {"status": "ok", "classified": len(classified), "winners": len(winners)}
+    try:
+        from core.system.phase_controller import phase_controller
+        phase = phase_controller.current.value
+    except Exception:
+        phase = "EXPLORE"
+    # The same rows are read on every run; collect_feedback counts each one once.
+    return {"status": "ok", **collect_feedback(rows, phase)}
 
 
 _SCALING_MIN_INTERVAL_S = float(os.getenv("SCALING_MIN_INTERVAL_S", "900"))
@@ -1109,15 +1173,22 @@ def _with_retry(fn: Any, attempts: int = 2) -> dict[str, Any]:
     """Run worker fn up to ``attempts`` times.
 
     - Returns first ``ok`` or ``skipped`` result immediately.
+    - A ``rate_limited`` skip did not run the worker: it neither hides an error
+      from the attempt before it nor resets the consecutive error count.
     - On repeated ``error`` status, emits an ``anomaly.detected`` event.
     - Never raises — always returns a status dict.
     """
     last_result: dict[str, Any] = {"status": "error", "error": "no_attempts"}
     for attempt in range(attempts):
         try:
-            last_result = fn()
+            result = fn()
         except Exception as exc:
-            last_result = {"status": "error", "error": str(exc)}
+            result = {"status": "error", "error": str(exc)}
+        if result.get("status") == "skipped" and result.get("reason") == "rate_limited":
+            if attempt == 0:
+                return result
+            break
+        last_result = result
         if last_result.get("status") in ("ok", "skipped"):
             _worker_error_counts[fn.__name__] = 0
             return last_result
@@ -1148,14 +1219,15 @@ _PHASE_WORKERS: dict[Phase, list[Any]] = {
     # RESEARCH: discover signals + warm simulation; ingest first metrics
     Phase.RESEARCH:  [_run_simulation, _run_signal_ingestion, _run_signal_ingestion,
                       _run_execution_cycle, _run_fulfillment,
-                      _run_metrics_ingestion, _run_alerting,
+                      _run_metrics_ingestion, _run_budget_scaling, _run_alerting,
                       _run_sleep_consolidation, _run_obsidian_sync],
     # → organic posting → dropship cycle (rate-limited internally)
     Phase.EXPLORE:   [_run_simulation, _run_signal_ingestion, _run_commerce_cycle,
                       _run_execution_cycle, _run_execution_cycle, _run_feedback_collection,
                       _run_content_generation, _run_organic_posting,
                       _run_engagement_ingestion, _run_dropship_pipeline,
-                      _run_fulfillment, _run_metrics_ingestion, _run_alerting,
+                      _run_fulfillment, _run_metrics_ingestion,
+                      _run_budget_scaling, _run_alerting,
                       _run_sleep_consolidation, _run_obsidian_sync],
     # VALIDATE: execution + feedback × 2 + organic validation + inventory
     # Sleep consolidation runs in every phase: an orchestrated API leaves it to us.
@@ -1163,7 +1235,7 @@ _PHASE_WORKERS: dict[Phase, list[Any]] = {
                       _run_feedback_collection, _run_feedback_collection,
                       _run_content_generation, _run_organic_posting,
                       _run_engagement_ingestion, _run_inventory_sync,
-                      _run_fulfillment, _run_metrics_ingestion,
+                      _run_fulfillment, _run_metrics_ingestion, _run_budget_scaling,
                       _run_alerting, _run_sleep_consolidation, _run_obsidian_sync],
     # SCALE: execute + feedback + launch playbooks + scale winners + ingest metrics
     Phase.SCALE:     [_run_signal_ingestion, _run_commerce_cycle, _run_execution_cycle,
@@ -1327,6 +1399,7 @@ def run() -> None:
             except Exception:
                 pass
 
+            _pause_ads_while_halted()  # first, so a stop does not wait for the workers
             for worker_fn in _PHASE_WORKERS.get(phase, []):
                 result = _with_retry(worker_fn)
                 _record_worker(worker_fn.__name__)

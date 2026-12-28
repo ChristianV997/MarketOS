@@ -44,6 +44,10 @@ _CONSUMER = {
 }
 
 
+def _dated(report: dict, observed_at: str = "2026-09-20") -> dict:
+    return {**report, "candidates": [{**row, "observed_at": observed_at} for row in report["candidates"]]}
+
+
 def _request(**overrides) -> MarketResearchRequest:
     base = dict(candidate_id="c1", offering_kind="goods", geography="MX", language="es", as_of="2026-09-22")
     base.update(overrides)
@@ -162,10 +166,10 @@ def test_supplier_claim_is_explicitly_never_validation():
 
 @pytest.mark.parametrize("evidence_mode", ["fixture", "fixture_demo", "manual_import", "manual"])
 def test_fixture_and_manual_evidence_modes_are_flagged_never_silently_treated_as_live(evidence_mode):
-    marketplace = {**_MARKETPLACE, "evidence_mode": evidence_mode}
+    marketplace = {**_dated(_MARKETPLACE), "evidence_mode": evidence_mode}
     result = build_market_research_report(_request(marketplace_report=marketplace))
     row = next(r for r in result.evidence_matrix if r.pillar == "marketplace")
-    assert row.status == "supplied"
+    assert row.status == ("fixture" if evidence_mode.startswith("fixture") else "supplied")
     assert any(f"not_live_proof" in note for note in row.notes)
 
 
@@ -213,10 +217,15 @@ def test_future_dated_evidence_is_flagged_via_the_stale_and_future_fixture():
 
 
 def test_evidence_within_the_freshness_window_is_supplied_not_stale():
-    result = build_market_research_report(_request(marketplace_report=_MARKETPLACE))
-    # _MARKETPLACE's candidate has no observed_at at all -- absent, not stale.
+    result = build_market_research_report(_request(marketplace_report=_dated(_MARKETPLACE)))
     row = next(r for r in result.evidence_matrix if r.pillar == "marketplace")
     assert row.status == "supplied"
+
+
+def test_evidence_with_no_date_at_all_is_not_reported_as_supplied():
+    result = build_market_research_report(_request(marketplace_report=_MARKETPLACE))
+    row = next(r for r in result.evidence_matrix if r.pillar == "marketplace")
+    assert row.status == "unknown"
 
 
 # ---------------------------------------------------------------------------
@@ -238,10 +247,13 @@ def test_conflicting_evidence_is_surfaced_via_the_conflict_fixture():
 
 
 def test_assumptions_and_observed_facts_are_kept_distinct():
-    result = build_market_research_report(_request(marketplace_report=_MARKETPLACE, supplier_report=_SUPPLIER, consumer_report=_CONSUMER))
+    marketplace = {**_MARKETPLACE, "evidence_mode": "live_readonly"}
+    result = build_market_research_report(_request(marketplace_report=marketplace, supplier_report=_SUPPLIER, consumer_report=_CONSUMER))
     assert "shipping_cost_missing" in result.assumptions
     assert "ebay" in result.observed_facts or "amazon" in result.observed_facts
     assert set(result.assumptions).isdisjoint(result.observed_facts)
+    # A sanitized report is an import: what it lists is not an observed fact.
+    assert any(item.startswith("unverified (sanitized_report): ") for item in result.assumptions)
 
 
 def test_one_prioritized_next_action_is_always_a_single_string():
@@ -691,7 +703,8 @@ def test_candidate_bound_product_validation_is_preserved():
     row = next(item for item in result.evidence_matrix if item.pillar == "product_validation")
     assert row.status == "supplied"
     assert "product_validation_candidate_binding_unavailable" not in result.blockers
-    assert "selected_risk" in result.observed_facts
+    assert "unverified (sanitized_report): selected_risk" in result.assumptions
+    assert "selected_risk" not in result.observed_facts
     assert "selected_question" in result.assumptions
 
 

@@ -11,7 +11,10 @@ Rules (set by the owner, Dec 2026; values are defaults, all env-tunable):
   sale (what one sale earns after goods and fees), so a product isn't
   killed before it had the money for one sale. When the trial ends, a
   campaign below breakeven ROAS (never below DROPSHIP_TRIAL_MIN_ROAS, 1.0)
-  is killed.
+  is killed. That holds too for a campaign whose spend was never read, or
+  not for DROPSHIP_UNREAD_SPEND_KILL_H (24h): nobody knows what it is doing,
+  and until it is paused it uses up the daily cap. An alert goes out once
+  spend has been unread for DROPSHIP_UNREAD_SPEND_ALERT_H (6h).
 * Winners prevail: at least DROPSHIP_WINNER_MIN_SALES (2) sales and ROAS of
   at least DROPSHIP_WINNER_ROAS (1.5) and DROPSHIP_WINNER_MARGIN (1.2) x
   breakeven ROAS, so a "winner" is actually making money. A winner's daily
@@ -77,6 +80,14 @@ def boost_interval_hours() -> float:
     return _f("DROPSHIP_BOOST_INTERVAL_H", 24.0)
 
 
+def unread_spend_alert_hours() -> float:
+    return _f("DROPSHIP_UNREAD_SPEND_ALERT_H", 6.0)
+
+
+def unread_spend_kill_hours() -> float:
+    return _f("DROPSHIP_UNREAD_SPEND_KILL_H", 24.0)
+
+
 def thresholds(economics: dict | None = None) -> dict[str, float]:
     """Kill/winner thresholds for one product, from its unit economics."""
     econ = economics or {}
@@ -101,13 +112,14 @@ def result_score(roas: float, sales: int) -> float:
 
 
 def dropship_campaigns() -> dict[str, dict[str, Any]]:
-    """campaign_id → {product, launched_ts, hook, angle, budget, status,
-    last_boost_ts, economics} for every campaign the dropship cycle launched."""
+    """campaign_id → {product, platform, real, launched_ts, hook, angle, budget,
+    status, last_boost_ts, economics} for every campaign the dropship cycle launched."""
     from backend.dropship.launch_policy import launch_history
     out: dict[str, dict[str, Any]] = {}
     owners: dict[str, set] = {}
     for launch in launch_history():
         econ = dict(launch.get("economics") or {})
+        dry = bool(launch.get("dry_run"))
         for c in launch.get("campaigns", []) or []:
             cid = c.get("campaign_id")
             if cid:
@@ -115,6 +127,7 @@ def dropship_campaigns() -> dict[str, dict[str, Any]]:
                     (launch.get("product", ""), c.get("platform", ""), c.get("account") or ""))
                 out[cid] = {"product": launch.get("product", ""),
                             "platform": c.get("platform", ""),
+                            "real": not dry and not str(cid).startswith("dry"),
                             "launched_ts": float(launch.get("ts", 0) or 0),
                             "hook": c.get("hook", ""), "angle": c.get("angle", ""),
                             "budget": float(c.get("budget", 0.0) or 0.0),
@@ -123,6 +136,8 @@ def dropship_campaigns() -> dict[str, dict[str, Any]]:
                             "economics": econ}
         for cid in launch.get("campaign_ids", []) or []:
             out.setdefault(cid, {"product": launch.get("product", ""),
+                                 "platform": "",
+                                 "real": not dry and not str(cid).startswith("dry"),
                                  "launched_ts": float(launch.get("ts", 0) or 0),
                                  "hook": "", "angle": "", "budget": 0.0,
                                  "status": "active", "last_boost_ts": 0.0,
@@ -133,6 +148,60 @@ def dropship_campaigns() -> dict[str, dict[str, Any]]:
         if len(who) > 1:
             out[cid]["ambiguous"] = True
     return out
+
+
+def running_campaigns() -> dict[str, dict[str, Any]]:
+    """The real campaigns of dropship_campaigns() that are not killed."""
+    return {cid: c for cid, c in dropship_campaigns().items()
+            if c["real"] and c["status"] != "killed"}
+
+
+def _last_spend_read(campaign_id: str) -> float:
+    from backend.integrations import meta_ads_client
+    return meta_ads_client.last_spend_read(campaign_id)
+
+
+def alert_unread_spend(now: float | None = None) -> list[str]:
+    """Raise one alert naming the running Meta campaigns whose spend has not
+    been read for hours; until it is, their no-sale limit cannot stop them."""
+    now = time.time() if now is None else now
+    unread = [cid for cid, c in running_campaigns().items() if c["platform"] == "meta"
+              and now - max(_last_spend_read(cid), c["launched_ts"]) >= unread_spend_alert_hours() * 3600]
+    if unread:
+        message = (f"ad spend not read for over {unread_spend_alert_hours():.0f}h on running "
+                   f"campaign(s) {', '.join(unread)}; check them in Meta Ads Manager")
+        _alert(message)
+    return unread
+
+
+def _alert(message: str) -> None:
+    _log.error("dropship_campaign_alert %s", message)
+    from backend.events.emitter import emit_anomaly
+    emit_anomaly(level="error", message=message, source="campaign_ranking")
+
+
+def pause_running_campaigns(reason: str) -> dict[str, list[str]]:
+    """Pause every running campaign now: {"paused": ids, "failed": ids}.
+
+    For an operator's stop, so it does not wait for BUDGET_APPLY_LIVE. A
+    campaign that could not be paused stays active in the launch records. A
+    paused one is marked "paused", not killed: it can be switched back on in the
+    ad platform, so it is still judged and still counts against the daily cap.
+    """
+    from backend.dropship.launch_policy import update_campaign
+    from backend.optimization.budget_actuator import apply_decision
+    result: dict[str, list[str]] = {"paused": [], "failed": []}
+    for cid, c in running_campaigns().items():
+        outcome = apply_decision({"campaign_id": cid, "platform": c["platform"], "action": "kill"})
+        if outcome["status"] == "ok":
+            update_campaign(cid, status="paused", paused_ts=time.time(), pause_reason=reason)
+            result["paused"].append(cid)
+        else:
+            result["failed"].append(cid)
+    if result["failed"]:
+        _alert(f"could not pause running campaign(s) {', '.join(result['failed'])}; "
+               "pause them on the ad platform")
+    return result
 
 
 def trial_decision(perf: dict, launched_ts: float, current_budget: float,
@@ -175,8 +244,12 @@ def rank_dropship_decisions(perfs: list[dict], budgets: dict[str, float],
     """Trial/winner/loser decisions for dropship campaigns, best first.
 
     Unlike the generic rules these apply at any spend level, so a $10/day
-    campaign is judged within its trial rather than after days of spend."""
+    campaign is judged within its trial rather than after days of spend.
+    A running campaign with no figures at all is judged on its launch record."""
+    now = time.time() if now is None else now
     known = dropship_campaigns()
+    measured = {perf.get("campaign_id", "") for perf in perfs}
+    perfs = perfs + [{"campaign_id": cid} for cid in running_campaigns() if cid not in measured]
     per_id_platform: dict[tuple, int] = {}
     for perf in perfs:
         k = (perf.get("campaign_id", ""), perf.get("platform", ""))
@@ -202,9 +275,12 @@ def rank_dropship_decisions(perfs: list[dict], budgets: dict[str, float],
         action, new_budget, reason = trial_decision(
             perf, meta["launched_ts"], current, now,
             economics=meta.get("economics"), last_boost_ts=meta.get("last_boost_ts", 0.0))
+        if action != "kill" and meta["real"] and _unread_past_trial(cid, meta, now):
+            action, new_budget = "kill", 0.0
+            reason = f"trial over, spend not read for over {unread_spend_kill_hours():.0f}h"
         decisions.append({
             "campaign_id": cid,
-            "platform": perf.get("platform", ""),
+            "platform": perf.get("platform") or meta["platform"],
             "product": perf.get("product") or meta["product"],
             "action": action,
             "reason": reason,
@@ -226,9 +302,20 @@ def rank_dropship_decisions(perfs: list[dict], budgets: dict[str, float],
     return decisions
 
 
+def _unread_past_trial(campaign_id: str, campaign: dict, now: float) -> bool:
+    """Whether the trial is over and figures that were once read have gone stale."""
+    from backend.dropship.launch_policy import trial_window_hours
+    read = _last_spend_read(campaign_id)
+    return (bool(read) and now - campaign["launched_ts"] >= trial_window_hours() * 3600
+            and now - read >= unread_spend_kill_hours() * 3600)
+
+
 def _update_products_and_learning(decisions: list[dict], known: dict) -> None:
     from backend.dropship.launch_policy import set_product_status
     by_product: dict[str, list[dict]] = {}
+    real_products = {c["product"] for c in known.values() if c["real"]}
+    for product in real_products - {c["product"] for c in running_campaigns().values()}:
+        set_product_status(product, "killed")
     for d in decisions:
         by_product.setdefault(d["product"], []).append(d)
     for product, rows in by_product.items():
@@ -239,7 +326,8 @@ def _update_products_and_learning(decisions: list[dict], known: dict) -> None:
                     meta = known.get(r["campaign_id"], {})
                     remember_winner(product, meta.get("hook", ""), meta.get("angle", ""),
                                     r["result_score"])
-        elif rows and all(r["action"] == "kill" for r in rows):
+        # A real campaign may still be running: the pause can be off or refused.
+        elif all(r["action"] == "kill" and not known[r["campaign_id"]]["real"] for r in rows):
             set_product_status(product, "killed")
 
 
@@ -303,4 +391,5 @@ def apply_learning(build: dict[str, Any]) -> dict[str, Any]:
 
 
 __all__ = ["result_score", "thresholds", "trial_decision", "rank_dropship_decisions",
+           "running_campaigns", "alert_unread_spend", "pause_running_campaigns",
            "remember_winner", "winning_patterns", "apply_learning"]

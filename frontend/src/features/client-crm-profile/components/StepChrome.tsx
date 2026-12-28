@@ -24,10 +24,10 @@ const STATUS_TEXT: Record<StepStatus, string> = {
 };
 
 const STATUS_STYLE: Record<StepStatus, string> = {
-  complete: "text-emerald-300",
-  needs_attention: "text-red-300",
-  incomplete: "text-zinc-300",
-  optional: "text-zinc-300",
+  complete: "text-[#34D399]",
+  needs_attention: "text-[#FFB4AB]",
+  incomplete: "text-[#918FA1]",
+  optional: "text-[#918FA1]",
 };
 
 export function StepNav({ state, validation, dispatch }: Omit<StepProps, "errorFor">) {
@@ -50,8 +50,8 @@ export function StepNav({ state, validation, dispatch }: Omit<StepProps, "errorF
                 aria-current={current ? "step" : undefined}
                 aria-label={`Step ${index + 1} of ${STEP_IDS.length}: ${STEP_META[id].short}. ${statusText}.`}
                 onClick={() => dispatch({ type: "goto", step: id })}
-                className={`flex min-h-[44px] w-full items-center gap-2 rounded border px-3 py-2 text-left text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-400 ${
-                  current ? "border-sky-400 bg-sky-500/10 font-semibold text-zinc-50" : "border-zinc-700 bg-zinc-900/60 text-zinc-200 hover:border-zinc-500"
+                className={`flex min-h-[44px] w-full items-center gap-2 rounded border px-3 py-2 text-left text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C3C0FF] ${
+                  current ? "border-[#C3C0FF] bg-[#413F82]/40 font-semibold text-[#E4E1EE]" : "border-[#302F3E] bg-[#1B1B24] text-[#C7C4D8] hover:border-[#918FA1]"
                 }`}
               >
                 <span aria-hidden="true" className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-zinc-500 text-xs">
@@ -77,11 +77,11 @@ export function StepHeading({ step, children }: { step: StepId; children?: React
   const index = STEP_IDS.indexOf(step) + 1;
   return (
     <header className="space-y-1">
-      <p className="text-xs uppercase tracking-wide text-zinc-400">Step {index} of {STEP_IDS.length}</p>
-      <h2 id={STEP_HEADING_ID} tabIndex={-1} className="text-lg font-semibold text-zinc-50 focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400">
+      <p className="font-mono text-xs uppercase tracking-wide text-[#918FA1]">Step {index} of {STEP_IDS.length}</p>
+      <h2 id={STEP_HEADING_ID} tabIndex={-1} className="text-lg font-semibold text-[#E4E1EE] focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C3C0FF]">
         {STEP_META[step].title}
       </h2>
-      {children ? <div className="text-sm text-zinc-300">{children}</div> : null}
+      {children ? <div className="text-sm text-[#C7C4D8]">{children}</div> : null}
     </header>
   );
 }

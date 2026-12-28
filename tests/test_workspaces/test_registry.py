@@ -75,3 +75,40 @@ def test_update_without_other_changes_persists_updated_at(tmp_path):
     reg.update(ws)
 
     assert reg.get(ws.workspace_id).updated_at > 1.0
+
+
+def test_first_use_registration_never_replaces_saved_settings(tmp_path):
+    path = str(tmp_path / "workspaces.json")
+    reg = WorkspaceRegistry(path=path)
+    default = ClientWorkspace(name="shared")
+    assert reg.register_if_absent(default).to_dict() == default.to_dict() == reg.get(default.workspace_id).to_dict()
+
+    reg.update(ClientWorkspace(name="shared", budget_ceiling_monthly=300.0))
+    assert reg.register_if_absent(default).budget_ceiling_monthly == 300.0
+    assert reg.get(default.workspace_id).budget_ceiling_monthly == 300.0
+
+
+def test_settings_saved_between_the_lookup_and_the_lock_are_kept(tmp_path, monkeypatch):
+    path = str(tmp_path / "workspaces.json")
+    reg, other = WorkspaceRegistry(path=path), WorkspaceRegistry(path=path)
+    default, load = ClientWorkspace(name="shared"), reg._load
+
+    def load_then_operator_saves():
+        found = load()
+        other.update(ClientWorkspace(name="shared", budget_ceiling_monthly=300.0))
+        return found
+
+    monkeypatch.setattr(reg, "_load", load_then_operator_saves)
+    assert reg.register_if_absent(default).budget_ceiling_monthly == 300.0
+    assert other.get(default.workspace_id).budget_ceiling_monthly == 300.0
+
+
+def test_a_service_run_without_a_workspace_keeps_the_saved_default_settings(tmp_path, monkeypatch):
+    import backend.workspaces.registry as module
+    from services.ecommerce_operator.experiment import create_commerce_experiment
+
+    reg = WorkspaceRegistry(path=str(tmp_path / "workspaces.json"))
+    monkeypatch.setattr(module, "_registry", reg)
+    saved = reg.update(ClientWorkspace(name="ephemeral", budget_ceiling_per_experiment=25.0))
+    assert create_commerce_experiment("Widget").inputs["budget_ceiling"] == 25.0
+    assert reg.get(saved.workspace_id).budget_ceiling_per_experiment == 25.0

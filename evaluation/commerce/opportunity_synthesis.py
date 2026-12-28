@@ -196,7 +196,7 @@ def _grade(market: Mapping[str, Any] | None, supplier: Mapping[str, Any] | None,
     top_level_modes = [str((report or {}).get("evidence_mode", "")) for _, report in pillars]
     if supplied == 3 and all(mode in LIVE_EVIDENCE_MODES for mode in modes) and all(mode in LIVE_EVIDENCE_MODES for mode in top_level_modes):
         return "A_live_validated"
-    if supplied == 3 and set(modes) <= {"manual_import"}:
+    if supplied == 3 and set(modes) <= {"manual_import"} and not any(mode.startswith("fixture") for mode in top_level_modes):
         return "B_multi_source_manual"
     if supplied >= 2:
         return "C_fixture_or_partial"

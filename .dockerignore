@@ -4,3 +4,9 @@
 !**/.env.example
 **/node_modules
 **/__pycache__
+
+# Local databases and the local stop file are one machine's state, not the image's.
+data/marketos.db*
+state/*.db*
+state/KILL_SWITCH
+backend/state/*.db*

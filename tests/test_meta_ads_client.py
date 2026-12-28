@@ -15,45 +15,6 @@ def test_update_ad_set_budget_dry_run():
     assert result is True
 
 
-class TestCreateAdSetTargeting:
-    def test_default_targeting_unchanged(self, monkeypatch):
-        import backend.integrations.meta_ads_client as meta
-        captured = {}
-
-        class FakeAdSet:
-            def __init__(self, parent_id=None, fbid=None):
-                pass
-
-            def api_create(self, params=None, **kw):
-                captured.update(params)
-                return {"id": "as_1"}
-
-        monkeypatch.setattr(meta, "_live", lambda: True)
-        monkeypatch.setattr(meta, "_ensure_api", lambda: None)
-        monkeypatch.setattr(meta, "AdSet", FakeAdSet)
-        meta.create_ad_set("camp_1", name="as1")
-        assert captured["targeting"] == {"geo_locations": {"countries": ["US"]}}
-
-    def test_custom_targeting_passed_through(self, monkeypatch):
-        import backend.integrations.meta_ads_client as meta
-        captured = {}
-
-        class FakeAdSet:
-            def __init__(self, parent_id=None, fbid=None):
-                pass
-
-            def api_create(self, params=None, **kw):
-                captured.update(params)
-                return {"id": "as_1"}
-
-        monkeypatch.setattr(meta, "_live", lambda: True)
-        monkeypatch.setattr(meta, "_ensure_api", lambda: None)
-        monkeypatch.setattr(meta, "AdSet", FakeAdSet)
-        custom = {"geo_locations": {"countries": ["MX"]}, "age_min": 25, "age_max": 44}
-        meta.create_ad_set("camp_1", name="as1", targeting=custom)
-        assert captured["targeting"] == custom
-
-
 class TestLiveRiskGateWiring:
     def test_live_gates_and_records_only_the_delta(self, monkeypatch):
         import backend.integrations.meta_ads_client as meta

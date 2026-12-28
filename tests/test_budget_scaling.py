@@ -180,6 +180,7 @@ class TestApplyScalingDecisionsLiveActuation:
         assert calls == []  # shadow mode never touches the real platform
 
     def test_live_mode_actuates_through_budget_actuator(self, isolated, monkeypatch):
+        monkeypatch.setattr("backend.integrations.tiktok_ads._DRY_RUN", False)
         monkeypatch.setenv("BUDGET_APPLY_LIVE", "true")
         calls = []
         monkeypatch.setattr("backend.integrations.tiktok_ads.pause_campaign",
@@ -311,3 +312,20 @@ def test_dashboard_entrypoint_remains_review_only_even_when_live_requested(isola
     assert result["budget_change_basis"] == "proposal_only"
     assert result["budget_change"] == 0
     assert writes == []
+
+
+def test_campaigns_are_found_when_the_orchestrator_runs_as_a_script(monkeypatch):
+    """`python -m orchestrator.main` runs the module as __main__; importing it
+    by name would load a second copy with no campaigns."""
+    import sys
+    import types
+
+    from backend.optimization import budget_scaling
+
+    running = types.ModuleType("__main__")
+    running.__spec__ = types.SimpleNamespace(name="orchestrator.main")
+    running._campaign_artifacts = {"c1": types.SimpleNamespace(budget=12.0, adgroup_id="as1")}
+    monkeypatch.setitem(sys.modules, "__main__", running)
+
+    assert budget_scaling._current_budgets()["c1"] == 12.0
+    assert budget_scaling._adgroup_ids()["c1"] == "as1"

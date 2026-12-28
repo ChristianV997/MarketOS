@@ -34,6 +34,7 @@ class TestApplyDecision:
         assert result["error"] == "missing_adgroup_id"
 
     def test_tiktok_kill_calls_pause_campaign(self, monkeypatch):
+        monkeypatch.setattr("backend.integrations.tiktok_ads._DRY_RUN", False)
         calls = []
         monkeypatch.setattr("backend.integrations.tiktok_ads.pause_campaign",
                            lambda cid: calls.append(cid) or True)
@@ -80,6 +81,7 @@ class TestApplyDecision:
         assert calls == [("as_1", 20.0, 40.0)]
 
     def test_actuation_exception_is_caught_and_reported(self, monkeypatch):
+        monkeypatch.setattr("backend.integrations.tiktok_ads._DRY_RUN", False)
         def boom(cid):
             raise RuntimeError("platform API down")
         monkeypatch.setattr("backend.integrations.tiktok_ads.pause_campaign", boom)
@@ -91,6 +93,7 @@ class TestApplyDecision:
 
 class TestApplyDecisionsLive:
     def test_summarizes_across_decisions(self, monkeypatch):
+        monkeypatch.setattr("backend.integrations.tiktok_ads._DRY_RUN", False)
         monkeypatch.setattr("backend.integrations.tiktok_ads.pause_campaign", lambda cid: True)
         monkeypatch.setattr(
             "backend.integrations.meta_ads_client.update_ad_set_budget",
