@@ -503,3 +503,15 @@ def test_cj_adapter_imports_without_reentering_commerce_in_fresh_process():
     )
 
     assert completed.returncode == 0, completed.stderr
+
+
+def test_an_offer_with_no_capture_times_is_not_stamped_as_observed_now():
+    from services.supplier_logistics_research.cj_candidate_discovery import _normalize_offer
+
+    record, _, warnings = _normalize_offer(
+        "c1", "desk lamp", "US",
+        {"product_id": "p1", "variant_id": "v1", "product_title": "Desk lamp", "title": "Desk lamp", "unit_cost": 4.0, "currency": "USD"},
+        now=1_700_000_000.0, stale_after_seconds=86_400.0,
+    )
+    assert record is not None, warnings
+    assert record.observed_at == ""
