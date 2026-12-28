@@ -1,5 +1,8 @@
-import { useRisk, useRiskStatus } from "@/lib/api";
+import { KillSwitchControl } from "@/components/KillSwitchControl";
 import { Card, QueryErrorNotice } from "@/components/OperatorUi";
+import { useActivateKillSwitch, useDeactivateKillSwitch, useRisk, useRiskStatus } from "@/lib/api";
+import { describeActionFailure } from "@/lib/apiRequest";
+import { resumeSpend } from "@/lib/resumeSpend";
 import { riskView } from "@/lib/riskView";
 import { cn, fmt } from "@/lib/utils";
 
@@ -18,6 +21,9 @@ export default function Risk() {
   const { data: status, isLoading } = statusQuery;
   const risk = riskQuery.data;
   const queryError = statusQuery.error ?? riskQuery.error;
+  const stop = useActivateKillSwitch();
+  const resume = useDeactivateKillSwitch();
+  const lastControl = resume.submittedAt > stop.submittedAt ? resume : stop;
 
   const view = riskView(status, risk);
   const drawdown = view.drawdownPct;
@@ -55,6 +61,14 @@ export default function Risk() {
         </div>
       )}
       {view.reason && <p className="text-sm text-red-400">Kill switch: {view.reason}</p>}
+      <KillSwitchControl
+        killed={view.killed}
+        localHalt={view.localHalt}
+        pending={stop.isPending || resume.isPending}
+        failure={lastControl.isError ? describeActionFailure(lastControl.error) : null}
+        onStop={() => stop.mutate("stopped from the Risk page")}
+        onResume={() => resumeSpend(() => resume.mutate())}
+      />
     </div>
   );
 }

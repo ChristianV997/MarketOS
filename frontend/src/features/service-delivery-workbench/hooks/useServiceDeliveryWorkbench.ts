@@ -31,11 +31,12 @@ export function useServiceDeliveryWorkbench() {
   const [demoMode, setDemoMode] = useState(false);
 
   const adapted = useMemo(() => {
-    if (probe.data) {
-      return adaptServiceProjection(probe.data, "live-get");
-    }
+    // An explicit demo choice wins: the server can answer 200 with nothing to show.
     if (demoMode) {
       return adaptServiceProjection(buildDemoProjection(), "fixture");
+    }
+    if (probe.data) {
+      return adaptServiceProjection(probe.data, "live-get");
     }
     return { projection: null, rejected: false, rejection_reason: null };
   }, [probe.data, demoMode]);
