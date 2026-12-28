@@ -33,6 +33,7 @@ from services.market_research_evidence.identity import validate_binding, validat
 
 from .schemas import (
     FIXTURE_LIKE_EVIDENCE_MODES,
+    LIVE_EVIDENCE_MODES,
     OFFERING_KINDS,
     EvidenceMatrixRow,
     MarketResearchRequest,
@@ -456,6 +457,23 @@ def _observed_list(report: Mapping[str, Any] | None, *field_names: str) -> list[
     return []
 
 
+def _record(report: Mapping[str, Any], items: list[str], observed: list[str], assumed: list[str]) -> None:
+    """File *items* as observed facts only when their report is live; otherwise as labelled assumptions."""
+    mode = str(report.get("evidence_mode") or "unstated")
+    if mode in LIVE_EVIDENCE_MODES:
+        observed.extend(items)
+    else:
+        assumed.extend(f"unverified ({mode}): {item}" for item in items)
+
+
+def _report_status(blockers: tuple[str, ...], reports: list[Mapping[str, Any] | None]) -> str:
+    if blockers:
+        return "blocked"
+    if any(str(report.get("evidence_mode", "")).startswith("fixture") for report in reports if report):
+        return "needs_live_data"
+    return "ready_for_client_service"
+
+
 def _demand_and_customer_evidence(consumer_report: Mapping[str, Any] | None, matched: Mapping[str, Any] | None) -> dict[str, Any]:
     if not consumer_report:
         return {"status": "consumer_attention_not_supplied"}
@@ -608,7 +626,8 @@ def build_market_research_report(request: MarketResearchRequest) -> MarketResear
         and _product_validation_ids(request.product_validation_report) == {request.candidate_id}
     ):
         assumptions.extend(_string_items(request.product_validation_report.get("open_questions", [])))
-        observed_facts.extend(_string_items(request.product_validation_report.get("risk_flags", [])))
+        _record(request.product_validation_report,
+                _string_items(request.product_validation_report.get("risk_flags", [])), observed_facts, assumptions)
     if matched_supplier:
         supplier_score = _score_mapping(matched_supplier)
         raw_assumptions = matched_supplier.get("assumptions")
@@ -616,9 +635,11 @@ def build_market_research_report(request: MarketResearchRequest) -> MarketResear
             raw_assumptions = supplier_score.get("assumptions", [])
         assumptions.extend(_string_items(raw_assumptions))
     if matched_marketplace:
-        observed_facts.extend(_observed_list(request.marketplace_report, "marketplaces_observed"))
+        _record(request.marketplace_report,
+                _observed_list(request.marketplace_report, "marketplaces_observed"), observed_facts, assumptions)
     if matched_consumer:
-        observed_facts.extend(_observed_list(request.consumer_report, "platforms_observed"))
+        _record(request.consumer_report,
+                _observed_list(request.consumer_report, "platforms_observed"), observed_facts, assumptions)
     assumptions = sorted(dict.fromkeys(assumptions))
     observed_facts = sorted(dict.fromkeys(observed_facts))
 
@@ -838,6 +859,7 @@ def build_market_research_report(request: MarketResearchRequest) -> MarketResear
         client_safe_projection=client_safe_projection,
         next_research_actions=next_research_actions,
         evidence_integrity_fingerprint=integrity.get("fingerprint", "") if integrity else "",
+        status=_report_status(blockers, [getattr(request, field_name) for _, field_name in _PILLAR_REPORT_FIELDS]),
     )
     try:
         encoded = json.dumps(json_safe(result.to_dict()), sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
