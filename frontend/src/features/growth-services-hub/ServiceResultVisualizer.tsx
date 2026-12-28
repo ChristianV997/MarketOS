@@ -1,9 +1,11 @@
 import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { Download, FileJson, FileText } from "lucide-react";
+import { FileJson, FileText } from "lucide-react";
 import {
   formatServiceReportMarkdown,
   normalizeServiceResult,
+  NO_VERDICT,
   type GrowthServiceId,
+  type MetricEntry,
 } from "./contracts/serviceResults.ts";
 
 function triggerDownload(filename: string, content: string, mime: string) {
@@ -16,6 +18,34 @@ function triggerDownload(filename: string, content: string, mime: string) {
   URL.revokeObjectURL(url);
 }
 
+const FIELDS_SHOWN = 16;
+const BARS_SHOWN = 8;
+const CHARTS = [
+  { unit: "money", title: "Money amounts" },
+  { unit: "percent", title: "Percentages" },
+] as const;
+
+const shortName = (name: string) => (name.length > 22 ? `…${name.slice(-21)}` : name);
+
+function FieldList({ fields }: { fields: MetricEntry[] }) {
+  return (
+    <dl className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+      {fields.map((m) => (
+        <div
+          key={m.label}
+          className="flex items-start justify-between gap-3 rounded border border-[#302F3E] bg-[#1B1B24] px-3 py-2"
+        >
+          <dt className="min-w-0 break-words font-mono text-[11px] text-[#918FA1]">{m.label}</dt>
+          <dd className="max-w-[60%] shrink-0 break-words text-right font-mono text-[11px] text-[#E4E1EE] tabular-nums">
+            {m.value}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+/** What the server answered, as a report. The caller shows the raw response. */
 export function ServiceResultVisualizer({
   serviceId,
   data,
@@ -27,14 +57,14 @@ export function ServiceResultVisualizer({
   const report = normalizeServiceResult(serviceId, data);
 
   return (
-    <div className="space-y-4 rounded-xl border border-[#302F3E] bg-[#1F1F28] p-4">
+    <div className="mt-3 space-y-4 rounded-xl border border-[#302F3E] bg-[#1F1F28] p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <span className="text-[11px] font-semibold uppercase tracking-wider text-[#918FA1]">
             {report.title} Report
           </span>
           <span className="rounded-full bg-[#413F82] px-2.5 py-0.5 font-mono text-[11px] text-[#E2DFFF]">
-            {report.verdict}
+            {report.verdict === NO_VERDICT ? "no verdict from the server" : `verdict: ${report.verdict}`}
           </span>
         </div>
         <div className="flex gap-2">
@@ -69,7 +99,7 @@ export function ServiceResultVisualizer({
         </div>
       </div>
 
-      {report.warnings.length > 0 && (
+      {serviceId !== "product_audit" && report.warnings.length > 0 && ( // that form has its own notice
         <div
           role="status"
           className="rounded-lg border border-[#FBBF24]/30 bg-[#78350F]/40 p-3 text-xs text-[#FDE68A]"
@@ -83,54 +113,53 @@ export function ServiceResultVisualizer({
         </div>
       )}
 
-      {report.chartSeries.length > 0 && (
-        <div className="rounded-lg border border-[#302F3E] bg-[#1B1B24] p-3">
-          <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-[#918FA1]">
-            Server-Reported Numeric Metrics
-          </p>
-          <ResponsiveContainer width="100%" height={180}>
-            <BarChart data={report.chartSeries} layout="vertical" margin={{ left: 8, right: 16 }}>
-              <XAxis type="number" tick={{ fontSize: 10, fill: "#918FA1" }} />
-              <YAxis type="category" dataKey="name" width={130} tick={{ fontSize: 10, fill: "#C7C4D8" }} />
-              <Tooltip
-                contentStyle={{
-                  backgroundColor: "#35343E",
-                  borderColor: "#302F3E",
-                  color: "#E4E1EE",
-                  fontSize: "11px",
-                }}
-              />
-              <Bar dataKey="value" fill="#4F46E5" radius={[0, 3, 3, 0]} />
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
-      )}
+      {CHARTS.map(({ unit, title }) => {
+        const bars = report.chartSeries.filter((point) => point.unit === unit);
+        if (bars.length < 2) return null;
+        const shown = bars.slice(0, BARS_SHOWN);
+        return (
+          <div key={unit} className="rounded-lg border border-[#302F3E] bg-[#1B1B24] p-3">
+            <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-[#918FA1]">
+              {title}
+              {bars.length > shown.length && ` (first ${shown.length} of ${bars.length})`}
+            </p>
+            <ResponsiveContainer width="100%" height={40 + shown.length * 20}>
+              <BarChart data={shown} layout="vertical" margin={{ left: 8, right: 16 }}>
+                <XAxis type="number" tick={{ fontSize: 10, fill: "#918FA1" }} />
+                <YAxis
+                  type="category"
+                  dataKey="name"
+                  width={140}
+                  interval={0}
+                  tickFormatter={shortName}
+                  tick={{ fontSize: 10, fill: "#C7C4D8" }}
+                />
+                <Tooltip
+                  contentStyle={{
+                    backgroundColor: "#35343E",
+                    borderColor: "#302F3E",
+                    color: "#E4E1EE",
+                    fontSize: "11px",
+                  }}
+                />
+                <Bar dataKey="value" fill="#4F46E5" radius={[0, 3, 3, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        );
+      })}
 
-      {report.metrics.length > 0 && (
-        <dl className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          {report.metrics.map((m) => (
-            <div
-              key={m.label}
-              className="flex items-center justify-between gap-2 rounded border border-[#302F3E] bg-[#1B1B24] px-3 py-2"
-            >
-              <dt className="truncate font-mono text-[11px] text-[#918FA1]">{m.label}</dt>
-              <dd className="max-w-[200px] truncate text-right font-mono text-[11px] text-[#E4E1EE] tabular-nums">
-                {m.value}
-              </dd>
-            </div>
-          ))}
-        </dl>
+      <FieldList fields={report.metrics.slice(0, FIELDS_SHOWN)} />
+      {report.metrics.length > FIELDS_SHOWN && (
+        <details>
+          <summary className="cursor-pointer text-xs text-[#C3C0FF]">
+            Show the other {report.metrics.length - FIELDS_SHOWN} fields
+          </summary>
+          <div className="mt-2">
+            <FieldList fields={report.metrics.slice(FIELDS_SHOWN)} />
+          </div>
+        </details>
       )}
-
-      <details className="rounded border border-[#302F3E] bg-[#0E0D16] p-3">
-        <summary className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-[#C3C0FF]">
-          <Download size={12} aria-hidden="true" />
-          Raw backend JSON payload
-        </summary>
-        <pre className="mt-2 max-h-72 overflow-auto font-mono text-[11px] text-[#C7C4D8]">
-          {JSON.stringify(report.raw, null, 2)}
-        </pre>
-      </details>
     </div>
   );
 }
