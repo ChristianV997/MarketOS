@@ -26,7 +26,7 @@ _DEFAULT_METRICS = ["visitors", "lead-magnet opt-in rate", "checkout conversion 
 
 
 def _default_workspace() -> ClientWorkspace:
-    return get_workspace_registry().register(ClientWorkspace(name="ephemeral", workspace_type="internal"))
+    return get_workspace_registry().register_if_absent(ClientWorkspace(name="ephemeral", workspace_type="internal"))
 
 
 def build_digital_product_plan(

@@ -24,7 +24,7 @@ SERVICE_NAME = "sales_automation"
 
 
 def _default_workspace() -> ClientWorkspace:
-    return get_workspace_registry().register(ClientWorkspace(name="ephemeral", workspace_type="internal"))
+    return get_workspace_registry().register_if_absent(ClientWorkspace(name="ephemeral", workspace_type="internal"))
 
 
 def run_simulated_conversation(vertical: str, scripted_lead_messages: list[str]) -> ChatSession:

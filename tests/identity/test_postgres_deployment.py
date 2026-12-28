@@ -13,6 +13,7 @@ rsa = pytest.importorskip("cryptography.hazmat.primitives.asymmetric.rsa")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
+import backend.core.persistence as persistence  # noqa: E402
 from backend.deployment import identity_wiring as wiring  # noqa: E402
 from backend.deployment import migrations as runner  # noqa: E402
 from backend.identity.errors import StorageConflict, StorageUnavailable  # noqa: E402
@@ -209,6 +210,76 @@ def test_old_settings_move_only_when_asked_and_never_with_live_mode(production, 
     registry.update(moved)
     assert admin(capsys, *adopt, "--apply") == (1, {"error": "workspace_already_has_settings"})
     assert admin(capsys, "adopt-settings", "--workspace", "ws_none", "--from", "my store")[1] == {"error": "unknown_workspace"}
+
+
+@pytest.fixture
+def adoption(production, capsys, tmp_path, monkeypatch):
+    """The settings file, one database workspace of each type, and the command."""
+    import backend.workspaces.registry as workspaces
+
+    path = tmp_path / "workspaces.json"
+    monkeypatch.setattr(workspaces, "_registry", workspaces.WorkspaceRegistry(str(path)))
+    ids = {kind: admin(capsys, "create-workspace", "--type", kind, "--name", kind, "--apply")[1]["workspace_id"]
+           for kind in ("internal", "client_service")}
+
+    def adopt(kind, source, *flags):
+        return admin(capsys, "adopt-settings", "--workspace", ids[kind], "--from", source, *flags)
+    return path, ids, adopt
+
+
+def test_adopting_refuses_a_name_that_several_old_entries_share(adoption):
+    path, ids, adopt = adoption
+    entries = {key: {"workspace_id": key, "name": "my store", "workspace_type": "internal", "budget_ceiling_monthly": budget}
+               for key, budget in (("old-1", 100.0), ("old-2", 900.0))}
+    path.write_text(json.dumps(entries))
+    for flags in ((), ("--apply",)):
+        assert adopt("internal", "my store", *flags) == (1, {"error": "ambiguous_legacy_name"})
+    assert json.loads(path.read_text()) == entries
+    assert adopt("internal", "old-2", "--apply")[1]["settings"]["budget_ceiling_monthly"] == 900.0
+    assert json.loads(path.read_text())[ids["internal"]]["budget_ceiling_monthly"] == 900.0
+
+
+@pytest.mark.parametrize("labels,target,allowed", [
+    ({"workspace_type": "client_service"}, "internal", False), ({"workspace_type": "internal"}, "client_service", False),
+    ({"workspace_type": "internal", "mode": "client_service"}, "internal", False),
+    ({"workspace_type": "client_service"}, "client_service", True), ({"workspace_type": "internal"}, "internal", True),
+    ({"workspace_type": "dry_run"}, "client_service", True), ({}, "internal", True)])
+def test_adopting_refuses_settings_of_the_other_workspace_type(adoption, labels, target, allowed):
+    path, ids, adopt = adoption
+    path.write_text(json.dumps({"old-1": {"workspace_id": "old-1", "name": "acme", "budget_ceiling_monthly": 100.0, **labels}}))
+    code, report = adopt(target, "acme", "--apply")
+    assert (code == 0) is allowed and (ids[target] in json.loads(path.read_text())) is allowed
+    assert allowed or report == {"error": "workspace_type_mismatch"}
+
+
+def test_adopting_keeps_what_another_process_wrote_meanwhile(adoption, monkeypatch):
+    path, ids, adopt = adoption
+    target = ids["internal"]
+    path.write_text(json.dumps({
+        "old-1": {"workspace_id": "old-1", "name": "acme", "budget_ceiling_monthly": 100.0},
+        target: {"workspace_id": target, "name": target, "workspace_type": "internal"}}))
+    real = persistence.update_json
+
+    def racing(edit):
+        def update(file, change):
+            entries = json.loads(path.read_text())
+            edit(entries)
+            path.write_text(json.dumps(entries))
+            real(file, change)
+        monkeypatch.setattr(persistence, "update_json", update)
+
+    racing(lambda entries: entries[target].update(mode="saas_lite", metadata={"note": "new"}, extra=1))
+    assert adopt("internal", "acme", "--apply")[1]["adopted"] is True
+    row = json.loads(path.read_text())[target]
+    assert (row["budget_ceiling_monthly"], row["mode"], row["metadata"], row["extra"]) == (100.0, "saas_lite", {"note": "new"}, 1)
+
+    racing(lambda entries: entries["old-1"].update(budget_ceiling_monthly=5000.0))
+    assert adopt("internal", "acme", "--apply")[0] == 1
+    path.write_text(json.dumps({**json.loads(path.read_text()), "old-1": {
+        "workspace_id": "old-1", "name": "acme", "budget_ceiling_monthly": 100.0}}))
+    racing(lambda entries: entries[target].update(live_mode_enabled=True, budget_ceiling_monthly=0.0))
+    assert adopt("internal", "acme", "--apply") == (1, {"error": "workspace_is_live"})
+    assert json.loads(path.read_text())[target]["budget_ceiling_monthly"] == 0.0
 
 
 def test_database_outage_is_503_without_detail(production, connect):
