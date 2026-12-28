@@ -32,9 +32,58 @@ Import `ConsultingResearchSurfacePage` from `frontend/src/features/consulting-re
 | Request version | `consulting-live-research-request-v1` |
 | Response shapes | `market-research-service-v1` or `consulting-research-surface-v1` |
 | Auth | Principal-gated; workspace from verified session (`backend/identity/http.py`) |
-| Status today | **Not implemented** on main — frontend reports `unavailable` / `auth_required` |
+| Status today | Implemented (`api/routes/consulting_research.py`); answers 503 until sign-in and the evidence store are configured |
 
-Backend dependency: mount the route over `services.market_research.build_market_research_report` (or an equivalent CRS projection), wire `get_token_verifier` + `get_workspace_repository`, reject client `workspace_id` authority.
+Setup: `docs/IDENTITY_DEPLOYMENT.md` and `docs/MARKET_EVIDENCE_STORE.md`.
+
+## Saved proposals, review and client export
+
+Backend implemented; tested with synthetic evidence on SQLite and a local PostgreSQL. No screen uses it yet, and it is not live validated.
+
+Every call needs the operator's bearer token and `X-MarketOS-Workspace: <client workspace>`, which only picks among the operator's own client workspaces. The research is read from the operator's own internal workspace. Query parameters are refused. Responses are `Cache-Control: no-store`.
+
+| Call | Body | Success |
+|---|---|---|
+| `POST /api/consulting-research/proposals` | exactly the `proposal-draft` body, `consulting-proposal-draft-request-v1` | `consulting-proposal-v1` |
+| `GET /api/consulting-research/proposals/{proposal_id}` | none | `consulting-proposal-v1` |
+| `POST /api/consulting-research/proposals/{proposal_id}/review` | `{"request_version": "consulting-proposal-review-request-v1", "review_digest": "...", "decision": "approve_for_export"}` or `"reject"`; no other field | `consulting-proposal-v1` |
+| `GET /api/consulting-research/proposals/{proposal_id}/export` | none | `consulting-proposal-client-export-v1` |
+
+`consulting-proposal-v1`:
+
+```jsonc
+{
+  "schema": "consulting-proposal-v1",
+  "proposal_id": "consulting-proposal-<24 hex>",  // same request, same ID
+  "review_digest": "<sha256>",                    // send back the one the person read
+  "draft": { },                                   // as in the proposal-draft response; its authority flags stay false
+  "research": { },                                // as in the proposal-draft response, or null
+  "review": { "status": "requires_review | approved_for_export | rejected | outdated", "human_approved": false,
+              "reviewed_at": "...", "reviewed_by_submitter": true },  // last two only when approved or rejected
+  "delivery": { "authority": "evaluation.companyos.approval_ledger", "request_type": "customer_message",
+                "status": "blocked_by_policy", "external_action_performed": false }
+}
+```
+
+`consulting-proposal-client-export-v1` is the only one of these that may go to a client: `schema`, `workspace_id`, `proposal_id`, `notice`, `scope`, `inclusions`, `exclusions`, `assumptions`, `research_evidence_modes` (for example `["manual"]`; show it, because manual evidence is not live proof), `client_export` (the TrustOS envelope) and `document_sha256`. It holds no research findings, costs or price.
+
+| Status | `detail` | Meaning |
+|---|---|---|
+| 401, 403 | `{"code"}` | not signed in, or not an operator of that client workspace |
+| 404 | `"proposal_not_found"` | unknown ID, or not this operator's |
+| 404 | `"review_unavailable"` | the evidence behind it is gone, expired or matches more than one subject |
+| 409 | `{"code": "proposal_not_ready", "blockers"}` | approving a draft that is not `draft_ready` |
+| 409 | `{"code": "proposal_not_client_safe", "blockers"}` | the export boundary refuses the wording |
+| 409 | `{"code": "proposal_changed", "blockers"}` | the draft is not the one reviewed; read it again and review it again |
+| 409 | `{"code": "proposal_not_reviewed" or "proposal_review_rejected", "blockers"}` | export without a current approval |
+| 409 | `{"code": "proposal_already_rejected", "blockers"}` | a rejected draft needs a change before it can be approved |
+| 422 | `"invalid_research_request"` or `{"code", "reason"}` | malformed request |
+| 503 | `"proposal_unavailable"`, `"review_unavailable"` or `{"code"}` | storage or sign-in unavailable |
+
+* A draft is rebuilt from current evidence on every call. New evidence, evidence that turned stale, or a changed linked report makes an approval `outdated`.
+* An approval can be withdrawn with `reject`. The submitter may approve their own proposal; `reviewed_by_submitter` says so.
+* Approval covers the wording only. It is not a quote, contract, invoice or authority to work, and nothing is sent.
+* Requests and reviews are files in the client workspace's artifact folder under `MARKETOS_STATE_DIR`, with the reviewer's identity. That directory must survive restarts and be shared by all API processes.
 
 ## Evidence
 

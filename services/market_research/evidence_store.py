@@ -28,11 +28,11 @@ from backend.identity.roles import INTELLIGENCE_RUN
 from backend.identity.workspaces import WorkspaceAccess
 from services.market_research_evidence.identity import validate_candidate_id
 
-from .schemas import OFFERING_KINDS
+from .schemas import OFFERING_KINDS, SUPPLIED_EVIDENCE_MODES
 
 PILLARS = ("marketplace_report", "supplier_report", "consumer_report")
 MAX_BYTES = 512 * 1024
-IMPORT_MODES = frozenset({"sanitized_report", "manual", "manual_import", "derived"})
+IMPORT_MODES = SUPPLIED_EVIDENCE_MODES
 LIVE_MODE = "live_readonly"
 
 _FILTERS = ("candidate_id", "geography", "language", "category", "buyer_context")

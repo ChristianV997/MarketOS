@@ -18,6 +18,11 @@ def test_a_report_with_blockers_is_blocked():
 def test_fixture_evidence_never_reads_as_ready():
     assert _report_status((), [{"evidence_mode": "fixture_demo"}]) == "needs_live_data"
     assert _report_status((), [{"evidence_mode": "live_readonly"}]) == "ready_for_client_service"
+    for mode in ("mock", "demo", "synthetic", "unknown", "Fixture", "", None, ["manual"]):
+        assert _report_status((), [{"evidence_mode": "manual"}, {"evidence_mode": mode}]) == "needs_live_data", mode
+    assert _report_status((), [{"candidates": []}]) == "needs_live_data"
+    for mode in ("manual", "manual_import", "sanitized_report", "derived"):
+        assert _report_status((), [{"evidence_mode": mode}, None]) == "ready_for_client_service"
 
 
 def test_only_live_evidence_becomes_an_observed_fact():
