@@ -227,7 +227,10 @@ def _run_obsidian_sync() -> dict[str, Any]:
     return {"status": "ok", "exported": exported}
 
 
-_DROPSHIP_MIN_INTERVAL_S = float(os.getenv("DROPSHIP_MIN_INTERVAL_S", "900"))
+# Research cycle at most every 6h (was 15 min). The cycle itself also
+# refuses to launch while a product's trial runs or within
+# DROPSHIP_MIN_LAUNCH_GAP_H of the last launch (backend.dropship.launch_policy).
+_DROPSHIP_MIN_INTERVAL_S = float(os.getenv("DROPSHIP_MIN_INTERVAL_S", "21600"))
 _dropship_limiter = RateLimiter(interval_s=_DROPSHIP_MIN_INTERVAL_S)
 
 _ORGANIC_POST_MIN_INTERVAL_S = float(os.getenv("ORGANIC_POST_MIN_INTERVAL_S", "21600"))
@@ -463,6 +466,17 @@ def _wait_for_next_tick() -> None:
 
 def _write_checkpoint(tick: int) -> None:
     """Best-effort periodic state save. Never raises out to the tick loop."""
+    if _checkpoint_unreadable:
+        _restore_state(attempts=1)
+    if _checkpoint_unreadable:
+        # Saving now would replace the history that could not be read.
+        _log.warning("orchestrator_checkpoint_skipped tick=%s unreadable=%s", tick, STATE_PATH)
+        try:
+            from backend.aws.heartbeat import push_heartbeat
+            push_heartbeat(node=_NODE_NAME)  # still alive: the standby must not take over
+        except Exception as exc:
+            _log.debug("heartbeat_push_skipped error=%s", exc)
+        return
     try:
         import backend.api as _api
         from backend.core.serializer import save
@@ -491,6 +505,34 @@ def _write_checkpoint(tick: int) -> None:
         _log.warning("orchestrator_checkpoint_failed tick=%s error=%s", tick, exc)
 
 
+_RESTORE_ATTEMPTS = 5
+_RESTORE_RETRY_S = 0.5
+# Set when a checkpoint exists but cannot be read; no checkpoint is written until it can.
+_checkpoint_unreadable = False
+
+
+def _restore_state(attempts: int = _RESTORE_ATTEMPTS) -> str:
+    """Adopt the saved state, retrying while another process holds the file."""
+    global _checkpoint_unreadable
+    for attempt in range(1, attempts + 1):
+        try:
+            import backend.api as _api
+            from backend.core.serializer import load
+
+            loaded = load(STATE_PATH)
+            if loaded:
+                _api._state = loaded
+            _checkpoint_unreadable = False
+            return "restored" if loaded else "none"
+        except Exception as exc:
+            if attempt == attempts:
+                _checkpoint_unreadable = True
+                _log.warning("orchestrator_checkpoint_restore_failed error=%s", exc)
+            else:
+                time.sleep(_RESTORE_RETRY_S)
+    return "none"
+
+
 def _restore_checkpoint() -> None:
     """Best-effort startup restore, plus a one-shot incomplete-workflow scan.
 
@@ -498,17 +540,7 @@ def _restore_checkpoint() -> None:
     already loaded state in this process (the common co-deployed case) —
     load() is idempotent and simply re-reads the same file.
     """
-    outcome = "none"
-    try:
-        import backend.api as _api
-        from backend.core.serializer import load
-
-        loaded = load(STATE_PATH)
-        if loaded:
-            _api._state = loaded
-            outcome = "restored"
-    except Exception as exc:
-        _log.warning("orchestrator_checkpoint_restore_failed error=%s", exc)
+    outcome = _restore_state()
     try:
         from backend.observability.metrics import checkpoint_recoveries_total
         checkpoint_recoveries_total.labels(outcome=outcome).inc()
@@ -596,13 +628,20 @@ def _run_execution_cycle() -> dict[str, Any]:
     # Import the module (not a destructured `from ... import _state`) so we
     # see the live current value and can publish the updated state back to
     # it — a destructured import captures a snapshot at import time.
+    cycle_failed = False
     try:
         import backend.api as _api
         with _api._lock:
             state = _api._state
-            updated = run_cycle(state)
+            try:
+                updated = run_cycle(state)
+            except Exception:
+                cycle_failed = True
+                raise
             _api._state = updated
     except Exception:
+        if cycle_failed:
+            raise  # worker_safe reports it; a blank-state rerun would report success
         updated = run_cycle(SystemState())
     return {
         "status":  "ok",
@@ -615,9 +654,7 @@ def _run_execution_cycle() -> dict[str, Any]:
 @worker_safe()
 def _run_feedback_collection() -> dict[str, Any]:
     """Classify recent content events, extract patterns, and update playbooks."""
-    from core.content.feedback import batch_classify
-    from core.content.patterns import extract_patterns, pattern_store
-    from core.content.playbook import generate_playbook, playbook_memory
+    from core.content.feedback_ledger import collect_feedback
     try:
         from backend.api import _state  # type: ignore[attr-defined]
         rows = list(_state.event_log.rows[-50:])
@@ -625,21 +662,13 @@ def _run_feedback_collection() -> dict[str, Any]:
         rows = []
     if not rows:
         return {"status": "skipped", "reason": "no_events"}
-    classified = batch_classify(rows)
-    winners = [e for e in classified if e.get("label") == "WINNER"]
-    if winners:
-        patterns = extract_patterns(winners)
-        pattern_store.update(patterns)
-        products = {e.get("product", "") for e in winners if e.get("product")}
-        for product in products:
-            product_events = [e for e in classified if e.get("product") == product]
-            try:
-                from core.system.phase_controller import phase_controller
-                phase = phase_controller.current.value
-            except Exception:
-                phase = "EXPLORE"
-            playbook_memory.upsert(generate_playbook(product, product_events, phase))
-    return {"status": "ok", "classified": len(classified), "winners": len(winners)}
+    try:
+        from core.system.phase_controller import phase_controller
+        phase = phase_controller.current.value
+    except Exception:
+        phase = "EXPLORE"
+    # The same rows are read on every run; collect_feedback counts each one once.
+    return {"status": "ok", **collect_feedback(rows, phase)}
 
 
 _SCALING_MIN_INTERVAL_S = float(os.getenv("SCALING_MIN_INTERVAL_S", "900"))
@@ -717,7 +746,13 @@ def _run_scaling_worker() -> dict[str, Any]:
         except Exception:
             pass
         from backend.decision.organic_gate import gate_launch
-        for pb in playbook_memory.all():
+        # Real-money launches come only from the validated, ranked, approved
+        # dropship path. Playbook relaunches stay dry-run unless explicitly
+        # allowed with PLAYBOOK_LIVE_LAUNCH=true.
+        playbooks = playbook_memory.all()
+        if not _DRY_RUN and os.getenv("PLAYBOOK_LIVE_LAUNCH", "false").lower() != "true":
+            playbooks = []
+        for pb in playbooks:
             if not gate_launch(pb):
                 continue
             now = time.time()
@@ -977,8 +1012,10 @@ def _run_metrics_ingestion() -> dict[str, Any]:
     try:
         from backend.integrations.meta_ads_client import get_ad_spend
         meta = get_ad_spend(last_n_minutes=60)
-        metrics["meta_spend"]     = meta.get("total_spend", 0.0)
-        metrics["meta_campaigns"] = len(meta.get("campaigns", []))
+        # Placeholder figures (Meta not live or the call failed) are not spend.
+        if meta.get("source") == "live":
+            metrics["meta_spend"]     = meta.get("total_spend", 0.0)
+            metrics["meta_campaigns"] = len(meta.get("campaigns", []))
     except Exception as exc:
         _log.debug("metrics_meta_failed error=%s", exc)
 
@@ -998,8 +1035,19 @@ def _run_metrics_ingestion() -> dict[str, Any]:
         from core.content.patterns import extract_patterns, pattern_store
         from core.content.feedback import classify_video, engagement_score
 
+        # Only TikTok campaigns go to TikTok's report (a Meta campaign id
+        # there got TikTok's simulated dry-run ROAS). Dropship campaigns are
+        # measured by backend.dropship.performance from real spend and real
+        # orders, so they are left out here to avoid counting them twice.
+        try:
+            from backend.optimization.campaign_ranking import dropship_campaigns
+            dropship_ids = set(dropship_campaigns())
+        except Exception:
+            dropship_ids = set()
         with _campaign_state_lock:
-            campaign_ids = list(_campaign_artifacts.keys())[:10]
+            campaign_ids = [cid for cid in _campaign_artifacts
+                            if _campaign_platforms.get(cid, "tiktok") == "tiktok"
+                            and cid not in dropship_ids][:10]
         if campaign_ids:
             roas_map = fetch_roas(campaign_ids)
             metrics["tiktok_campaign_count"] = len(roas_map)
@@ -1054,6 +1102,16 @@ def _run_metrics_ingestion() -> dict[str, Any]:
     except Exception as exc:
         _log.debug("metrics_tiktok_failed error=%s", exc)
 
+    # Dropship campaigns: real platform spend + real paid orders, logged as
+    # increments, for the trial ranking (boost winners, kill losers).
+    try:
+        from backend.dropship.performance import collect_dropship_metrics
+        dropship = collect_dropship_metrics()
+        if dropship.get("status") == "ok":
+            metrics["dropship_campaigns_measured"] = dropship.get("recorded", 0)
+    except Exception as exc:
+        _log.debug("dropship_metrics_failed error=%s", exc)
+
     commerce_reconciled = _reconcile_delayed_commerce_metrics(calibration_store)
     if commerce_reconciled:
         metrics["commerce_campaigns_reconciled"] = commerce_reconciled
@@ -1077,15 +1135,22 @@ def _with_retry(fn: Any, attempts: int = 2) -> dict[str, Any]:
     """Run worker fn up to ``attempts`` times.
 
     - Returns first ``ok`` or ``skipped`` result immediately.
+    - A ``rate_limited`` skip did not run the worker: it neither hides an error
+      from the attempt before it nor resets the consecutive error count.
     - On repeated ``error`` status, emits an ``anomaly.detected`` event.
     - Never raises — always returns a status dict.
     """
     last_result: dict[str, Any] = {"status": "error", "error": "no_attempts"}
     for attempt in range(attempts):
         try:
-            last_result = fn()
+            result = fn()
         except Exception as exc:
-            last_result = {"status": "error", "error": str(exc)}
+            result = {"status": "error", "error": str(exc)}
+        if result.get("status") == "skipped" and result.get("reason") == "rate_limited":
+            if attempt == 0:
+                return result
+            break
+        last_result = result
         if last_result.get("status") in ("ok", "skipped"):
             _worker_error_counts[fn.__name__] = 0
             return last_result

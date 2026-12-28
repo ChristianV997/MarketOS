@@ -22,8 +22,8 @@ def _dry_env(monkeypatch):
 def _order(order_id="o1"):
     return {
         "order_id": order_id, "supplier_product_id": "sp_1", "qty": 1,
-        "shipping": {"line1": "1 Main St", "city": "Austin", "state": "TX",
-                    "postal_code": "78701", "country": "US"},
+        "shipping": {"name": "Ana Ruiz", "line1": "1 Main St", "city": "Austin",
+                    "state": "TX", "postal_code": "78701", "country": "US"},
     }
 
 
@@ -267,7 +267,7 @@ class TestCJOrderIdempotency:
                 pass
 
             def json(self):
-                return {"data": {"list": [{"orderId": "cj_existing_1"}]}}
+                return {"data": {"list": [{"orderId": "cj_existing_1", "orderNum": "order_1"}]}}
 
         monkeypatch.setattr("requests.get", lambda *a, **kw: _ExistingResponse())
         monkeypatch.setattr("requests.post",
@@ -305,12 +305,13 @@ class TestCJOrderIdempotency:
         monkeypatch.setattr("requests.get", lambda *a, **kw: _EmptyResponse())
         monkeypatch.setattr("requests.post", lambda *a, **kw: _CreatedResponse())
 
+        monkeypatch.setenv("CJ_DEFAULT_LOGISTIC_NAME", "CJPacket Ordinary")
         client = CJDropshippingClient()
         result = client._live_place_order(_order("order_2"))
         assert result["status"] == "ok"
         assert result["supplier_order_id"] == "cj_new_1"
 
-    def test_lookup_failure_falls_through_to_create(self, monkeypatch):
+    def test_lookup_failure_creates_nothing_and_asks_for_a_retry(self, monkeypatch):
         monkeypatch.setenv("SUPPLIER_ORDERS_DRY_RUN", "false")
         monkeypatch.setenv("CJ_API_KEY", "fake")
         monkeypatch.setenv("CJ_EMAIL", "ops@example.com")
@@ -329,7 +330,7 @@ class TestCJOrderIdempotency:
                            lambda *a, **kw: (_ for _ in ()).throw(ConnectionError("down")))
         monkeypatch.setattr("requests.post", lambda *a, **kw: _CreatedResponse())
 
+        monkeypatch.setenv("CJ_DEFAULT_LOGISTIC_NAME", "CJPacket Ordinary")
         client = CJDropshippingClient()
-        result = client._live_place_order(_order("order_3"))
-        assert result["status"] == "ok"
-        assert result["supplier_order_id"] == "cj_new_2"
+        with pytest.raises(sup_mod.ExistingOrderLookupError):  # place_order turns it into "retry"
+            client._live_place_order(_order("order_3"))

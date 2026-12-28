@@ -102,11 +102,70 @@ def _adgroup_ids() -> dict[str, str]:
     lives on the ad set, not the campaign. Lazy/guarded import so this
     module has no hard dependency on the orchestrator entrypoint (e.g.
     when used standalone or in isolated tests)."""
+    out: dict[str, str] = {}
+    # Dropship launches keep their ad set ids on disk, so a campaign launched
+    # by an approved proposal (API process) or before a restart can still be
+    # boosted.
+    try:
+        from backend.dropship.launch_policy import adgroup_ids
+        out.update(adgroup_ids())
+    except Exception:
+        pass
     try:
         from orchestrator.main import _campaign_artifacts
-        return {cid: artifact.adgroup_id for cid, artifact in _campaign_artifacts.items()}
+        for cid, artifact in _campaign_artifacts.items():
+            if artifact.adgroup_id:
+                out.setdefault(cid, artifact.adgroup_id)
     except Exception:
-        return {}
+        pass
+    return out
+
+
+def _fit_boosts_to_cap(decisions: list[dict]) -> None:
+    """Hold winner boosts inside the profit-based daily cap, best-ranked
+    winner first: a boost takes only the room left under the cap after the
+    budgets already running, and waits (maintain) when there is none. The
+    risk gate checks again when the boost is applied."""
+    try:
+        from backend.risk.profit_budget import daily_cap
+        from backend.dropship.launch_policy import committed_daily_budget
+        room = daily_cap() - committed_daily_budget()
+    except Exception:
+        return
+    for d in sorted(decisions, key=lambda x: x.get("rank", 0)):
+        if d.get("action") != "scale_up":
+            continue
+        extra = d["new_budget"] - d["current_budget"]
+        if room <= 0.01:
+            d["action"], d["new_budget"] = "maintain", d["current_budget"]
+            d["reason"] += "; boost waits until profit raises the daily cap"
+            continue
+        if extra > room:
+            d["new_budget"] = round(d["current_budget"] + room, 2)
+            d["reason"] += f"; boost held to the daily cap (+${room:.2f})"
+            extra = room
+        room -= extra
+
+
+def _hold_dropship_increase(decision: dict, shadow_simulation: bool) -> None:
+    """Give a dropship trial decision the same execution rules as every
+    other decision: kills and cuts are automatic reductions; a boost is kept
+    as recommended_budget and held for review (maintain), never actuated."""
+    action = decision.get("action", "maintain")
+    if shadow_simulation:
+        mode = "shadow_simulation"
+    elif action in ("kill", "scale_down"):
+        mode = "automatic_reduction"
+    else:
+        mode = "review_required"
+        if action == "scale_up":
+            decision["recommended_budget"] = decision["new_budget"]
+            decision["action"] = "maintain"
+            decision["new_budget"] = decision["current_budget"]
+            decision["reason"] = f"review required: {decision['reason']}"
+    decision["decision_mode"] = mode
+    decision["execution_authorized"] = mode == "automatic_reduction"
+    decision.setdefault("economics_evidence", "dropship_trial_metrics")
 
 
 def compute_scaling_decisions(
@@ -135,8 +194,45 @@ def compute_scaling_decisions(
 
     budgets = _current_budgets()
     decisions: list[dict[str, Any]] = []
+
+    # Dropship campaigns follow the trial rules (rank by results, kill
+    # losers fast, flag winners) at any spend level; see campaign_ranking.
+    # Kills are spend reductions and actionable; a winner's boost is a
+    # recommendation held for review like every other increase.
+    dropship_ids: set[str] = set()
+    try:
+        from backend.optimization.campaign_ranking import rank_dropship_decisions
+        from backend.dropship.launch_policy import launch_history, trial_window_hours
+        # Judge each campaign on everything since its launch, not just the
+        # last few days, so an older campaign's early spend isn't forgotten.
+        oldest = min((float(l.get("ts", 0) or 0) for l in launch_history()), default=time.time())
+        since_launch_days = int((time.time() - oldest) // 86400) + 1
+        trial_days = int(trial_window_hours() // 24) + 1
+        dropship_decisions = rank_dropship_decisions(
+            campaign_performance(lookback_days=max(lookback_days, trial_days, since_launch_days)),
+            budgets)
+        for d in dropship_decisions:
+            d["new_budget"] = round(min(d["new_budget"],
+                                        d["current_budget"] * _MAX_GROWTH_MULT,
+                                        _MAX_DAILY_BUDGET), 2)
+        # Recommended boosts stay inside the profit-based daily cap.
+        _fit_boosts_to_cap(dropship_decisions)
+        for d in dropship_decisions:
+            _hold_dropship_increase(d, shadow_simulation)
+        decisions.extend(dropship_decisions)
+        dropship_ids = {d["campaign_id"] for d in dropship_decisions}
+    except Exception as exc:
+        _log.warning("dropship_ranking_failed error=%s", exc)
+
     for perf in campaign_performance(lookback_days=lookback_days):
         spend = perf["spend"]
+        if perf["campaign_id"] in dropship_ids:
+            continue
+        if perf.get("ambiguous_id"):
+            # Budgets and platform calls are keyed by bare campaign id; with
+            # two campaigns behind one id, any action could hit the wrong one.
+            _log.warning("scaling_skipped_ambiguous campaign=%s", perf["campaign_id"])
+            continue
         if spend < min_spend_threshold:
             continue
 
@@ -213,8 +309,11 @@ def compute_scaling_decisions(
         })
         _log.info("scaling_review campaign=%s mode=%s action=%s", cid, mode, action)
 
-    return sorted(decisions, key=lambda d: d["roas"] if d["roas"] is not None else -math.inf,
-                  reverse=True)
+    # Dropship campaigns first, in rank order (best results first), then
+    # everything else best-ROAS-first as before.
+    return sorted(decisions, key=lambda d: (
+        d.get("source") != "dropship_trial", d.get("rank", 0),
+        -(d["roas"] if d.get("roas") is not None else -math.inf)))
 
 
 def _journal_budget_apply(decision: dict, live: bool) -> None:
@@ -235,6 +334,26 @@ def _journal_budget_apply(decision: dict, live: bool) -> None:
     except Exception:
         _log.warning("budget_apply_journal_failed campaign=%s",
                     decision.get("campaign_id", ""), exc_info=True)
+
+
+def _save_dropship_outcomes(decisions: list[dict], results: list[dict]) -> None:
+    """Record what actually happened to dropship campaigns: a paused campaign
+    is killed for good (its budget stops counting against the daily cap),
+    and a cut budget is saved as the campaign's budget."""
+    try:
+        from backend.dropship.launch_policy import update_campaign
+    except Exception:
+        return
+    now = time.time()
+    for d, r in zip(decisions, results):
+        if d.get("source") != "dropship_trial" or r.get("status") != "ok":
+            continue
+        cid = d.get("campaign_id", "")
+        if d.get("action") == "kill":
+            update_campaign(cid, status="killed", budget=0.0, killed_ts=now,
+                            kill_reason=d.get("reason", ""))
+        elif d.get("action") in ("scale_up", "scale_down"):
+            update_campaign(cid, budget=float(d.get("new_budget", 0.0)), budget_ts=now)
 
 
 def apply_scaling_decisions(decisions: list[dict]) -> dict[str, Any]:
@@ -287,6 +406,7 @@ def apply_scaling_decisions(decisions: list[dict]) -> dict[str, Any]:
         actuation = apply_decisions_live(decisions, adgroup_ids=_adgroup_ids())
         actuated, errors = actuation["applied"], actuation["errors"]
         not_actuated += [r["campaign_id"] for r in actuation["results"] if r["status"] == "error"]
+        _save_dropship_outcomes(decisions, actuation["results"])
 
     return {
         "status": "ok",

@@ -45,7 +45,7 @@ class CustomerIntelligenceSprint:
 
 
 def _default_workspace() -> ClientWorkspace:
-    return get_workspace_registry().register(ClientWorkspace(name="ephemeral", workspace_type="internal"))
+    return get_workspace_registry().register_if_absent(ClientWorkspace(name="ephemeral", workspace_type="internal"))
 
 
 def build_customer_intelligence_sprint(

@@ -3,11 +3,12 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 
 const apiBaseSource = await readFile(new URL("../src/lib/apiBase.ts", import.meta.url), "utf8");
-const headerSource = await readFile(new URL("../src/components/PhaseHeader.tsx", import.meta.url), "utf8");
+const headerSource = await readFile(new URL("../src/components/layout/Shell.tsx", import.meta.url), "utf8");
+const socketSource = await readFile(new URL("../src/hooks/useWebSocket.ts", import.meta.url), "utf8");
 
 test("backend-unavailable UI does not claim live connectivity", () => {
-  assert.match(headerSource, /connected \? "live" : "reconnecting"/);
-  assert.match(headerSource, /reconnecting/);
+  assert.match(headerSource, /LIVE_STATUS_LABEL\[liveStatus\]/);
+  assert.match(socketSource, /reconnecting: "reconnecting"/);
 });
 
 test("api base helper preserves empty default for same-origin dev proxy", () => {

@@ -21,7 +21,7 @@ SERVICE_NAME = "creative_growth"
 
 
 def _default_workspace() -> ClientWorkspace:
-    return get_workspace_registry().register(ClientWorkspace(name="ephemeral", workspace_type="internal"))
+    return get_workspace_registry().register_if_absent(ClientWorkspace(name="ephemeral", workspace_type="internal"))
 
 
 def recommend_next_creative_batch(

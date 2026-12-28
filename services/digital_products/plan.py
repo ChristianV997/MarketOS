@@ -26,7 +26,7 @@ _DEFAULT_METRICS = ["visitors", "lead-magnet opt-in rate", "checkout conversion 
 
 
 def _default_workspace() -> ClientWorkspace:
-    return get_workspace_registry().register(ClientWorkspace(name="ephemeral", workspace_type="internal"))
+    return get_workspace_registry().register_if_absent(ClientWorkspace(name="ephemeral", workspace_type="internal"))
 
 
 def build_digital_product_plan(
@@ -84,6 +84,8 @@ def build_digital_product_plan(
         metrics_to_track=list(_DEFAULT_METRICS), decision_criteria=decision_criteria,
         dry_run=workspace.dry_run_default,
     )
+    if validation.verdict == "unsafe" or price <= 0:
+        result.status = "blocked"
 
     try:
         from services.reporting import save_report_artifacts

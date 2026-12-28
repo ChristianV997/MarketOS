@@ -25,10 +25,11 @@ DEFAULT_OFFERING_KIND = "unknown"
 # collision detection); "stale"/"future" are read from the caller-supplied
 # report's own observed_at/as_of-shaped fields, never computed by comparing
 # against a live clock this service does not have.
-EVIDENCE_STATUSES = ("supplied", "missing", "stale", "future", "conflict")
+EVIDENCE_STATUSES = ("supplied", "missing", "stale", "future", "conflict", "unknown", "fixture")
 
 FIXTURE_LIKE_EVIDENCE_MODES = frozenset({"fixture", "fixture_demo", "manual_import", "manual"})
-LIVE_EVIDENCE_MODES = frozenset({"observed", "live_readonly", "verified", "sanitized_report"})
+# Only these make a supplied observation an observed fact. A sanitized report is an import, not a live read.
+LIVE_EVIDENCE_MODES = frozenset({"observed", "live_readonly", "verified"})
 
 
 @dataclass(frozen=True)
@@ -131,7 +132,7 @@ class MarketResearchResult:
     read_only: bool = True
     network_calls: bool = False
     mutated: bool = False
-    status: str = "ready_for_client_service"
+    status: str = "blocked"  # the builder raises it only when nothing blocks the report
     generated_at: float = field(default_factory=time.time)
     disclaimer: str = (
         "This report is offline validation guidance composed from the evidence supplied. "

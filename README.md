@@ -116,7 +116,7 @@ The CUSUM changepoint signal is journaled every cycle (`shadow_regime_changepoin
 - `simulation/` — DuckDB replay store for historical analysis, Ridge scoring model, calibration store.
 - `api/` + `backend/api.py` — FastAPI app (100+ endpoints across the quant core and the `services/*` commercial layer: decisions, budget, portfolio, agents, risk kill-switch, orchestration traces, observability, dropship dashboard, `/api/services/*`) + a `/ws` WebSocket event stream that the frontend now actually connects to.
 - `backend/workspaces/` + `backend/experiments/` + `backend/ledger/` + `backend/providers/` + `backend/costs/` + `backend/stack_planner/` + `services/*` + `marketos/cli.py` — the modular commercial layer described in full below.
-- `frontend/` — React 18 + Vite + Tailwind + react-router-dom dashboard. Two things live here now: the router app (`Shell` layout + `Sidebar` nav — Dashboard, Campaigns, Products, Creatives, Signals, Runtime, Risk, Replay, **Services**), which is what actually mounts from `main.tsx`; and the original tab-based `App.tsx` component tree, kept in the repo (unmounted) rather than deleted. Dev-mode only (not served by the backend; run via `vite dev` — see Getting started).
+- `frontend/` — React 18 + Vite + Tailwind + react-router-dom dashboard. It is one router app (`Shell` layout + `Sidebar` nav — Dashboard, Campaigns, Products, Creatives, Signals, Runtime, Risk, Replay, **Services**), mounted from `main.tsx`. Dev-mode only (not served by the backend; run via `vite dev` — see Getting started).
 
 ---
 
@@ -279,7 +279,7 @@ marketos/         CLI entrypoint (marketos/cli.py) for the services/* modules + 
 api/              FastAPI route modules incl. api/routes/{services,stack}.py, dashboards, WS stream
 frontend/         React + Vite + react-router-dom dashboard: Shell/Sidebar router app
                   (Dashboard, Campaigns, Products, Creatives, Signals, Runtime, Risk,
-                  Replay, Services) + the original tab-based App.tsx (kept, unmounted)
+                  Replay, Services)
 simulation/       DuckDB replay, scoring model, calibration store, Monte Carlo (Phase 7)
 docs/             SERVICE_MODULES.md, MARKETOS_MODULAR_ARCHITECTURE.md,
                   COMMERCE_LEDGER.md, LIVE_MODE_SAFETY.md, DAO_FUTURE_ARCHITECTURE.md,

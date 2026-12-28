@@ -111,9 +111,13 @@ def _launched_products() -> dict[str, dict]:
             "confidence": float(launch.get("confidence", 0.5)),
             "retail_price": launch.get("retail_price"),
             "budget": float(launch.get("budget", 0.0)),
-            "campaign_ids": [c.get("campaign_id", "")
-                             for c in launch.get("campaigns", [])
-                             if c.get("campaign_id")],
+            # Each campaign once: a launch that lists an id twice must not
+            # count its spend and revenue twice.
+            "campaign_ids": list(dict.fromkeys(
+                c.get("campaign_id", "") for c in launch.get("campaigns", [])
+                if c.get("campaign_id"))),
+            "platforms": {c.get("campaign_id", ""): c.get("platform", "")
+                          for c in launch.get("campaigns", []) if c.get("campaign_id")},
         }
     return out
 
@@ -131,15 +135,39 @@ def calculate_profitability(lookback_days: int = 7) -> dict[str, Any]:
     launched = _launched_products()
     perf = campaign_performance(lookback_days=lookback_days)
 
-    # campaign_id → (spend, revenue); campaign→product resolves via launch
-    # snapshot first, falling back to the metric log's own attribution.
-    by_campaign = {c["campaign_id"]: c for c in perf}
+    # campaign→product resolves via the launch snapshot first, falling back
+    # to the metric log's own attribution. Ownership must be unambiguous: a
+    # bare id claimed by two products, or behind two campaigns in the log
+    # (another platform or ad account), is credited to nobody and listed
+    # under ambiguous_campaigns, never split or redistributed.
+    perf_by_id: dict[str, list[dict]] = {}
+    for c in perf:
+        perf_by_id.setdefault(c["campaign_id"], []).append(c)
+    claims: dict[str, set] = {}
+    for product, launch in launched.items():
+        for cid in launch["campaign_ids"]:
+            claims.setdefault(cid, set()).add(product)
+    ambiguous = sorted({cid for cid, who in claims.items() if len(who) > 1}
+                       | {cid for cid, rows in perf_by_id.items() if len(rows) > 1})
+    ambiguous_set = set(ambiguous)
+
+    def _owned(cid: str, platform: str = "") -> dict | None:
+        """The one metric entry for *cid*, or None when absent or ambiguous."""
+        if cid in ambiguous_set:
+            return None
+        rows = perf_by_id.get(cid) or []
+        if len(rows) != 1:
+            return None
+        if platform and rows[0].get("platform") and rows[0]["platform"] != platform:
+            return None
+        return rows[0]
 
     # Revenue reconciliation (Phase 1 of the ROI overhaul): Shopify orders
     # carry no per-product/campaign tag, so ground truth is only available
     # at the portfolio level — reconcile total platform-claimed revenue
     # against it, then use each campaign's *reconciled* share below.
-    raw_campaign_revenue = {c["campaign_id"]: c["revenue"] for c in perf}
+    # Keyed by scope, so two campaigns sharing a bare id stay two entries.
+    raw_campaign_revenue = {c.get("scope") or c["campaign_id"]: c["revenue"] for c in perf}
     shopify_gt = _shopify_ground_truth(lookback_days)
     stripe_gt = _stripe_ground_truth(lookback_days)
     # Shopify orders and Stripe charges are additive, non-overlapping revenue
@@ -153,10 +181,11 @@ def calculate_profitability(lookback_days: int = 7) -> dict[str, Any]:
     reconciled_by_campaign = reconciliation.per_campaign_revenue
     use_reconciled = _reconcile_live()
 
-    def _reconciled_revenue_for(cid: str, raw: float) -> float:
+    def _reconciled_revenue_for(entry: dict) -> float:
         """Always the reconciled figure, for shadow-mode comparison —
         independent of whether it's live-driving `revenue`/`actual_roas`."""
-        return reconciled_by_campaign.get(cid, raw)
+        return reconciled_by_campaign.get(entry.get("scope") or entry["campaign_id"],
+                                          entry["revenue"])
 
     products: list[dict] = []
     awaiting: list[str] = []
@@ -165,21 +194,20 @@ def calculate_profitability(lookback_days: int = 7) -> dict[str, Any]:
 
     for product, launch in launched.items():
         spend = revenue_raw = revenue_reconciled = 0.0
-        seen_cids: set[str] = set()
         for cid in launch["campaign_ids"]:
-            c = by_campaign.get(cid)
+            c = _owned(cid, launch["platforms"].get(cid, ""))
             if c:
                 spend += c["spend"]
                 revenue_raw += c["revenue"]
-                revenue_reconciled += _reconciled_revenue_for(cid, c["revenue"])
-                seen_cids.add(cid)
+                revenue_reconciled += _reconciled_revenue_for(c)
         # metric rows attributed by product name but launched under an
-        # unknown/rotated campaign id still count
+        # unknown/rotated campaign id still count, if no launch claims the id
         for c in perf:
-            if c["product"] == product and c["campaign_id"] not in seen_cids:
+            if (c["product"] == product and c["campaign_id"] not in claims
+                    and c["campaign_id"] not in ambiguous_set):
                 spend += c["spend"]
                 revenue_raw += c["revenue"]
-                revenue_reconciled += _reconciled_revenue_for(c["campaign_id"], c["revenue"])
+                revenue_reconciled += _reconciled_revenue_for(c)
 
         if spend <= 0:
             awaiting.append(product)
@@ -229,6 +257,7 @@ def calculate_profitability(lookback_days: int = 7) -> dict[str, Any]:
         "profitable_count": sum(1 for p in products if p["status"] == "profitable"),
         "products": sorted(products, key=lambda p: p["actual_profit"], reverse=True),
         "awaiting_data": awaiting,
+        "ambiguous_campaigns": ambiguous,
         "accuracy": {
             "avg_roas_error_pct": round(avg_error, 1),
             "bias": ("optimistic" if avg_error < 0 else

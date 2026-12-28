@@ -29,6 +29,20 @@ export function isAccessRefusal(error: unknown): boolean {
   return error instanceof ApiRequestError && error.status in REFUSALS;
 }
 
+const UNAVAILABLE_POLL_MS = 60_000;
+
+/**
+ * A `refetchInterval` that does not keep asking a server that refused. 401 and 403
+ * stop the polling; opening the screen again or changing session asks once more.
+ * 503 can clear by itself (a server starting up), so it is asked again, slowly.
+ */
+export function pollEvery(ms: number) {
+  return ({ state: { error } }: { state: { error: unknown } }): number | false => {
+    if (!isAccessRefusal(error)) return ms;
+    return (error as ApiRequestError).status === 503 ? Math.max(ms, UNAVAILABLE_POLL_MS) : false;
+  };
+}
+
 /** Text for an operator control whose request failed. Never claims the action ran. */
 export function describeActionFailure(error: unknown): string {
   if (!(error instanceof ApiRequestError)) {
@@ -38,6 +52,27 @@ export function describeActionFailure(error: unknown): string {
   return reason
     ? `${reason[0].toUpperCase()}${reason.slice(1)} (HTTP ${error.status}). The action did not happen.`
     : `Request failed (HTTP ${error.status}). The action was not confirmed.`;
+}
+
+/** A read with no answer after this long is a failure, not a screen that loads for ever. */
+export const READ_TIMEOUT_MS = 30_000;
+
+/**
+ * True for a read that hit the time limit. It has already kept the screen
+ * waiting, so it is not tried again straight away; a polling screen asks again.
+ */
+export function isReadTimeout(error: unknown): boolean {
+  return (error as { name?: unknown } | null)?.name === "TimeoutError";
+}
+
+/**
+ * A polling read's signal: the caller's cancel plus the time limit. Reads only,
+ * because giving up on an action would not stop it running.
+ */
+export function readSignal(cancel?: AbortSignal): AbortSignal | undefined {
+  if (typeof AbortSignal.any !== "function") return cancel;
+  const timeout = AbortSignal.timeout(READ_TIMEOUT_MS);
+  return cancel ? AbortSignal.any([cancel, timeout]) : timeout;
 }
 
 /** `path` is always relative to the API base, so the token cannot reach another host. */

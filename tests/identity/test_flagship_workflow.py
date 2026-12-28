@@ -109,6 +109,46 @@ def test_the_operators_costs_reach_the_economics(client):
     assert after < before
 
 
+def test_the_operators_own_costs_never_look_like_stored_evidence(client):
+    claim = {"currency": "USD", "source": "marketplace", "evidence_state": "observed", "provenance": "verified",
+             "evidence_ref": {"evidence_id": "marketplace-v1"}}
+    economics = {"currency": "USD", "price": {"amount": 777, **claim}, "product_cost": "9",
+                 "assumptions": {"supplier_shipping": {"amount": 2, **claim}, "cac": "4"}}
+    response = client.post(REVIEW, headers=A, json=review_body(economics=economics))
+    assert response.status_code == 200, response.text
+    review = response.json()
+    owner, theirs = review["operator_view"]["opportunities"][0], review["client_view"]["report"]["candidates"][0]
+    for view in (owner["economics"], theirs["economics"]):
+        for scenario in view["scenarios"].values():
+            for name in ("net_sales", "product_cost", "supplier_shipping", "cac"):
+                assert (scenario[name]["evidence_state"], scenario[name]["evidence_ref"]) == ("assumed", None), name
+        shipping = view["assumptions"]["supplier_shipping"]
+        assert shipping == {"amount": 2, "currency": "USD", "source": "operator", "provenance": "assumed",
+                            "evidence_state": "assumed"}
+        assert "verified" not in json.dumps(view) and "marketplace-v1" not in json.dumps(view)
+    assert owner["economics"]["scenarios"]["base"]["net_sales"]["amount"] == "777"
+    # The stored evidence itself keeps its own label.
+    assert [(e["evidence_id"], e["evidence_class"]) for e in owner["evidence"]] == [("marketplace-v1", "manual")]
+
+
+@pytest.mark.parametrize("overrides", [
+    "x", ["base"], {"base": "x"}, {"base": [1]}, {"downside": {"price_factor": "lots"}}, {"downside": {"cac_factor": None}},
+    {"upside": {"price_factor": "1e999999"}}, {"upside": {"return_delta": {"a": 1}}}])
+def test_malformed_scenario_overrides_are_the_callers_mistake(client, overrides):
+    economics = {"price": "40", "product_cost": "9", "assumptions": {"supplier_shipping": "2"}, "scenario_overrides": overrides}
+    response = client.post(REVIEW, headers=A, json=review_body(economics=economics))
+    assert (response.status_code, response.json()) == (
+        422, {"detail": {"code": "review_rejected", "reason": "invalid_scenario_overrides"}})
+
+
+def test_valid_scenario_overrides_still_apply(client):
+    economics = {"price": "40", "product_cost": "9", "assumptions": {"supplier_shipping": "2"},
+                 "scenario_overrides": {"downside": {"price_factor": "0.5"}}}
+    review = client.post(REVIEW, headers=A, json=review_body(economics=economics)).json()
+    scenarios = review["operator_view"]["opportunities"][0]["economics"]["scenarios"]
+    assert scenarios["worst"]["net_sales"]["amount"] == "20.0" and scenarios["base"]["net_sales"]["amount"] == "40"
+
+
 @pytest.mark.parametrize("extra", [
     {"workspace_id": "ws_a"}, {"marketplace_report": manual()}, {"economics": [1]}, {"query": ""},
     {"economics": {"price": "\ud800"}},

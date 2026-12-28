@@ -254,7 +254,7 @@ class TestRetryFailedOrders:
 
 
 class TestPollFailureEscalation:
-    def test_repeated_poll_errors_escalate_to_failed(self, setup, monkeypatch):
+    def test_repeated_poll_errors_raise_one_alert_and_keep_polling(self, setup, monkeypatch):
         from backend.commerce.fulfillment import poll_placed_orders, process_new_orders
         import backend.validation.suppliers as sup_mod
 
@@ -269,10 +269,12 @@ class TestPollFailureEscalation:
         for _ in range(4):
             result = poll_placed_orders()
             assert order_repo.get_order("order_1").fulfillment_status == "PLACED"
-        # 5th consecutive failure crosses the default limit (5) and escalates.
+        # 5th consecutive failure crosses the default limit (5): a person is told,
+        # but the order is not failed, since it may still ship.
         result = poll_placed_orders()
         assert result["escalated"] == 1
-        assert order_repo.get_order("order_1").fulfillment_status == "FAILED"
+        assert order_repo.get_order("order_1").fulfillment_status == "PLACED"
+        assert poll_placed_orders()["escalated"] == 0
 
     def test_successful_poll_resets_failure_streak(self, setup, monkeypatch):
         from backend.commerce.fulfillment import poll_placed_orders, process_new_orders

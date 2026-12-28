@@ -23,7 +23,7 @@ NO_LIVE_DATA = "no_live_data"
 
 
 def _default_workspace() -> ClientWorkspace:
-    return get_workspace_registry().register(ClientWorkspace(name="ephemeral", workspace_type="internal"))
+    return get_workspace_registry().register_if_absent(ClientWorkspace(name="ephemeral", workspace_type="internal"))
 
 
 def pricing_breakdown(landed_cost: float, *, second_target_margin_pct: float = 25.0) -> dict[str, Any]:

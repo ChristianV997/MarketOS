@@ -17,6 +17,7 @@ from backend.regime.detector import detector
 from backend.regime.confidence import regime_confidence
 from backend.core.regime_transition import detect_transition
 from backend.core.state import ensure_state_shape
+from backend.data.event_identity import new_event_id
 from backend.regime.meta_strategy import strategy_memory
 from backend.agents.structural_evolution import structural_engine
 from backend.agents.self_healing import self_healing_engine
@@ -218,10 +219,11 @@ def _refresh_real_roas():
         meta = get_ad_spend(last_n_minutes=60)
         metrics = compute_metrics(orders)
         spend = meta.get("total_spend", 0.0)
-        if spend > 0:
+        # "fallback" marks the Meta client's placeholder figures, not real spend.
+        if spend > 0 and meta.get("source") != "fallback":
             _real_roas_cache = round(metrics["revenue"] / spend, 4)
     except Exception:
-        pass  # keep cached value; clients already have their own fallback
+        pass  # keep cached value, also when Shopify orders are unavailable
     return _real_roas_cache
 
 
@@ -297,6 +299,7 @@ def execute(decisions, state):
             _log.debug("creative_fatigue_record_failed", exc_info=True)
 
         outcome = {
+            "event_id":      new_event_id(),
             "product":       product,
             "hook":          hook,
             "angle":         angle,
@@ -402,10 +405,9 @@ def run_cycle(state):
     # backend.optimization.budget_scaling — AJO campaigns never appear in
     # campaign_metrics.jsonl (no record_metric() call site emits platform
     # "ajo"), and AJO's scale_campaign() takes a budget_multiplier with no
-    # absolute dollar figure exposed, so there's nothing to gate against
-    # backend.risk.gate the way TikTok/Meta spend is. Rather than force a
-    # fake dollar amount through the shared gate, this stays a separate,
-    # narrower decision path — but its actuation failures must be visible,
+    # absolute dollar figure exposed here, so scale_campaign() refuses the
+    # increase rather than put a fake amount through backend.risk.gate.
+    # This stays a separate, narrower decision path — but its actuation failures must be visible,
     # not silently swallowed (a failed pause here means a flagged-for-kill
     # campaign keeps spending with zero signal anywhere).
     _cycle_kill = {

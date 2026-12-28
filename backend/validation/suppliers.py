@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import threading
 import time
 from dataclasses import dataclass, asdict
 from typing import Any
@@ -41,6 +42,21 @@ _MIN_RELIABILITY = float(os.getenv("SUPPLIER_MIN_RELIABILITY", "0.7"))
 _ORDERS_DRY_RUN = os.getenv("SUPPLIER_ORDERS_DRY_RUN", "true").lower() != "false"
 
 
+def _orders_halted() -> str:
+    """Why a real supplier order must wait, or "" when it may be sent. An
+    unreadable switch counts as on."""
+    try:
+        from core.risk.global_risk_engine import global_risk_engine
+        return "kill_switch_active" if global_risk_engine.kill_switch_active else ""
+    except Exception as exc:
+        _log.warning("supplier_kill_switch_unreadable error=%s", exc)
+        return "kill_switch_unreadable"
+
+
+class ExistingOrderLookupError(RuntimeError):
+    """The supplier could not say whether it already has this order, so none was created."""
+
+
 @dataclass
 class SupplierQuote:
     """One supplier's offer for a product."""
@@ -52,6 +68,10 @@ class SupplierQuote:
     fulfillment_days: int
     reliability: float        # 0–1 supplier track record
     simulated: bool = False   # generated from the product name, not a supplier's answer
+    # "live" when the quote came from the supplier's real API; "mock" for the
+    # deterministic offline quote (dry-run, unconfigured, or a live failure).
+    # The launch policy refuses to spend real money on a mock quote.
+    source: str = "mock"
 
     @property
     def landed_cost(self) -> float:
@@ -60,7 +80,85 @@ class SupplierQuote:
     def to_dict(self) -> dict:
         d = asdict(self)
         d["landed_cost"] = self.landed_cost
+        # Only live quotes carry the marker, so offline verdicts (and any
+        # hashes computed over them) are unchanged.
+        if d.get("source") != "live":
+            d.pop("source", None)
         return d
+
+
+_CJ_API = "https://developers.cjdropshipping.com/api2.0/v1"
+
+# The three fields CJ's Create Order V2 rejects an order without, besides the
+# address and products. Older code sent none of them.
+CJ_REQUIRED_ORDER_FIELDS = ("shippingCustomerName", "logisticName", "fromCountryCode")
+
+
+def cj_from_country(order: dict) -> str:
+    """Warehouse country the order ships from: the order's own value, else
+    CJ_FROM_COUNTRY_CODE, else CN (CJ's main warehouses)."""
+    value = order.get("from_country") or os.getenv("CJ_FROM_COUNTRY_CODE", "CN")
+    return str(value or "").strip().upper()
+
+
+def build_cj_order_payload(order: dict, *, vid: str, logistic_name: str,
+                           from_country: str) -> tuple[dict, list[str]]:
+    """Build the JSON body for CJ's createOrderV2 and list any required field
+    that is missing or malformed. The caller must not submit when the list is
+    non-empty. Pure function so it can be tested without the network.
+
+    Payment: payType defaults to 3 (create the order only; nothing is paid
+    from the CJ balance). Set CJ_PAY_TYPE=2 to pay from the balance. The
+    order is a CJ sandbox order (simulated payment) unless
+    CJ_ORDER_SANDBOX=false.
+    """
+    shipping = order.get("shipping", {}) or {}
+    name = str(shipping.get("name") or order.get("customer_name") or "").strip()
+    country = str(shipping.get("country", "") or "").strip().upper()
+    address = str(shipping.get("line1", "") or "").strip()
+    qty = int(order.get("qty", 1) or 1)
+    try:
+        pay_type = int(os.getenv("CJ_PAY_TYPE", "3"))
+    except ValueError:
+        pay_type = 3
+    if pay_type not in (2, 3):
+        pay_type = 3
+    # A test-mode order (Shopify test, Stripe test key) is never bought for real.
+    sandbox = (os.getenv("CJ_ORDER_SANDBOX", "true").lower() != "false"
+               or str(order.get("order_id", "")).startswith(("test", "cs_test_")))
+
+    payload = {
+        "orderNumber": str(order.get("order_id", "")),
+        "shippingCustomerName": name,
+        "shippingCountryCode": country,
+        "shippingProvince": str(shipping.get("state", "") or ""),
+        "shippingCity": str(shipping.get("city", "") or ""),
+        "shippingAddress": address,
+        "shippingAddress2": str(shipping.get("line2", "") or ""),
+        "shippingZip": str(shipping.get("postal_code", "") or ""),
+        "shippingPhone": str(shipping.get("phone", "") or order.get("customer_phone", "") or ""),
+        "logisticName": str(logistic_name or "").strip(),
+        "fromCountryCode": str(from_country or "").strip().upper(),
+        "payType": pay_type,
+        "isSandbox": 1 if sandbox else 0,
+        "products": [{"vid": str(vid or ""), "quantity": qty}],
+    }
+
+    missing: list[str] = []
+    for key in CJ_REQUIRED_ORDER_FIELDS:
+        if not payload[key]:
+            missing.append(key)
+    if len(payload["fromCountryCode"]) != 2 and "fromCountryCode" not in missing:
+        missing.append("fromCountryCode")
+    if not payload["orderNumber"]:
+        missing.append("orderNumber")
+    if len(country) != 2:
+        missing.append("shippingCountryCode")
+    if not address:
+        missing.append("shippingAddress")
+    if not payload["products"][0]["vid"]:
+        missing.append("products.vid")
+    return payload, missing
 
 
 def _stable_fraction(seed: str) -> float:
@@ -98,7 +196,10 @@ class SupplierClient:
         if _DRY_RUN or not self.is_configured():
             return self._mock_quote(product_name)
         try:
-            return self._live_quote(product_name)
+            live_quote = self._live_quote(product_name)
+            if live_quote is not None:
+                live_quote.source = "live"
+            return live_quote
         except Exception as exc:
             wrapped = SupplierQuoteError(
                 f"{self.name} live quote failed for {product_name!r}: {exc}",
@@ -144,11 +245,26 @@ class SupplierClient:
         dry-run flag) — deterministic id derived from our own order_id so
         placement is idempotent (a retry after a crash mid-place resolves
         to the same supplier_order_id rather than double-ordering).
+        status "retry": nothing was ordered, and asking again later is safe.
+
+        *order* may carry ``may_exist`` (False skips looking for an earlier order) and
+        ``before_create``, called just before the request that creates one; it returns
+        why not to send it, or "".
+        A real order is held that way while the kill switch is on.
         """
         if _ORDERS_DRY_RUN or not self.is_configured():
             return self._dry_place_order(order)
+        halted = _orders_halted()
+        if halted:
+            return {"status": "retry", "held": True, "supplier_order_id": "", "error": halted,
+                    "dry_run": False}
         try:
             return self._live_place_order(order)
+        except ExistingOrderLookupError as exc:
+            _log.warning("supplier_existing_order_lookup_failed supplier=%s order=%s error=%s",
+                        self.name, order.get("order_id", ""), exc)
+            return {"status": "retry", "supplier_order_id": "",
+                   "error": f"existing_order_lookup_failed: {exc}", "dry_run": False}
         except Exception as exc:
             _log.warning("supplier_place_order_failed supplier=%s order=%s error=%s",
                         self.name, order.get("order_id", ""), exc)
@@ -158,7 +274,9 @@ class SupplierClient:
     def order_status(self, supplier_order_id: str) -> dict:
         """Poll fulfillment status for a previously-placed order.
 
-        Returns {status: placed|shipped|delivered|failed, tracking?}. Dry
+        Returns {status: placed|shipped|delivered|failed|unknown, tracking?}.
+        A lookup that failed is "unknown" with an error, never "failed": it
+        says nothing about the order. Dry
         ids always resolve to a stable, deterministic status so shadow-mode
         rehearsals can exercise the full state machine without a real
         supplier ever being called.
@@ -170,7 +288,7 @@ class SupplierClient:
         except Exception as exc:
             _log.warning("supplier_order_status_failed supplier=%s id=%s error=%s",
                         self.name, supplier_order_id, exc)
-            return {"status": "failed", "error": str(exc)}
+            return {"status": "unknown", "error": str(exc) or type(exc).__name__}
 
     def _dry_place_order(self, order: dict) -> dict:
         order_id = str(order.get("order_id", ""))
@@ -239,9 +357,8 @@ class _CJTokenManager:
         self._refresh_expiry = 0.0
 
     def _authenticate(self) -> None:
-        import requests
-        resp = requests.post(
-            self._AUTH_URL,
+        resp = _cj_call(
+            "post", self._AUTH_URL,
             json={"email": os.environ["CJ_EMAIL"], "password": os.environ["CJ_API_KEY"]},
             timeout=15,
         )
@@ -256,9 +373,8 @@ class _CJTokenManager:
                                      service="cj_dropshipping")
 
     def _refresh(self) -> None:
-        import requests
-        resp = requests.post(
-            self._REFRESH_URL, json={"refreshToken": self._refresh_token}, timeout=15,
+        resp = _cj_call(
+            "post", self._REFRESH_URL, json={"refreshToken": self._refresh_token}, timeout=15,
         )
         resp.raise_for_status()
         data = resp.json().get("data", {}) or {}
@@ -289,6 +405,55 @@ class _CJTokenManager:
 
 
 _cj_token_manager = _CJTokenManager()
+
+
+_CJ_ORDER_LIST_PAGE_SIZE = 50
+_CJ_ORDER_LIST_MAX_PAGES = 40
+_CJ_PAGE_INTERVAL_S = 1.1  # CJ allows entry-level accounts one request per second
+_cj_pace_lock = threading.Lock()
+_cj_next_call_at = 0.0
+
+# CJ's codes for too many requests, quota used up and no points left: the request was not acted on.
+_CJ_REJECTED_CODES = {1600200, 1600201, 16900500}
+_CJ_ORDER_EXISTS = 1603003
+
+
+class CJRateLimited(RuntimeError):
+    """CJ turned the request away for now, so nothing was done."""
+
+
+def _cj_code(resp: Any) -> int:
+    try:
+        return int(resp.json().get("code") or 0)
+    except Exception:
+        return 0
+
+
+def _cj_call(method: str, url: str, **kwargs: Any) -> Any:
+    """One CJ request, no sooner than the pace CJ allows after the last one."""
+    import requests
+    global _cj_next_call_at
+    with _cj_pace_lock:
+        delay = _cj_next_call_at - time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
+        _cj_next_call_at = time.monotonic() + _CJ_PAGE_INTERVAL_S
+    resp = getattr(requests, method)(url, **kwargs)
+    if getattr(resp, "status_code", 200) == 429 or _cj_code(resp) in _CJ_REJECTED_CODES:
+        raise CJRateLimited("supplier_rate_limited")
+    return resp
+
+
+def _cj_is_temporary(exc: Exception) -> bool:
+    """A timeout, lost connection, server error or rate limit: worth asking again."""
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    if status is not None:
+        return status >= 500 or status == 429
+    return isinstance(exc, (OSError, CJRateLimited))
+
+
+def _cj_try_later(error: str) -> dict:
+    return {"status": "retry", "supplier_order_id": "", "error": error, "dry_run": False}
 
 
 class CJDropshippingClient(SupplierClient):
@@ -432,68 +597,168 @@ class CJDropshippingClient(SupplierClient):
         )
 
     def _find_existing_order(self, order_number: str) -> str:
-        """Best-effort idempotency check: look up whether *order_number*
-        (our own order_id, sent as CJ's orderNumber) already has a CJ
-        order before creating a new one — a retry after a timed-out
-        create call must not risk placing a second physical order for the
-        same customer. Returns the existing CJ orderId, or "" if none is
-        found (including on any lookup failure — a failed check falls
-        through to a normal create call, same as before this existed)."""
-        import requests
+        """Look up whether *order_number* (our own order_id, sent as CJ's
+        orderNumber) already has a CJ order before creating a new one — a
+        retry after a timed-out create call must not risk placing a second
+        physical order for the same customer. Returns the existing CJ
+        orderId, or "" if CJ's whole order list was read without finding it.
+
+        CJ documents no order-number filter for this list, so every page is
+        read and only an exact match counts. Raises ExistingOrderLookupError
+        when the list can't be read to its end or its rows carry no number."""
+        seen = 0
+        for page in range(1, _CJ_ORDER_LIST_MAX_PAGES + 1):
+            try:
+                resp = _cj_call(
+                    "get", f"{_CJ_API}/shopping/order/list",
+                    headers={"CJ-Access-Token": _cj_token_manager.access_token()},
+                    params={"orderNumber": order_number, "pageNum": page,
+                            "pageSize": _CJ_ORDER_LIST_PAGE_SIZE},
+                    timeout=15,
+                )
+                resp.raise_for_status()
+                data = resp.json()["data"]
+                rows = data["list"] or []
+                for row in rows:
+                    if "orderNum" not in row and "orderNumber" not in row:
+                        raise ValueError("order list rows have no order number")
+                    if order_number in (row.get("orderNum"), row.get("orderNumber")):
+                        return str(row["orderId"])
+                seen += len(rows)
+                if not rows and seen < int(data.get("total") or 0):
+                    raise ValueError("order list ended before its total")
+                # Without a total, only an empty page is the end: CJ may cap the page size.
+                done = not rows or seen >= int(data.get("total") or seen + 1)
+            except Exception as exc:
+                raise ExistingOrderLookupError(str(exc) or type(exc).__name__) from exc
+            if done:
+                break
+        else:
+            raise ExistingOrderLookupError(f"order list longer than {seen} orders")
+        return ""
+
+    def _resolve_variant_id(self, product_or_variant_id: str) -> str:
+        """CJ orders take a variant id (vid), but catalog quotes return the
+        product id (pid). Look up the product's variants and use the first
+        vid. If the lookup returns nothing usable, the id is assumed to be a
+        vid already (callers that stored a vid keep working)."""
+        pid = str(product_or_variant_id or "")
+        if not pid:
+            return ""
         try:
-            resp = requests.get(
-                "https://developers.cjdropshipping.com/api2.0/v1/shopping/order/list",
+            resp = _cj_call(
+                "get", f"{_CJ_API}/product/variant/query",
                 headers={"CJ-Access-Token": _cj_token_manager.access_token()},
-                params={"orderNumber": order_number, "pageSize": 1},
+                params={"pid": pid},
                 timeout=15,
             )
             resp.raise_for_status()
-            rows = resp.json().get("data", {}).get("list", [])
-            if rows:
-                return str(rows[0].get("orderId", ""))
+            rows = resp.json().get("data")
+            if isinstance(rows, list) and rows:
+                vid = str(rows[0].get("vid", "") or "")
+                if vid:
+                    return vid
         except Exception as exc:
-            _log.debug("cj_existing_order_lookup_failed order_number=%s error=%s",
-                      order_number, exc)
-        return ""
+            if _cj_is_temporary(exc):  # guessing here would fail the order for good
+                raise
+            _log.debug("cj_variant_lookup_failed pid=%s error=%s", pid, exc)
+        return pid
+
+    def _choose_logistic_name(self, vid: str, qty: int, from_country: str,
+                              to_country: str) -> str:
+        """Pick the cheapest shipping method CJ offers for this route, or the
+        operator's default (CJ_DEFAULT_LOGISTIC_NAME) when the freight
+        lookup returns nothing. Returns "" when neither is available, which
+        makes the order refuse to submit rather than send an incomplete one."""
+        try:
+            resp = _cj_call(
+                "post", f"{_CJ_API}/logistic/freightCalculate",
+                headers={"CJ-Access-Token": _cj_token_manager.access_token()},
+                json={"startCountryCode": from_country, "endCountryCode": to_country,
+                      "products": [{"quantity": int(qty), "vid": vid}]},
+                timeout=15,
+            )
+            resp.raise_for_status()
+            options = resp.json().get("data")
+            if isinstance(options, list):
+                priced = [o for o in options
+                          if isinstance(o, dict) and o.get("logisticName")]
+                if priced:
+                    best = min(priced, key=lambda o: float(o.get("logisticPrice") or 1e9))
+                    return str(best["logisticName"])
+        except Exception as exc:
+            if _cj_is_temporary(exc) and not os.getenv("CJ_DEFAULT_LOGISTIC_NAME", "").strip():
+                raise
+            _log.debug("cj_freight_lookup_failed vid=%s error=%s", vid, exc)
+        return os.getenv("CJ_DEFAULT_LOGISTIC_NAME", "").strip()
 
     def _live_place_order(self, order: dict) -> dict:
-        import requests
         order_number = order.get("order_id", "")
-        existing_id = self._find_existing_order(order_number)
+        # Reading CJ's list is slow and has a page limit, so only when a create may have gone out.
+        existing_id = self._find_existing_order(order_number) if order.get("may_exist", True) else ""
         if existing_id:
             _log.info("cj_order_already_exists order_number=%s cj_order_id=%s — skipping create",
                       order_number, existing_id)
             return {"status": "ok", "supplier_order_id": existing_id, "dry_run": False}
 
         shipping = order.get("shipping", {}) or {}
-        resp = requests.post(
-            "https://developers.cjdropshipping.com/api2.0/v1/shopping/order/createOrder",
-            headers={"CJ-Access-Token": _cj_token_manager.access_token()},
-            json={
-                "orderNumber": order_number,
-                "shippingCountryCode": shipping.get("country", ""),
-                "shippingProvince": shipping.get("state", ""),
-                "shippingCity": shipping.get("city", ""),
-                "shippingAddress": shipping.get("line1", ""),
-                "shippingAddress2": shipping.get("line2", ""),
-                "shippingZip": shipping.get("postal_code", ""),
-                "products": [{"vid": order.get("supplier_product_id", ""),
-                             "quantity": int(order.get("qty", 1))}],
-            },
-            timeout=15,
-        )
+        qty = int(order.get("qty", 1) or 1)
+        from_country = cj_from_country(order)
+        to_country = str(shipping.get("country", "") or "").strip().upper()
+        try:  # nothing has been ordered yet, so a failure here can be tried again
+            token = _cj_token_manager.access_token()
+            vid = self._resolve_variant_id(order.get("supplier_product_id", ""))
+            logistic_name = order.get("logistic_name") or self._choose_logistic_name(
+                vid, qty, from_country, to_country)
+        except Exception as exc:
+            _log.warning("cj_order_not_ready order=%s error=%s", order_number, type(exc).__name__)
+            return _cj_try_later(f"supplier_not_ready: {exc}")
+
+        payload, missing = build_cj_order_payload(
+            order, vid=vid, logistic_name=logistic_name, from_country=from_country)
+        if missing:
+            _log.warning("cj_order_refused_missing_fields order=%s missing=%s",
+                         order_number, ",".join(missing))
+            return {"status": "error", "supplier_order_id": "",
+                    "error": "missing_required_fields:" + ",".join(missing),
+                    "dry_run": False}
+
+        # Checked here, next to the request that costs money: a refund or the kill
+        # switch may have come in while the lookups ran.
+        halted = _orders_halted()
+        check = order.get("before_create")
+        try:
+            stop = halted or (check() if check else "")
+        except Exception as exc:
+            return _cj_try_later(f"order_state_unreadable: {exc}")
+        if stop:
+            return {**_cj_try_later(stop), "held": bool(halted)}
+        try:
+            resp = _cj_call(
+                "post", f"{_CJ_API}/shopping/order/createOrderV2",
+                headers={"CJ-Access-Token": token}, json=payload, timeout=15,
+            )
+        except CJRateLimited as exc:  # CJ turned the request away
+            return {**_cj_try_later(str(exc)), "rejected": True}
+        if _cj_code(resp) == _CJ_ORDER_EXISTS:
+            existing_id = self._find_existing_order(order_number)
+            if existing_id:
+                return {"status": "ok", "supplier_order_id": existing_id, "dry_run": False}
+            return {"status": "error", "supplier_order_id": "",
+                    "error": "cj_says_the_order_exists_but_does_not_list_it", "dry_run": False}
         resp.raise_for_status()
-        data = resp.json().get("data", {})
-        supplier_order_id = str(data.get("orderId", ""))
+        data = resp.json().get("data", {}) or {}
+        supplier_order_id = str(data.get("orderId", "") if isinstance(data, dict) else "")
         if not supplier_order_id:
             return {"status": "error", "supplier_order_id": "",
                    "error": "no_order_id_returned", "dry_run": False}
-        return {"status": "ok", "supplier_order_id": supplier_order_id, "dry_run": False}
+        return {"status": "ok", "supplier_order_id": supplier_order_id, "dry_run": False,
+                "sandbox": bool(payload.get("isSandbox")),
+                "paid": payload.get("payType") == 2}
 
     def _live_order_status(self, supplier_order_id: str) -> dict:
-        import requests
-        resp = requests.get(
-            "https://developers.cjdropshipping.com/api2.0/v1/shopping/order/getOrderDetail",
+        resp = _cj_call(
+            "get", f"{_CJ_API}/shopping/order/getOrderDetail",
             headers={"CJ-Access-Token": _cj_token_manager.access_token()},
             params={"orderId": supplier_order_id},
             timeout=15,

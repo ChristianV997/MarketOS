@@ -123,8 +123,8 @@ def create_campaign(
     """
     if not (ACCESS_TOKEN and ADVERTISER_ID) or _requests is None:
         return {"campaign_id": "tt_mock_camp_1", "status": "created"}
-    from backend.integrations.tiktok_ads import create_campaign as _canonical_create_campaign
-    campaign_id = _canonical_create_campaign(name=name, objective=objective, budget=budget)
+    from backend.integrations.tiktok_ads import create_campaign_within_cap
+    campaign_id = create_campaign_within_cap(name=name, objective=objective, budget=budget)
     return {"campaign_id": campaign_id, "status": "created" if campaign_id else "error"}
 
 
