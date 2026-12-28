@@ -58,8 +58,10 @@ class _SignalResearchAdapter(ResearchSourceAdapter):
         topic = str(raw_record.get("product") or raw_record.get("title") or "").strip()
         if not topic:
             raise AdapterFetchError("schema", "research source record missing product topic")
+        if raw_record.get("velocity") in (None, ""):
+            raise AdapterFetchError("unavailable", "velocity_missing")
         try:
-            velocity = float(raw_record.get("velocity", 0.0) or 0.0)
+            velocity = float(raw_record["velocity"])
         except (TypeError, ValueError) as exc:
             raise AdapterFetchError("schema", "research source velocity is not numeric") from exc
         if not math.isfinite(velocity):
