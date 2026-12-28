@@ -567,8 +567,19 @@ class TestShopifyWebhook:
         self._refund(client, 1, "19.00", transactions=[
             {"kind": "refund", "status": "success", "amount": "19.00", "currency": "GBP"}])
         assert commerce.get_order("555").fulfillment_status == "PLACED"
-        assert profit_budget._order_profit()[0] == 0
+        revenue, goods, fees, count = profit_budget._order_profit()
+        # No revenue, but what was paid for it still counts, so the cap can't rise.
+        assert (revenue, goods, count) == (0, 5.0, 1) and fees > 0
         assert "cancel there" in alerts[0][1]
+
+    def test_an_order_that_may_be_at_the_supplier_is_not_reported_as_unsent(self, commerce, client, alerts):
+        self._send(client, self._order_payload(), "orders/paid")
+        commerce.mark_create_sent("555")
+        commerce.update_fulfillment("555", "FAILED")
+        self._refund(client, 1, "19.00", transactions=[
+            {"kind": "refund", "status": "success", "amount": "19.00", "currency": "GBP"}])
+        assert "check there before ordering" in alerts[0][1]
+        assert "Nothing was sent" not in alerts[0][1]
 
     def test_the_shop_currency_amount_is_used_when_shopify_sends_it(self, commerce, client):
         self._send(client, self._order_payload(), "orders/paid")

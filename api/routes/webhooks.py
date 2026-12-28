@@ -283,14 +283,18 @@ def _hold_for_refund_currency(order_id: str) -> dict:
 
     if order_repository.get_order(order_id).fulfillment_status == "RECEIVED":
         order_repository.update_fulfillment(order_id, "FAILED")
-    status = order_repository.get_order(order_id).fulfillment_status
-    if status == "RECEIVED":
+    order = order_repository.get_order(order_id)
+    if order.fulfillment_status == "RECEIVED":
         raise RuntimeError("order_not_held")
-    held = status == "FAILED"
+    if order.fulfillment_status != "FAILED":
+        next_step = "It already went to the supplier: check the refund and cancel there if it is full."
+    elif order.create_sent or order.supplier_order_id:
+        next_step = "It may already be at the supplier: check there before ordering or cancelling anything."
+    else:
+        next_step = "Nothing was sent to a supplier: check the refund, then order by hand or refund the rest."
     raise_alert(f"refund_currency:{order_id}",
                 f"Shopify order {order_id} has a refund in another currency, so its size is unknown. "
-                + ("Nothing was sent to a supplier: check the refund, then order by hand or refund the rest."
-                   if held else "It already went to the supplier: check the refund and cancel there if it is full."),
+                + next_step,
                 order_id=order_id, reason="refund_currency")
     return {"status": "ok", "order_id": order_id, "needs_review": "refund_currency"}
 
