@@ -11,6 +11,9 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@fontsource/commissioner": "6.0.1",
+    "@fontsource/red-hat-display": "6.0.0",
+    "@fontsource/red-hat-mono": "6.0.0",
     "@tanstack/react-query": "^5.51.0",
     "clsx": "^2.1.1",
     "date-fns": "^3.6.0",

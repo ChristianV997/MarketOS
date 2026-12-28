@@ -8,6 +8,7 @@ interface WsState {
   capitalHistory: [number, number][];
   roasHistory: [number, number][];
   lastWorker: string | null;
+  lastWorkerStatus: string | null;
   taskInventory: AnyData | null;
   handleMessage: (msg: AnyData) => void;
   reset: () => void;
@@ -18,6 +19,7 @@ export const useWsStore = create<WsState>((set) => ({
   capitalHistory: [],
   roasHistory: [],
   lastWorker: null,
+  lastWorkerStatus: null,
   taskInventory: null,
 
   reset: () =>
@@ -26,6 +28,7 @@ export const useWsStore = create<WsState>((set) => ({
       capitalHistory: [],
       roasHistory: [],
       lastWorker: null,
+      lastWorkerStatus: null,
       taskInventory: null,
     }),
 
@@ -46,7 +49,10 @@ export const useWsStore = create<WsState>((set) => ({
           };
         }
         case "worker":
-          return { lastWorker: data.worker ?? data.worker_id ?? data.name ?? data.phase ?? "worker" };
+          return {
+            lastWorker: data.worker ?? data.worker_id ?? data.name ?? data.phase ?? "worker",
+            lastWorkerStatus: data.status ?? null,
+          };
         case "task_inventory":
           return { taskInventory: data };
         default:
