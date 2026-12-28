@@ -28,7 +28,11 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
-RUN mkdir -p /app/artifacts \
+# The writable directories exist before chown so a new volume mounted on one starts
+# out owned by the app. The order database lives in persist/ because a volume on
+# data/ would also freeze the reference files the image ships there.
+RUN mkdir -p /app/artifacts /app/state /app/backend/state /app/persist \
+    && ln -s ../persist/marketos.db /app/data/marketos.db \
     && chown -R marketos:marketos /app
 
 USER marketos
