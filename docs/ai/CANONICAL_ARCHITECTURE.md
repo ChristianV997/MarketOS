@@ -60,10 +60,10 @@ simulation and fail-closed approval policy for external mutations
 `/commerce/cycle`, `/commerce/provider-cycle` and `/commerce/publish`, and the
 TikTok routes refuse when `TIKTOK_DRY_RUN` is off.
 
-Below the routes, `backend.risk.gate.live_action_approved()` approves a TikTok or
-Meta write only while the operator's grant file covers it (`backend/risk/live_grant.py`,
-`docs/ai/LIVE_GRANT_DESIGN.md`). Without the file the spend gate and the TikTok, Meta
-and Adobe clients refuse to create ads or raise a budget on a live account. Pausing
+Below the routes, `backend.risk.gate.live_action_approved()` returns `False`
+because no approval step exists. The spend gate and the TikTok, Meta and Adobe
+clients therefore refuse to create ads or raise a budget on a live account,
+including from the orchestrator worker and `backend.launch.orchestrator`. Pausing
 and budget cuts stay open (`docs/LIVE_MODE_SAFETY.md`). Other live writes, such as
 publishing, are not covered by this check.
 

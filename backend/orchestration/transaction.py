@@ -149,7 +149,7 @@ class LaunchTransaction:
             def _launch(platform: str) -> None:
                 try:
                     if platform in live_platforms:
-                        require_live_approval(platform, budgets[platform])
+                        require_live_approval()
                     res = self._launchers[platform](
                         product, page_url, budgets[platform],
                         ad_copy.get(platform) or {})
