@@ -38,7 +38,8 @@ def create_commerce_experiment(
     """Never raises. Returns a registered, "created"-status envelope — call
     evaluate_launch_readiness() next before requesting any live action."""
     workspace = workspace or _default_workspace()
-    workspace = get_workspace_registry().register(workspace)
+    # Known after this run, but never changed by it: the run itself uses the settings it was given.
+    get_workspace_registry().register_if_absent(workspace)
     registry = get_experiment_registry()
 
     resolved_budget_ceiling = budget_ceiling if budget_ceiling is not None else (

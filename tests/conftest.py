@@ -40,3 +40,11 @@ def _no_outside_network(request, monkeypatch):
     monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
     monkeypatch.setattr(socket.socket, "connect", connect)
     monkeypatch.setattr(socket.socket, "connect_ex", connect_ex)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_rate_limits():
+    """Every test client has the same address, so counts left by earlier tests would refuse later ones."""
+    from backend.security.rate_limit import reset_rate_limits_for_tests
+
+    reset_rate_limits_for_tests()

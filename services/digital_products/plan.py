@@ -45,7 +45,7 @@ def build_digital_product_plan(
     if not math.isfinite(price):
         price = 0.0  # inf/nan is not a price; it would pass "price is set" and break strict JSON
     workspace = workspace or _default_workspace()
-    workspace = get_workspace_registry().register(workspace)
+    workspace = get_workspace_registry().register_if_absent(workspace)
     registry = get_experiment_registry()
     store = ArtifactStore(workspace)
 
