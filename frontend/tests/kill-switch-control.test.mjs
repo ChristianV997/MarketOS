@@ -27,9 +27,9 @@ function buttons(node, found = []) {
 test("stop is offered when the switch is off or unknown, resume only when it is on", () => {
   for (const killed of [false, undefined]) {
     assert.match(html({ killed }), /Stop new spend/);
-    assert.doesNotMatch(html({ killed }), /Allow spend again/);
+    assert.doesNotMatch(html({ killed }), /Turn kill switch off/);
   }
-  assert.match(html({ killed: true }), /Allow spend again/);
+  assert.match(html({ killed: true }), /Turn kill switch off/);
   assert.doesNotMatch(html({ killed: true }), /Stop new spend<\/button>/);
 });
 
@@ -56,10 +56,12 @@ test("buttons call their handler, are disabled while pending, and failures are a
   assert.match(html({ failure: "Not signed in (HTTP 401). The action did not happen." }), /role="alert"[^>]*>Not signed in/);
 });
 
-test("allowing spend again needs a yes", () => {
+test("turning the switch off needs a yes", () => {
   const ran = [];
   resumeSpend(() => ran.push("no"), () => false);
-  resumeSpend(() => ran.push("yes"), () => true);
+  let asked = "";
+  resumeSpend(() => ran.push("yes"), (message) => { asked = message; return true; });
+  assert.match(asked, /another limit/);
   assert.deepEqual(ran, ["yes"]);
 });
 

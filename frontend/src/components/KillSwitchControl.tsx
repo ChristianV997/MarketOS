@@ -9,7 +9,7 @@ interface Props {
   onResume: () => void;
 }
 
-/** The global kill switch. Stopping is one press; allowing spend again is confirmed by the caller. */
+/** The global kill switch. Stopping is one press; turning it off is confirmed by the caller. */
 export function KillSwitchControl({ killed, localHalt, pending, failure, onStop, onResume }: Props) {
   return (
     <section aria-label="Kill switch" className="bg-[#111113] border border-white/[0.07] rounded-xl p-4 space-y-2">
@@ -25,7 +25,7 @@ export function KillSwitchControl({ killed, localHalt, pending, failure, onStop,
           disabled={pending}
           className="px-3 py-1.5 text-xs rounded-lg border border-white/[0.12] text-zinc-200 hover:bg-white/[0.06] disabled:opacity-50"
         >
-          Allow spend again
+          Turn kill switch off
         </button>
       ) : (
         <button
