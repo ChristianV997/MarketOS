@@ -47,12 +47,22 @@ export type LoadResult =
 
 export type SaveMode = "create" | "update";
 
+/** Thrown when a save request was intentionally aborted (session switch, retry, or unmount). */
+export class ProfileSaveAbortedError extends Error {
+  constructor() {
+    super("profile_save_aborted");
+    this.name = "ProfileSaveAbortedError";
+  }
+}
+
 /** Service error codes (`detail.code`) that mean its content screen refused a value. */
 const CONTENT_SCREEN_CODES: readonly string[] = ["content_rejected", "credentials_rejected"];
 
 /** Non-2xx status (and the service's own `detail.code`, when it sent one) -> the failure code the UI words differently. */
 export function codeForStatus(status: number, detailCode?: string | null): ProfileErrorCode {
   if (status === 422 && detailCode && CONTENT_SCREEN_CODES.includes(detailCode)) return "content_rejected";
+  if (status === 404 && detailCode === "profile_not_found") return "profile_not_found";
+  if (status === 500 && detailCode === "profile_export_rejected") return "export_rejected";
   switch (status) {
     case 401: return "unauthenticated";
     case 403: return "forbidden";
@@ -88,7 +98,9 @@ async function readDetailCode(response: Response): Promise<string | null> {
 async function readToken(options: ClientProfileApiOptions): Promise<string | null> {
   try {
     const token = await options.getAccessToken?.();
-    return typeof token === "string" && token.trim() !== "" ? token.trim() : null;
+    if (typeof token !== "string") return null;
+    const trimmed = token.trim();
+    return trimmed !== "" && /^[\x21-\x7e]+$/.test(trimmed) ? trimmed : null;
   } catch {
     return null;
   }
@@ -106,6 +118,7 @@ async function send(method: "GET" | "POST" | "PATCH", payload: ClientProfileDraf
       method,
       credentials: "omit",
       cache: "no-store",
+      redirect: "error",
       headers: {
         Accept: "application/json",
         Authorization: `Bearer ${token}`,
@@ -159,7 +172,7 @@ export async function fetchClientProfile(options: ClientProfileApiOptions = {}):
  */
 export async function saveClientProfile(mode: SaveMode, payload: ClientProfileDraftPayload, options: ClientProfileApiOptions = {}): Promise<void> {
   const outcome = await send(mode === "create" ? "POST" : "PATCH", payload, options);
-  if (outcome.kind === "aborted") throw new ProfileSaveError("network");
+  if (outcome.kind === "aborted") throw new ProfileSaveAbortedError();
   if (outcome.kind === "network") throw new ProfileSaveError("network");
   const { status } = outcome;
   if (status < 200 || status >= 300) throw new ProfileSaveError(codeForStatus(status, outcome.detailCode));

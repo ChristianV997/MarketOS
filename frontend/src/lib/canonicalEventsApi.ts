@@ -274,18 +274,18 @@ export interface PublicCommerceRunRequest {
 
 export interface PublicCommerceRunReport {
   status: string;
-  public_source_status: string;
-  signal_count: number;
-  candidate_count: number;
-  selected_candidate: string | null;
-  event_count: number;
-  event_type_counts: Record<string, number>;
-  write_targets: string[];
-  warnings: string[];
-  blockers: string[];
-  read_only: boolean;
-  advisory: boolean;
-  mutated: boolean;
+  public_source_status?: string;
+  signal_count?: number;
+  candidate_count?: number;
+  selected_candidate?: string | null;
+  event_count?: number;
+  event_type_counts?: Record<string, number>;
+  write_targets?: string[];
+  warnings?: string[];
+  blockers?: string[];
+  read_only?: boolean;
+  advisory?: boolean;
+  mutated?: boolean;
   supplier_evidence_attempted?: boolean;
   opportunity_ranking_used?: boolean;
   competition_evidence_attempted?: boolean;
@@ -309,11 +309,12 @@ async function get<T>(path: string, params?: EventQueryParams, signal?: AbortSig
   return response.json() as Promise<T>;
 }
 
-async function post<T>(path: string, body: unknown): Promise<T> {
+async function post<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
   const response = await apiFetch(path, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
+    signal,
   });
   if (!response.ok) {
     throw new ApiRequestError(response.status, path, `Unable to run public Commerce MVP test (${describeStatus(response.status)}).`);
@@ -333,4 +334,4 @@ export const fetchSupplierEvidenceEvents = (params: EventQueryParams, signal?: A
 export const fetchOpportunityRankings = (params: EventQueryParams, signal?: AbortSignal) => get<{ rankings: OpportunityRankingSummary[]; read_only: boolean }>("/api/events/opportunity-rankings", params, signal);
 export const fetchCompetitionSummaries = (params: EventQueryParams, signal?: AbortSignal) => get<{ summaries: CompetitionSummaryView[]; read_only: boolean }>("/api/events/competition-summaries", params, signal);
 export const fetchResearchPortfolios = (params: EventQueryParams, signal?: AbortSignal) => get<{ portfolios: ResearchPortfolioSummaryView[]; read_only: boolean }>("/api/events/research-portfolio", params, signal);
-export const runPublicCommerceMvp = (request: PublicCommerceRunRequest) => post<PublicCommerceRunReport>("/api/commerce-mvp/public-run", request);
+export const runPublicCommerceMvp = (request: PublicCommerceRunRequest, signal?: AbortSignal) => post<PublicCommerceRunReport>("/api/commerce-mvp/public-run", request, signal);

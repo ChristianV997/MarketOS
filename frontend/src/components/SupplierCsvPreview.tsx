@@ -58,6 +58,16 @@ export function SupplierCsvPreview({
   const [isDragging, setIsDragging] = useState(false);
   const [parseError, setParseError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const mountedRef = useRef(true);
+  const loadGenRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadGenRef.current += 1;
+    };
+  }, []);
 
   // Parse whenever csvText changes
   useEffect(() => {
@@ -73,21 +83,27 @@ export function SupplierCsvPreview({
 
   // Handle external file prop changes
   useEffect(() => {
-    if (file) {
-      setParseError(null);
-      setFileName(file.name);
-      if (file.size > MAX_SUPPLIER_CSV_BYTES) {
-        setCsvText("");
-        setParseError("File exceeds maximum size of 256 KB.");
-        return;
-      }
-      file.text().then((text) => {
-        setCsvText(text);
-      }).catch(() => {
-        setCsvText("");
-        setParseError("Failed to read file.");
-      });
+    if (!file) {
+      loadGenRef.current += 1;
+      return;
     }
+    setParseError(null);
+    setFileName(file.name);
+    if (file.size > MAX_SUPPLIER_CSV_BYTES) {
+      loadGenRef.current += 1;
+      setCsvText("");
+      setParseError("File exceeds maximum size of 256 KB.");
+      return;
+    }
+    const gen = ++loadGenRef.current;
+    file.text().then((text) => {
+      if (!mountedRef.current || gen !== loadGenRef.current) return;
+      setCsvText(text);
+    }).catch(() => {
+      if (!mountedRef.current || gen !== loadGenRef.current) return;
+      setCsvText("");
+      setParseError("Failed to read file.");
+    });
   }, [file]);
 
   const handleFileChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
@@ -95,14 +111,18 @@ export function SupplierCsvPreview({
     if (!selected) return;
     setParseError(null);
     if (selected.size > MAX_SUPPLIER_CSV_BYTES) {
+      loadGenRef.current += 1;
       setParseError("File exceeds maximum size of 256 KB.");
       if (fileInputRef.current) fileInputRef.current.value = "";
       return;
     }
     setFileName(selected.name);
+    const gen = ++loadGenRef.current;
     selected.text().then((text) => {
+      if (!mountedRef.current || gen !== loadGenRef.current) return;
       setCsvText(text);
     }).catch(() => {
+      if (!mountedRef.current || gen !== loadGenRef.current) return;
       setCsvText("");
       setParseError("Failed to read file.");
     });
@@ -115,23 +135,29 @@ export function SupplierCsvPreview({
     if (!droppedFile) return;
     setParseError(null);
     if (!droppedFile.name.endsWith(".csv")) {
+      loadGenRef.current += 1;
       setParseError("Only .csv files are supported.");
       return;
     }
     if (droppedFile.size > MAX_SUPPLIER_CSV_BYTES) {
+      loadGenRef.current += 1;
       setParseError("File exceeds maximum size of 256 KB.");
       return;
     }
     setFileName(droppedFile.name);
+    const gen = ++loadGenRef.current;
     droppedFile.text().then((text) => {
+      if (!mountedRef.current || gen !== loadGenRef.current) return;
       setCsvText(text);
     }).catch(() => {
+      if (!mountedRef.current || gen !== loadGenRef.current) return;
       setCsvText("");
       setParseError("Failed to read file.");
     });
   }, []);
 
   const handleClear = useCallback(() => {
+    loadGenRef.current += 1;
     setCsvText("");
     setFileName("");
     setPreview(null);

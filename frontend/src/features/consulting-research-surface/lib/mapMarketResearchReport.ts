@@ -13,9 +13,12 @@ export type MapMarketResearchResult =
   | { ok: true; packet: Record<string, unknown> }
   | { ok: false; reason: string };
 
-function modeToClass(mode: unknown, status: unknown): EvidenceClass {
+const OBSERVED_LIVE_STATUSES = new Set(["supplied", "fresh", "stale", "future", "conflict"]);
+
+function modeToClass(mode: unknown, status: unknown, fromServer: boolean): EvidenceClass {
   const statusRaw = String(status ?? "").toLowerCase();
-  if (statusRaw === "missing") return "unavailable";
+  if (statusRaw === "missing" || statusRaw === "unavailable") return "unavailable";
+  if (statusRaw === "fixture") return "fixture";
   const normalized = normalizeClass(mode);
   if (normalized !== "unavailable") return normalized;
   const raw = String(mode ?? "").trim().toLowerCase().replace(/-/g, "_");
@@ -24,8 +27,9 @@ function modeToClass(mode: unknown, status: unknown): EvidenceClass {
   if (raw === "manual" || raw === "manual_import") return "manual";
   if (raw === "assumption" || raw === "assumed" || raw === "planning_assumption") return "assumed";
   if (raw === "observed" || raw === "public_observed") return "observed";
-  // Never elevate live/live_validated/live_readonly through this mapper.
-  if (raw === "live" || raw === "live_validated" || raw === "live_readonly" || raw === "success") {
+  // Only a report the server just returned can claim stored read-only evidence. A local file cannot.
+  if (raw === "live_readonly") return fromServer && OBSERVED_LIVE_STATUSES.has(statusRaw) ? "observed" : "unavailable";
+  if (raw === "live" || raw === "live_validated" || raw === "success") {
     return "unavailable";
   }
   if (!raw) return statusRaw === "supplied" ? "derived" : "unavailable";
@@ -66,8 +70,14 @@ const SECTION_SOURCE: Record<SectionId, string> = {
  * Reshape an offline `market-research-service-v1` report into a
  * `consulting-research-surface-v1` packet. Does not score, fuse, or invent
  * evidence — only projects already-composed report fields for the UI.
+ *
+ * `fromServer` is for the authenticated live response only. Without it,
+ * `live_readonly` rows stay unavailable.
  */
-export function mapMarketResearchReport(raw: unknown): MapMarketResearchResult {
+export function mapMarketResearchReport(
+  raw: unknown,
+  { fromServer = false }: { fromServer?: boolean } = {},
+): MapMarketResearchResult {
   const report = record(raw);
   if (!report) return { ok: false, reason: "malformed_report" };
   if (String(report.report_version ?? "") !== MARKET_RESEARCH_REPORT_VERSION) {
@@ -113,26 +123,31 @@ export function mapMarketResearchReport(raw: unknown): MapMarketResearchResult {
       ? relatedMatrix.map((item, index) => {
         const row = record(item) ?? {};
         const status = String(row.status ?? "unavailable");
-        const conflictNote = status === "conflict"
+        const statusLower = status.toLowerCase();
+        const conflictNote = statusLower === "conflict"
           ? (strings(row.notes)[0] ?? conflicts[0] ?? "Source conflict recorded in report.")
           : null;
+        const baseSummary = strings(row.notes).join("; ") || summarizeBlock(block);
+        const summary = statusLower === "unknown"
+          ? `Freshness unknown (undated evidence — verify observation date before relying on this row). ${baseSummary}`
+          : baseSummary;
         return {
           evidence_id: `${sectionId}-${String(row.pillar ?? "row")}-${index}`,
           title: String(row.pillar ?? sectionId),
-          evidence_class: modeToClass(row.evidence_mode, status),
-          summary: strings(row.notes).join("; ") || summarizeBlock(block),
+          evidence_class: modeToClass(row.evidence_mode, status, fromServer),
+          summary,
           source_label: "market-research-service-v1",
           captured_at: row.observed_at == null || String(row.observed_at).trim() === ""
             ? null
             : String(row.observed_at),
-          fresh: status === "stale" || status === "future" ? false : null,
+          fresh: statusLower === "stale" || statusLower === "future" ? false : null,
           conflict_note: conflictNote,
         };
       })
       : [{
         evidence_id: `${sectionId}-summary`,
         title: sectionId,
-        evidence_class: modeToClass(report.evidence_class, record(block)?.status ?? "supplied"),
+        evidence_class: modeToClass(report.evidence_class, record(block)?.status ?? "supplied", fromServer),
         summary: summarizeBlock(block),
         source_label: "market-research-service-v1",
         captured_at: null,
@@ -171,8 +186,17 @@ export function mapMarketResearchReport(raw: unknown): MapMarketResearchResult {
         : "partial"
   ) as "fixture" | "manual" | "partial";
 
+  const reportStatus = String(report.status ?? "").trim().toLowerCase();
+  const baseBlockers = strings(report.blockers);
+  const blockers = reportStatus === "blocked" || reportStatus === "needs_live_data"
+    ? Array.from(new Set([...baseBlockers, `report_status: ${reportStatus}`]))
+    : baseBlockers;
+
+  const hasUnknownFreshness = matrix.some((item) => String(record(item)?.status ?? "").toLowerCase() === "unknown");
   const limitations = [
     ...strings(report.limitations),
+    ...(hasUnknownFreshness ? ["One or more evidence rows have unknown freshness (undated); verify observation dates before acting."] : []),
+    ...(report.confidence_grade ? [`Confidence grade reported by server: ${String(report.confidence_grade)}.`] : []),
     "Mapped from market-research-service-v1 for operator review only.",
     "Fixture, manual, assumed, and sanitized copies are not live validation or launch authority.",
   ];
@@ -185,7 +209,7 @@ export function mapMarketResearchReport(raw: unknown): MapMarketResearchResult {
       display_name: String(report.candidate_title ?? engagementId),
       offering_kind: String(report.offering_kind ?? "unknown"),
       availability,
-      blockers: strings(report.blockers),
+      blockers,
       limitations,
       next_action: String(report.next_action ?? "Review missing evidence. Do not launch."),
       sections,

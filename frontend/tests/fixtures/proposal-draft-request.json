@@ -1,0 +1,17 @@
+{
+  "request_version": "consulting-proposal-draft-request-v1",
+  "client_id": "client-alpha",
+  "client_objective": "Assess a product opportunity before choosing a validation path.",
+  "geography": "Mexico",
+  "language": "es-MX",
+  "scope": "Product research and evidence-gap review.",
+  "selected_offer_ids": ["diagnostic-audit", "unit-service-economics"],
+  "pricing_currency": "USD",
+  "research": {
+    "query": "portable blender",
+    "category": null,
+    "geography": "US",
+    "language": null,
+    "buyer_context": null
+  }
+}

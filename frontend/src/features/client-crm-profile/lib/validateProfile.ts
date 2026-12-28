@@ -128,10 +128,16 @@ function tagListErrors(
   if (values.length > max) {
     errors.push({ path, step, code: "too_many", message: `Keep ${label} to ${max} entries or fewer.` });
   }
-  for (const value of values) {
+  for (const [index, value] of values.entries()) {
     const problem = validateTag(value, label);
     if (problem) {
-      errors.push({ path, step, code: looksLikeSecret(value) ? "secret" : "invalid", message: `"${value}": ${problem}` });
+      const secret = looksLikeSecret(value);
+      errors.push({
+        path,
+        step,
+        code: secret ? "secret" : "invalid",
+        message: secret ? `${label} entry ${index + 1}: ${problem}` : `"${value}": ${problem}`,
+      });
     }
   }
   return errors;
