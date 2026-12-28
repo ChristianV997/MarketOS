@@ -88,6 +88,7 @@ class CommerceOrder:
     # Where this order ships. None on rows written before it was kept per order.
     shipping: dict | None = None
     create_sent: bool = False       # a create request may have reached the supplier
+    tax: float = 0.0                # collected for the state, so part of amount but not revenue
 
     def __post_init__(self):
         now = datetime.now(timezone.utc).isoformat()
@@ -174,6 +175,9 @@ class OrderRepository:
         """Add columns introduced after the table's original CREATE TABLE to
         any pre-existing on-disk db (sqlite has no ADD COLUMN IF NOT EXISTS
         prior to 3.35, so check PRAGMA table_info explicitly)."""
+        # One transaction: a column added without its backfill would never be filled in.
+        conn.commit()
+        conn.execute("BEGIN IMMEDIATE")
         existing = {row[1] for row in conn.execute("PRAGMA table_info(commerce_orders)")}
         for column, ddl in (
             ("payment_intent_id", "TEXT"),
@@ -183,6 +187,7 @@ class OrderRepository:
             ("shipping_json", "TEXT"),
             ("create_sent", "INTEGER DEFAULT 0"),
             ("create_sent_at", "TEXT"),
+            ("tax", "REAL DEFAULT 0"),
         ):
             if column not in existing:
                 conn.execute(f"ALTER TABLE commerce_orders ADD COLUMN {column} {ddl}")
@@ -252,6 +257,17 @@ class OrderRepository:
         total = sum(float(row[0]) for row in rows if row[1] in known)
         return total, any(row[1] not in known for row in rows)
 
+    def early_stripe_partial_refund(self, payment_intent_id: str) -> float:
+        """The most refunded so far on a PaymentIntent whose order had not arrived yet."""
+        prefix = f"stripe_partial_{payment_intent_id}_"
+        conn = self._connect()
+        try:
+            rows = conn.execute("SELECT substr(event_id, ?) FROM webhook_events WHERE substr(event_id, 1, ?) = ?",
+                                (len(prefix) + 1, len(prefix), prefix)).fetchall()
+        finally:
+            conn.close()
+        return max((int(row[0]) for row in rows if row[0].isdigit()), default=0) / 100.0
+
     # ── customers ────────────────────────────────────────────────────────
 
     def upsert_customer(self, customer: CustomerRecord) -> None:
@@ -301,15 +317,16 @@ class OrderRepository:
                     customer_id, utm_json, fulfillment_status, supplier_name,
                     supplier_order_id, payment_intent_id, side_effects_done,
                     fulfillment_attempts, poll_failures, created_at, updated_at,
-                    shipping_json, create_sent)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    shipping_json, create_sent, tax)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (order.order_id, order.source, order.brand_id, order.product_id,
                  order.qty, order.amount, order.currency, order.customer_id,
                  json.dumps(order.utm), order.fulfillment_status,
                  order.supplier_name, order.supplier_order_id, order.payment_intent_id,
                  int(order.side_effects_done), order.fulfillment_attempts,
                  order.poll_failures, order.created_at, order.updated_at,
-                 None if order.shipping is None else json.dumps(order.shipping), int(order.create_sent)),
+                 None if order.shipping is None else json.dumps(order.shipping), int(order.create_sent),
+                 order.tax),
             )
             conn.commit()
             return True
@@ -322,7 +339,8 @@ class OrderRepository:
         "order_id, source, brand_id, product_id, qty, amount, currency, "
         "customer_id, utm_json, fulfillment_status, supplier_name, "
         "supplier_order_id, payment_intent_id, side_effects_done, "
-        "fulfillment_attempts, poll_failures, created_at, updated_at, shipping_json, create_sent"
+        "fulfillment_attempts, poll_failures, created_at, updated_at, shipping_json, create_sent, "
+        "tax"
     )
 
     def get_order(self, order_id: str) -> CommerceOrder | None:
@@ -516,6 +534,7 @@ class OrderRepository:
             poll_failures=int(row[15] or 0),
             created_at=row[16] or "", updated_at=row[17] or "",
             shipping=None if row[18] is None else json.loads(row[18]), create_sent=bool(row[19]),
+            tax=float(row[20] or 0.0),
         )
 
 

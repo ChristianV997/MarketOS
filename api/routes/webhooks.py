@@ -193,6 +193,7 @@ def _handle_stripe_order_event(event_type: str, event: dict, event_id: str) -> d
             },
         },
         "utm": {k: v for k, v in metadata.items() if k.startswith("utm_")},
+        "tax": float((session.get("total_details") or {}).get("amount_tax", 0) or 0) / 100.0,
         "payment_intent_id": str(session.get("payment_intent") or ""),
     }
 
@@ -211,6 +212,11 @@ def _handle_stripe_order_event(event_type: str, event: dict, event_id: str) -> d
         if stored is None or not stored.side_effects_done:
             # The refund alone would leave revenue negative: have the event sent again.
             raise RuntimeError("order_revenue_not_recorded")
+    early = order_repository.early_stripe_partial_refund(payload["payment_intent_id"])
+    stored = order_repository.get_order(payload["order_id"])
+    if early and stored is not None and stored.fulfillment_status != "REFUNDED":
+        from backend.commerce.orders import record_partial_refund
+        record_partial_refund(payload["order_id"], early)
     return result
 
 
@@ -234,9 +240,11 @@ def _handle_stripe_reversal_event(event_type: str, event: dict) -> dict:
     # Stripe sends charge.refunded for partial refunds too; only `refunded` tells them apart.
     partial = event_type == "charge.refunded" and obj.get("refunded") is False
     order = order_repository.get_order_by_payment_intent(payment_intent_id)
-    if order is None and not partial:
-        # The order's own event may still be on its way.
-        order_repository.mark_event_seen(_early_reversal_key(payment_intent_id), source="stripe")
+    if order is None:
+        # The order's own event may still be on its way. A partial refund keeps its total in the key.
+        key = (f"stripe_partial_{payment_intent_id}_{int(obj.get('amount_refunded', 0) or 0)}" if partial
+               else _early_reversal_key(payment_intent_id))
+        order_repository.mark_event_seen(key, source="stripe")
         # Looked up again in case the order was recorded just before the line above.
         order = order_repository.get_order_by_payment_intent(payment_intent_id)
     if order is None:
@@ -341,6 +349,19 @@ def _alert_multi_item_order(order_id: str, line_items: list[dict]) -> None:
                 order_id=order_id, reason="multiple_items")
 
 
+def _alert_partly_refunded_order(order_id: str) -> None:
+    from backend.data.repositories.order_repository import order_repository
+    from backend.monitoring.alerts import raise_alert
+
+    stored = order_repository.get_order(order_id)
+    if stored is None or stored.fulfillment_status != "FAILED":  # cancelled or refunded already
+        return
+    raise_alert(f"partly_refunded_order:{order_id}",
+                f"Shopify order {order_id} arrived already partly refunded. Nothing was sent to a supplier: "
+                f"order what is still owed by hand, or refund the rest.",
+                order_id=order_id, reason="partially_refunded")
+
+
 @router.post("/webhooks/shopify")
 async def shopify_webhook(
     request: Request,
@@ -384,8 +405,10 @@ async def shopify_webhook(
     # orders/create also fires for orders with no money yet (bank transfer, manual or
     # only authorized payment), and an ingested order is open for a supplier order.
     # Not marked as seen: orders/paid brings the same order once it is paid.
+    status = str(order.get("financial_status") or "").lower()
+    partly_refunded = status == "partially_refunded"  # paid, but what was given back is unknown
     blocked = "cancelled" if order.get("cancelled_at") else (
-        "" if str(order.get("financial_status") or "").lower() == "paid" else "not_paid")
+        "" if status == "paid" or partly_refunded else "not_paid")
     if blocked:
         _log.warning("shopify_order_not_ingested order_id=%s reason=%s", order_id, blocked)
         return {"status": "ok", "ignored": blocked}
@@ -433,7 +456,8 @@ async def shopify_webhook(
 
         # Recorded as refunded from the start, so no batch can pick it up in between.
         refunded, unconverted = order_repository.shopify_refunds(order_id, payload["currency"])
-        payload["hold"] = multi_item or unconverted
+        payload["hold"] = multi_item or unconverted or partly_refunded
+        payload["tax"] = float(order.get("total_tax", 0.0) or 0.0)
         payload["already_refunded"] = (
             order_repository.event_already_seen(f"shopify_cancelled_{order_id}")
             or (refunded > 0 and refunded >= payload["amount"] - 0.005))
@@ -450,6 +474,8 @@ async def shopify_webhook(
                 raise RuntimeError("order_revenue_not_recorded")
         if multi_item:
             _alert_multi_item_order(payload["order_id"], line_items)
+        elif partly_refunded:
+            _alert_partly_refunded_order(payload["order_id"])
     except Exception as exc:
         _log.error("shopify_webhook_processing_failed order_id=%s error=%s",
                   order_id, exc, exc_info=True)

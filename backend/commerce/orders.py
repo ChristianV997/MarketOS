@@ -107,6 +107,7 @@ def ingest_order(source: str, payload: dict[str, Any]) -> dict[str, Any]:
             qty=int(payload.get("qty", 1) or 1),
             amount=float(payload.get("amount", 0.0) or 0.0),
             currency=str(payload.get("currency") or ""),
+            tax=float(payload.get("tax", 0.0) or 0.0),
             customer_id=customer_id,
             utm=dict(payload.get("utm") or {}),
             payment_intent_id=str(payload.get("payment_intent_id", "")),
