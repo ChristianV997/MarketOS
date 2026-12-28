@@ -2,7 +2,7 @@ HOOKS = [
     "This changed everything…",
     "Nobody is talking about this…",
     "I wish I knew this sooner…",
-    "This product is going viral for a reason…",
+    "Take a closer look at this product…",
     "Stop wasting money on this…",
 ]
 
