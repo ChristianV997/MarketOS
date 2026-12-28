@@ -22,15 +22,18 @@ import { useWsStore } from "@/store/ws";
 import { useRuntimeStore } from "@/runtimeStore";
 import { useSnapshot } from "@/lib/api";
 import { AccessNotice } from "@/components/AccessNotice";
+import { LoadFailureNotice } from "@/components/LoadFailureNotice";
+import { isAccessRefusal } from "@/lib/apiRequest";
 import { cn } from "@/lib/utils";
 import { capturePageview } from "@/lib/posthog";
+import { reportedError } from "@/lib/utils";
 import type { WsEvent } from "@/types";
 
 const PHASE_COLORS: Record<string, string> = {
-  RESEARCH: "bg-blue-500/10 text-blue-300 border-blue-500/20",
-  EXPLORE:  "bg-amber-500/10 text-amber-300 border-amber-500/20",
-  VALIDATE: "bg-orange-500/10 text-orange-300 border-orange-500/20",
-  SCALE:    "bg-emerald-500/10 text-emerald-300 border-emerald-500/20",
+  RESEARCH: "bg-secondary-container text-on-secondary-container border-outline-variant",
+  EXPLORE:  "bg-warning-container text-on-warning-container border-warning/30",
+  VALIDATE: "bg-tertiary-container text-on-tertiary-container border-tertiary/30",
+  SCALE:    "bg-success-container text-on-success-container border-success/30",
 };
 
 function readDrawerMode(): boolean {
@@ -62,9 +65,9 @@ export default function Shell() {
   const wsSnap    = useWsStore((s) => s.snapshot);
   const { data: restSnap, error: snapError } = useSnapshot({ enabled: !(connected && wsSnap !== null) });
 
-  const snap   = wsSnap ?? restSnap;
+  const snap   = wsSnap ?? (reportedError(restSnap) ? undefined : restSnap);
   const phase  = snap?.phase ?? "—";
-  const cycles = snap?.cycle ?? 0;
+  const cycles = snap?.cycle;
   const roas   = snap?.avg_roas;
 
   const [drawerMode, setDrawerMode] = useState(readDrawerMode);
@@ -142,12 +145,12 @@ export default function Shell() {
   };
 
   return (
-    <div className="relative flex h-screen bg-[#0a0a0b] text-zinc-100 overflow-hidden">
+    <div className="relative flex h-screen bg-surface text-on-surface font-body antialiased overflow-hidden">
       {/* First in tab order on every viewport so the rail can be skipped. */}
       <a
         id={SKIP_TO_MAIN_ID}
         href={`#${OPERATOR_MAIN_ID}`}
-        className="absolute left-3 top-2 z-[70] rounded bg-zinc-900 px-3 py-2 text-sm text-zinc-50 opacity-0 pointer-events-none focus:opacity-100 focus:pointer-events-auto focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-400"
+        className="absolute left-3 top-2 z-[70] rounded bg-surface-container-high border border-outline-variant px-3 py-2 text-sm text-on-surface opacity-0 pointer-events-none focus:opacity-100 focus:pointer-events-auto focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
         onClick={activateSkipToMain}
       >
         Skip to main content
@@ -166,7 +169,7 @@ export default function Shell() {
           id={NAV_SCRIM_ID}
           type="button"
           aria-label="Dismiss navigation"
-          className="fixed top-12 inset-x-0 bottom-0 z-30 bg-black/50 md:hidden"
+          className="fixed top-12 inset-x-0 bottom-0 z-30 bg-surface-dim/80 md:hidden"
           onClick={() => {
             setNavOpen(false);
             toggleRef.current?.focus();
@@ -175,13 +178,13 @@ export default function Shell() {
       ) : null}
 
       <div className="relative flex-1 flex flex-col overflow-hidden min-w-0">
-        <header className="relative z-50 h-12 shrink-0 flex items-center justify-between gap-2 px-3 md:px-5 border-b border-white/[0.06] bg-[#0d0d0f] overflow-x-auto">
-          <div className="flex items-center gap-2 md:gap-3 min-w-0">
+        <header className="relative z-50 h-12 md:h-14 shrink-0 flex items-center justify-between gap-2 px-3 md:px-gutter-xl border-b border-outline-variant bg-surface-container-lowest overflow-x-auto">
+          <div className="flex items-center gap-2 md:gap-gutter-md min-w-0">
             <button
               ref={toggleRef}
               id={NAV_TOGGLE_ID}
               type="button"
-              className="md:hidden inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-white/[0.08] text-zinc-200 hover:bg-white/[0.04] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-400"
+              className="md:hidden inline-flex h-8 w-8 shrink-0 items-center justify-center rounded border border-outline-variant bg-surface-container-high text-on-surface-variant hover:text-on-surface hover:bg-surface-container-highest transition-colors duration-state-change focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
               aria-controls={SIDEBAR_NAV_ID}
               aria-expanded={drawerMode ? navOpen : undefined}
               aria-label={toggleLabel}
@@ -189,38 +192,61 @@ export default function Shell() {
             >
               {navOpen ? <X size={16} aria-hidden="true" /> : <Menu size={16} aria-hidden="true" />}
             </button>
-            <span className="hidden min-[380px]:inline text-sm font-semibold tracking-tight text-zinc-100 md:hidden">
-              Market<span className="text-indigo-400">OS</span>
+            <span className="hidden min-[380px]:inline font-headline text-sm font-semibold tracking-tight text-on-surface md:hidden">
+              Market<span className="text-primary">OS</span>
             </span>
-            <span
-              className={cn(
-                "text-[11px] font-medium px-2 py-0.5 rounded border shrink-0",
-                PHASE_COLORS[phase] ?? "bg-zinc-800 text-zinc-400 border-zinc-700"
-              )}
-            >
-              {phase}
-            </span>
-            <span className="hidden sm:inline text-xs text-zinc-400 font-mono">
-              cycle <span className="text-zinc-300">{cycles.toLocaleString()}</span>
-            </span>
-            <span className="hidden min-[360px]:inline text-xs text-zinc-400 font-mono shrink-0">
-              ROAS {roas == null
-                ? <span className="text-zinc-500">—</span>
-                : <span className={roas >= 1.2 ? "text-emerald-400" : "text-red-400"}>{roas.toFixed(2)}×</span>}
-            </span>
+            <div className="hidden lg:flex flex-col min-w-0">
+              <span className="font-mono text-[10px] uppercase tracking-wider text-outline leading-none">
+                MARKETOS OPS HUB / SUPERVISED v2.0
+              </span>
+              <span className="font-headline text-title-sm text-on-surface leading-tight truncate">
+                Command Center
+              </span>
+            </div>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-gutter-sm shrink-0">
+            <div className="hidden sm:flex items-center gap-gutter-sm px-gutter-sm py-1 rounded bg-surface-container border border-outline-variant tabular-nums">
+              <span className="font-mono text-mono-sm text-outline">
+                cycle <span className="text-on-surface font-semibold">{cycles?.toLocaleString() ?? "—"}</span>
+              </span>
+              <span className="text-outline-variant" aria-hidden="true">|</span>
+              <span className="font-mono text-mono-sm text-outline">
+                ROAS {roas == null
+                  ? <span className="text-outline">—</span>
+                  : <span className={roas >= 1.2 ? "text-success font-semibold" : "text-error font-semibold"}>{roas.toFixed(2)}×</span>}
+              </span>
+              <span className="text-outline-variant" aria-hidden="true">|</span>
+              <span
+                className={cn(
+                  "text-[11px] font-label font-semibold px-2 py-0.5 rounded-full border shrink-0",
+                  PHASE_COLORS[phase] ?? "bg-surface-container-high text-on-surface-variant border-outline-variant"
+                )}
+              >
+                {phase}
+              </span>
+            </div>
+
             <OperatorSessionControl />
-            <div className="flex items-center gap-2 shrink-0" role="status" aria-live="polite">
+
+            <div
+              className={cn(
+                "inline-flex items-center gap-1.5 px-gutter-sm py-1 rounded-full shrink-0",
+                connected
+                  ? "bg-success-container text-on-success-container"
+                  : "bg-error-container text-on-error-container"
+              )}
+              role="status"
+              aria-live="polite"
+            >
               <span
                 aria-hidden="true"
                 className={cn(
-                  "inline-block w-2 h-2 rounded-full",
-                  connected ? "bg-emerald-400 animate-pulse-slow" : "bg-red-500"
+                  "inline-block w-2 h-2 rounded-full shrink-0",
+                  connected ? "bg-success animate-pulse-slow" : "bg-error"
                 )}
               />
-              <span className="text-[11px] text-zinc-400">
+              <span className="font-label text-[11px] font-semibold uppercase tracking-wide">
                 {LIVE_STATUS_LABEL[liveStatus]}
               </span>
             </div>
@@ -234,10 +260,10 @@ export default function Shell() {
           aria-label="Operator workspace"
           aria-hidden={mainInert || undefined}
           {...(mainInert ? { inert: "" } : {})}
-          className="min-w-0 flex-1 overflow-auto outline-none focus-visible:ring-2 focus-visible:ring-indigo-400"
+          className="min-w-0 flex-1 overflow-auto outline-none focus-visible:ring-2 focus-visible:ring-primary"
         >
           <OperatorJourneyBar pathname={location.pathname} />
-          {snap ? null : <AccessNotice error={snapError} />}
+          {!snap && isAccessRefusal(snapError) ? <AccessNotice error={snapError} /> : <LoadFailureNotice />}
           <Outlet />
         </main>
       </div>

@@ -47,6 +47,7 @@ GATED = [
     ("GET", "/calibration", "backend.metrics.calibration_tuning.confidence_report"),
     ("GET", "/config/credentials-needed", "backend.config.get_credential"),
 ]
+PICK = ("POST", "/proposals", "backend.dropship.run_selected_products")
 
 REFUSALS = [
     pytest.param("wired", {}, 401, id="anonymous"),
@@ -91,12 +92,13 @@ def _record(monkeypatch, tmp_path, target: str | None) -> list:
     return calls
 
 
-@pytest.mark.parametrize(("method", "path", "target"), GATED)
+@pytest.mark.parametrize(("method", "path", "target"), [*GATED, PICK])
 @pytest.mark.parametrize(("wiring", "headers", "status"), REFUSALS)
 def test_refused_identity_runs_no_handler(store, monkeypatch, tmp_path, method, path, target, wiring, headers, status):
     calls = _record(monkeypatch, tmp_path, target)
+    body = {"json": {"products": ["Lamp"]}} if method == "POST" and path == "/proposals" else {}
 
-    response = _client(store, wiring).request(method, f"/api/dropship{path}", headers=headers)
+    response = _client(store, wiring).request(method, f"/api/dropship{path}", headers=headers, **body)
 
     assert response.status_code == status
     assert calls == []

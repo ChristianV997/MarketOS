@@ -2,7 +2,7 @@
 
 Two sources funnel into backend.commerce.orders.ingest_order:
   POST /webhooks/stripe   — checkout.session.completed (Stripe Checkout)
-  POST /webhooks/shopify  — orders/create (for brands bound to Shopify)
+  POST /webhooks/shopify  — orders/create and orders/paid (for brands bound to Shopify)
 
 Security invariant, non-negotiable: fulfillment is triggered ONLY from a
 verified webhook, NEVER from a checkout success redirect. A customer can
@@ -76,8 +76,11 @@ def _journal_signature_failure(source: str) -> None:
 # event types we don't act on), but these are the ones with money-safety
 # implications, so they get explicit handling rather than silent ignoring.
 _ORDER_EVENT_TYPES = {"checkout.session.completed", "checkout.session.async_payment_succeeded"}
-_NO_OP_EVENT_TYPES = {"checkout.session.async_payment_failed", "checkout.session.expired"}
-_REVERSAL_EVENT_TYPES = {"charge.refunded", "payment_intent.payment_failed", "charge.dispute.created"}
+# payment_intent.payment_failed is one declined attempt, not money returned: the customer can still pay
+# in the same session, and the event can arrive after the paid order.
+_NO_OP_EVENT_TYPES = {"checkout.session.async_payment_failed", "checkout.session.expired",
+                      "payment_intent.payment_failed"}
+_REVERSAL_EVENT_TYPES = {"charge.refunded", "charge.dispute.created"}
 
 
 @router.post("/webhooks/stripe")
@@ -137,8 +140,18 @@ async def stripe_webhook(
     return result
 
 
+def _with_shipping_details(session: dict) -> dict:
+    """The session with ``shipping_details`` filled in. Newer Stripe API versions send it under
+    ``collected_information``. The payment (billing) address is never used to ship."""
+    collected = (session.get("collected_information") or {}).get("shipping_details") or {}
+    for details in (collected, session.get("shipping_details") or {}):
+        if (details.get("address") or {}).get("line1"):
+            return {**session, "shipping_details": details}
+    return session
+
+
 def _handle_stripe_order_event(event_type: str, event: dict, event_id: str) -> dict:
-    session = event.get("data", {}).get("object", {})
+    session = _with_shipping_details(event.get("data", {}).get("object", {}))
 
     # checkout.session.completed fires once the *session* is done, which for
     # delayed payment methods (ACH debit, SEPA, ...) can be BEFORE the
@@ -151,7 +164,8 @@ def _handle_stripe_order_event(event_type: str, event: dict, event_id: str) -> d
             return {"status": "ok", "ignored": "payment_pending"}
 
     metadata = session.get("metadata", {}) or {}
-    shipping = (session.get("shipping_details") or {}).get("address", {}) or {}
+    shipping_details = session.get("shipping_details") or {}
+    shipping = shipping_details.get("address", {}) or {}
     customer_details = session.get("customer_details", {}) or {}
 
     payload = {
@@ -160,11 +174,15 @@ def _handle_stripe_order_event(event_type: str, event: dict, event_id: str) -> d
         "product_id": str(metadata.get("product_id", "")),
         "qty": int(metadata.get("qty", 1) or 1),
         "amount": float(session.get("amount_total", 0) or 0) / 100.0,
-        "currency": str(session.get("currency", "usd")),
+        "currency": str(session.get("currency") or ""),
         "customer": {
             "email": str(customer_details.get("email", "")),
             "name": str(customer_details.get("name", "")),
             "shipping": {
+                # Recipient name/phone: the supplier needs who to ship to,
+                # which can differ from the paying customer.
+                "name": str(shipping_details.get("name") or customer_details.get("name") or ""),
+                "phone": str(shipping_details.get("phone") or customer_details.get("phone") or ""),
                 "line1": shipping.get("line1", ""),
                 "line2": shipping.get("line2", ""),
                 "city": shipping.get("city", ""),
@@ -201,16 +219,12 @@ def _early_reversal_key(payment_intent_id: str) -> str:
 
 
 def _handle_stripe_reversal_event(event_type: str, event: dict) -> dict:
-    """charge.refunded / payment_intent.payment_failed / charge.dispute.created
-    all reference a PaymentIntent (directly, or via the charge/dispute's own
-    payment_intent field) rather than our Checkout-Session-derived order_id —
-    look the order up by that and reverse it. A partial refund leaves the order
-    open and only corrects its revenue."""
+    """charge.refunded / charge.dispute.created reference a PaymentIntent
+    rather than our Checkout-Session-derived order_id — look the order up by
+    that and reverse it. A partial refund leaves the order open and only
+    corrects its revenue."""
     obj = event.get("data", {}).get("object", {})
-    if event_type == "payment_intent.payment_failed":
-        payment_intent_id = str(obj.get("id", ""))
-    else:
-        payment_intent_id = str(obj.get("payment_intent") or "")
+    payment_intent_id = str(obj.get("payment_intent") or "")
 
     if not payment_intent_id:
         return {"status": "ok", "ignored": f"{event_type}_no_payment_intent"}
@@ -219,15 +233,13 @@ def _handle_stripe_reversal_event(event_type: str, event: dict) -> dict:
     # Stripe sends charge.refunded for partial refunds too; only `refunded` tells them apart.
     partial = event_type == "charge.refunded" and obj.get("refunded") is False
     order = order_repository.get_order_by_payment_intent(payment_intent_id)
-    if order is None and not partial and event_type != "payment_intent.payment_failed":
-        # The order's own event may still be on its way. A declined card isn't
-        # remembered: the customer can pay the same PaymentIntent with another one.
+    if order is None and not partial:
+        # The order's own event may still be on its way.
         order_repository.mark_event_seen(_early_reversal_key(payment_intent_id), source="stripe")
         # Looked up again in case the order was recorded just before the line above.
         order = order_repository.get_order_by_payment_intent(payment_intent_id)
     if order is None:
-        # Nothing on our side to reverse (e.g. a failed PaymentIntent whose
-        # Checkout Session never completed) — not an error.
+        # Nothing on our side to reverse — not an error.
         return {"status": "ok", "ignored": f"{event_type}_no_matching_order"}
 
     from backend.commerce.orders import record_partial_refund, reverse_order
@@ -254,7 +266,7 @@ async def shopify_webhook(
         _journal_signature_failure("shopify")
         raise HTTPException(status_code=400, detail="invalid_signature")
 
-    if x_shopify_topic and x_shopify_topic != "orders/create":
+    if x_shopify_topic and x_shopify_topic not in {"orders/create", "orders/paid"}:
         return {"status": "ok", "ignored": x_shopify_topic}
 
     try:
@@ -268,6 +280,15 @@ async def shopify_webhook(
     if order_id and order_repository.event_already_seen(dedupe_key):
         return {"status": "ok", "duplicate": True}
 
+    # orders/create also fires for orders with no money yet (bank transfer, manual or
+    # only authorized payment), and an ingested order is open for a supplier order.
+    # Not marked as seen: orders/paid brings the same order once it is paid.
+    blocked = "cancelled" if order.get("cancelled_at") else (
+        "" if str(order.get("financial_status") or "").lower() == "paid" else "not_paid")
+    if blocked:
+        _log.warning("shopify_order_not_ingested order_id=%s reason=%s", order_id, blocked)
+        return {"status": "ok", "ignored": blocked}
+
     try:
         line_items = order.get("line_items") or [{}]
         first_item = line_items[0]
@@ -277,23 +298,30 @@ async def shopify_webhook(
                       for a in (order.get("note_attributes") or [])}
 
         payload = {
-            "order_id": order_id,
+            # A Shopify test order is marked so the profit cap and supplier skip it.
+            "order_id": f"test_{order_id}" if order.get("test") else order_id,
             "brand_id": str(note_attrs.get("brand_id", "")),
             "product_id": str(first_item.get("sku", first_item.get("product_id", ""))),
             "qty": int(first_item.get("quantity", 1) or 1),
             "amount": float(order.get("total_price", 0.0) or 0.0),
-            "currency": str(order.get("currency", "usd")),
+            "currency": str(order.get("currency") or ""),
             "customer": {
                 "email": str(order.get("email", customer.get("email", ""))),
                 "name": f"{customer.get('first_name', '')} {customer.get('last_name', '')}".strip(),
                 "customer_id": str(customer.get("id", "")),
                 "shipping": {
+                    "name": str(shipping.get("name")
+                                or f"{shipping.get('first_name', '')} {shipping.get('last_name', '')}".strip()
+                                or f"{customer.get('first_name', '')} {customer.get('last_name', '')}".strip()),
+                    "phone": str(shipping.get("phone", "") or ""),
                     "line1": shipping.get("address1", ""),
                     "line2": shipping.get("address2", ""),
                     "city": shipping.get("city", ""),
                     "state": shipping.get("province", ""),
                     "postal_code": shipping.get("zip", ""),
-                    "country": shipping.get("country", ""),
+                    # Suppliers need the ISO code; Shopify's "country" is the
+                    # full name ("United States"), country_code is "US".
+                    "country": shipping.get("country_code") or shipping.get("country", ""),
                 },
             },
             "utm": {k: v for k, v in note_attrs.items() if k.startswith("utm_")},

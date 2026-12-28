@@ -135,8 +135,10 @@ def build_product(verdict: dict[str, Any], brand: Any = None) -> dict[str, Any]:
     price = float(verdict.get("retail_price") or verdict.get("suggested_price") or 0.0)
     supplier = verdict.get("supplier") or {}
 
+    supplier_days = supplier.get("fulfillment_days")
     listing = generate_listing(
-        product, price, supplier_days=int(supplier.get("fulfillment_days", 9))
+        product, price,
+        supplier_days=int(supplier_days) if supplier_days is not None else None,
     )
 
     brand_id = ""

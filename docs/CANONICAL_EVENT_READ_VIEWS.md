@@ -53,9 +53,9 @@ passes the gate is refused, because the log cannot be bound to a workspace). Ide
 the principal's stored membership; the query, headers and body cannot grant
 access.
 
-- A missing or invalid bearer token is 401. No token verifier or workspace
-  repository is wired into this repository, so every route answers 503
-  `identity_provider_unavailable` until deployment wiring supplies them.
+- A missing or invalid bearer token is 401. The token verifier and workspace
+  repository are installed by `backend/deployment/identity_wiring.py`; until that is configured
+  (`docs/IDENTITY_DEPLOYMENT.md`) every route answers 503 `identity_provider_unavailable`.
 - The principal's sole `internal` membership must carry `internal_operator`.
   No membership, several memberships, or any other role (including
   `client_viewer`) is 403 `workspace_not_authorized` or its specific code.

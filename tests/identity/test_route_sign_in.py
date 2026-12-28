@@ -44,9 +44,6 @@ def _needs_sign_in(dependant) -> bool:
     return any(d.call is require_principal or _needs_sign_in(d) for d in dependant.dependencies)
 
 
-# Signed-in members of an internal workspace may call this with any role; the result is bound to their workspace.
-ANY_MEMBER = ("POST", "/api/discovery/opportunity-discovery")
-
 ROUTES = list(_routes(app.routes))
 GATED = sorted({(method, path) for path, route in ROUTES if path not in PUBLIC for method in route.methods})
 
@@ -83,7 +80,6 @@ def test_gated_routes_refuse_everyone_but_an_operator(monkeypatch, wired, header
     answers = {
         (method, path): client.request(method, re.sub(r"{[^}]+}", "x", path), headers=headers).status_code
         for method, path in GATED
-        if status != 403 or (method, path) != ANY_MEMBER
     }
 
     assert {route: answer for route, answer in answers.items() if answer != status} == {}

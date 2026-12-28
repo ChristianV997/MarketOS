@@ -25,26 +25,26 @@ export function ReplayInspector() {
   }, [events]);
 
   return (
-    <div className="rounded-2xl border border-zinc-800 bg-black p-5">
-      <div className="flex items-center justify-between mb-5">
+    <div className="rounded-xl border border-[#302F3E] bg-[#1B1B24] p-5">
+      <div className="mb-5 flex items-center justify-between">
         <div>
-          <div className="text-white font-semibold text-lg">
+          <div className="text-lg font-semibold text-[#E4E1EE]">
             Replay Inspector
           </div>
 
-          <div className="text-zinc-500 text-sm mt-1">
+          <div className="mt-1 text-sm text-[#918FA1]">
             deterministic lineage diagnostics
           </div>
         </div>
 
-        <div className="text-cyan-400 text-sm">
+        <div className="font-mono text-sm text-[#C3C0FF] tabular-nums">
           {replayHashes.length} active
         </div>
       </div>
 
       <div className="space-y-3">
         {replayHashes.length === 0 && (
-          <div className="text-zinc-500 text-sm">
+          <div className="rounded border border-[#302F3E] bg-[#1F1F28] p-4 text-sm text-[#918FA1]">
             waiting for replay lineage
           </div>
         )}
@@ -52,14 +52,14 @@ export function ReplayInspector() {
         {replayHashes.map((item) => (
           <div
             key={item.hash}
-            className="rounded-xl border border-zinc-800 p-3"
+            className="rounded-lg border border-[#302F3E] bg-[#1F1F28] p-3"
           >
-            <div className="flex items-center justify-between">
-              <div className="text-zinc-200 text-xs break-all max-w-[220px]">
+            <div className="flex items-center justify-between gap-3">
+              <div className="max-w-[280px] break-all font-mono text-xs text-[#E4E1EE]">
                 {item.hash}
               </div>
 
-              <div className="text-cyan-400 text-sm font-medium">
+              <div className="font-mono text-sm font-medium text-[#C3C0FF] tabular-nums">
                 {item.count}
               </div>
             </div>

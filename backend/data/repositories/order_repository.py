@@ -19,7 +19,7 @@ import json
 import logging
 import sqlite3
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 _log = logging.getLogger(__name__)
@@ -85,6 +85,9 @@ class CommerceOrder:
     poll_failures: int = 0          # consecutive poll_placed_orders() errors for this order
     created_at: str = ""
     updated_at: str = ""
+    # Where this order ships. None on rows written before it was kept per order.
+    shipping: dict | None = None
+    create_sent: bool = False       # a create request may have reached the supplier
 
     def __post_init__(self):
         now = datetime.now(timezone.utc).isoformat()
@@ -92,6 +95,10 @@ class CommerceOrder:
             self.created_at = now
         if not self.updated_at:
             self.updated_at = now
+
+
+# How long a create request is treated as possibly still on its way.
+CREATE_CLAIM_S = 600
 
 
 class OrderRepository:
@@ -136,7 +143,10 @@ class OrderRepository:
                     fulfillment_attempts INTEGER DEFAULT 0,
                     poll_failures INTEGER DEFAULT 0,
                     created_at TEXT,
-                    updated_at TEXT
+                    updated_at TEXT,
+                    shipping_json TEXT,
+                    create_sent INTEGER DEFAULT 0,
+                    create_sent_at TEXT
                 )
             """)
             conn.execute("""
@@ -162,9 +172,17 @@ class OrderRepository:
             ("side_effects_done", "INTEGER DEFAULT 0"),
             ("fulfillment_attempts", "INTEGER DEFAULT 0"),
             ("poll_failures", "INTEGER DEFAULT 0"),
+            ("shipping_json", "TEXT"),
+            ("create_sent", "INTEGER DEFAULT 0"),
+            ("create_sent_at", "TEXT"),
         ):
             if column not in existing:
                 conn.execute(f"ALTER TABLE commerce_orders ADD COLUMN {column} {ddl}")
+                if column == "create_sent":
+                    # An order already attempted may be at the supplier. So may one still open:
+                    # the old version counted the attempt only after sending.
+                    conn.execute("UPDATE commerce_orders SET create_sent = 1 "
+                                 "WHERE fulfillment_attempts > 0 OR fulfillment_status = 'RECEIVED'")
 
     # ── webhook dedupe ───────────────────────────────────────────────────
 
@@ -250,14 +268,16 @@ class OrderRepository:
                    (order_id, source, brand_id, product_id, qty, amount, currency,
                     customer_id, utm_json, fulfillment_status, supplier_name,
                     supplier_order_id, payment_intent_id, side_effects_done,
-                    fulfillment_attempts, poll_failures, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    fulfillment_attempts, poll_failures, created_at, updated_at,
+                    shipping_json, create_sent)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (order.order_id, order.source, order.brand_id, order.product_id,
                  order.qty, order.amount, order.currency, order.customer_id,
                  json.dumps(order.utm), order.fulfillment_status,
                  order.supplier_name, order.supplier_order_id, order.payment_intent_id,
                  int(order.side_effects_done), order.fulfillment_attempts,
-                 order.poll_failures, order.created_at, order.updated_at),
+                 order.poll_failures, order.created_at, order.updated_at,
+                 None if order.shipping is None else json.dumps(order.shipping), int(order.create_sent)),
             )
             conn.commit()
             return True
@@ -270,7 +290,7 @@ class OrderRepository:
         "order_id, source, brand_id, product_id, qty, amount, currency, "
         "customer_id, utm_json, fulfillment_status, supplier_name, "
         "supplier_order_id, payment_intent_id, side_effects_done, "
-        "fulfillment_attempts, poll_failures, created_at, updated_at"
+        "fulfillment_attempts, poll_failures, created_at, updated_at, shipping_json, create_sent"
     )
 
     def get_order(self, order_id: str) -> CommerceOrder | None:
@@ -361,6 +381,37 @@ class OrderRepository:
         finally:
             conn.close()
 
+    def mark_create_sent(self, order_id: str) -> bool:
+        """Claim the right to send a create request to the supplier, and record
+        that one may have gone out. False while another claim is recent: that
+        request may still be on its way, so the supplier's list can't be trusted yet."""
+        now = datetime.now(timezone.utc)
+        cutoff = (now - timedelta(seconds=CREATE_CLAIM_S)).isoformat()
+        conn = self._connect()
+        try:
+            cursor = conn.execute(
+                "UPDATE commerce_orders SET create_sent = 1, create_sent_at = ? WHERE order_id = ? "
+                "AND fulfillment_status IN ('RECEIVED', 'FAILED') "  # not one refunded a moment ago
+                "AND (create_sent = 0 OR create_sent_at IS NULL OR create_sent_at < ?)",
+                (now.isoformat(), order_id, cutoff),
+            )
+            conn.commit()
+            return cursor.rowcount == 1
+        finally:
+            conn.close()
+
+    def release_create_claim(self, order_id: str) -> None:
+        """The supplier turned the request away, so nothing was sent."""
+        conn = self._connect()
+        try:
+            conn.execute(
+                "UPDATE commerce_orders SET create_sent = 0, create_sent_at = NULL WHERE order_id = ?",
+                (order_id,),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
     def mark_side_effects_done(self, order_id: str) -> None:
         conn = self._connect()
         try:
@@ -424,7 +475,7 @@ class OrderRepository:
         return CommerceOrder(
             order_id=row[0], source=row[1] or "", brand_id=row[2] or "",
             product_id=row[3] or "", qty=int(row[4] or 1),
-            amount=float(row[5] or 0.0), currency=row[6] or "usd",
+            amount=float(row[5] or 0.0), currency=row[6] or "",
             customer_id=row[7] or "", utm=json.loads(row[8] or "{}"),
             fulfillment_status=row[9] or "RECEIVED",
             supplier_name=row[10] or "", supplier_order_id=row[11] or "",
@@ -432,6 +483,7 @@ class OrderRepository:
             side_effects_done=bool(row[13]), fulfillment_attempts=int(row[14] or 0),
             poll_failures=int(row[15] or 0),
             created_at=row[16] or "", updated_at=row[17] or "",
+            shipping=None if row[18] is None else json.loads(row[18]), create_sent=bool(row[19]),
         )
 
 

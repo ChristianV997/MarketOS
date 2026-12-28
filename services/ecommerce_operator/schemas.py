@@ -22,7 +22,7 @@ class LaunchReadiness:
     blocked_reasons: list[str] = field(default_factory=list)
     checklist: dict[str, bool] = field(default_factory=dict)
     live_mode_checklist: dict[str, Any] | None = None
-    status: str = "ready_for_client_service"
+    status: str = "blocked"  # launch_guard raises it only when the launch is ready
     generated_at: float = field(default_factory=time.time)
 
     def to_dict(self) -> dict[str, Any]:

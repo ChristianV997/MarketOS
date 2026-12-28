@@ -9,9 +9,17 @@ version: "3.9"
 services:
   api:
     build: .
+    restart: unless-stopped
     command: uvicorn backend.api:app --host 0.0.0.0 --port 3000
     ports:
       - "3000:3000"
+    # Everything the API writes and must still have after a rebuild: the stop file
+    # and snapshots (state), research stores (backend/state), and the order
+    # database (persist, which data/marketos.db links to).
+    volumes:
+      - app_state:/app/state
+      - app_backend_state:/app/backend/state
+      - app_db:/app/persist
     environment:
       MARKETOS_MVP_MODE: "1"
       MARKETOS_PUBLIC_COMMERCE_RUNS: "0"
@@ -38,6 +46,7 @@ services:
   # (see README Known gaps).
   redis:
     image: redis:7-alpine
+    restart: unless-stopped
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -46,6 +55,10 @@ services:
 
   db:
     image: postgres:15
+    restart: unless-stopped
+    # Named, so the data is still there after `docker compose down` and `up`.
+    volumes:
+      - pg_data:/var/lib/postgresql/data
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-upos}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in the environment}
@@ -57,3 +70,9 @@ services:
       retries: 5
     # Host publish of 5432 is intentionally omitted so the database is not
     # exposed on the operator workstation by default.
+
+volumes:
+  pg_data:
+  app_state:
+  app_backend_state:
+  app_db:

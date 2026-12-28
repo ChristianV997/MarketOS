@@ -22,11 +22,10 @@ def _parse_day(value: Any) -> date | None:
 def classify_freshness(observed_at: Any, as_of: Any, *, freshness_days: int = DEFAULT_FRESHNESS_DAYS) -> str:
     """Returns one of 'supplied', 'stale', 'future', 'unknown', 'missing'.
 
-    'missing' is for the caller (no observed_at supplied at all) to signal
-    explicitly; this function returns 'unknown' whenever an observed_at
-    value was supplied but could not be parsed as a real calendar date, and
-    'supplied' whenever no as_of reference is available to compare against
-    (freshness is then simply unevaluated, not silently assumed fresh).
+    'missing' means no observed_at was supplied at all. 'unknown' means the
+    age could not be checked: observed_at is not a real calendar date, or
+    there is no usable as_of to compare it against. Only a date that was
+    compared and found inside the window is 'supplied'.
     """
     if observed_at in (None, ""):
         return "missing"
@@ -35,7 +34,7 @@ def classify_freshness(observed_at: Any, as_of: Any, *, freshness_days: int = DE
         return "unknown"
     as_of_day = _parse_day(as_of) if as_of not in (None, "") else None
     if as_of_day is None:
-        return "supplied"
+        return "unknown"
     if observed_day > as_of_day:
         return "future"
     if (as_of_day - observed_day) > timedelta(days=freshness_days):

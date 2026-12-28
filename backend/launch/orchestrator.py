@@ -25,6 +25,25 @@ def _platform_is_live(platform: str) -> bool:
     return False
 
 
+def _live_stage_refusal(build: dict[str, Any],
+                        platforms: tuple[str, ...]) -> dict[str, Any] | None:
+    """Never spend real money on a half-live setup: if any ad platform is
+    live, every money stage (store page, checkout, supplier quotes and
+    orders, fulfillment) must be live too and the page must be public
+    https. Returns an error result to hand back, or None when it's safe."""
+    if not any(_platform_is_live(p) for p in platforms):
+        return None
+    from backend.dropship.launch_policy import live_readiness
+    product = build.get("product", "unknown")
+    problems = live_readiness((build.get("page") or {}).get("url", ""))
+    if not problems:
+        return None
+    _log.warning("launch_refused_live_stage_mismatch product=%s problems=%s",
+                 product, ",".join(problems))
+    return {"status": "error", "product": product, "campaigns": [],
+            "total_budget": 0.0, "reason": "live_stage_mismatch:" + ",".join(problems)}
+
+
 def launch_product(
     build: dict[str, Any],
     budget_daily: float = 50.0,
@@ -49,6 +68,10 @@ def launch_product(
     except Exception:
         pass
     weights = select_weights(platforms, brand=brand)
+
+    refusal = _live_stage_refusal(build, platforms)
+    if refusal:
+        return refusal
 
     campaigns: list[dict[str, Any]] = []
     with spend_lock:
@@ -108,6 +131,10 @@ def launch_product_tx(
     """
     from backend.orchestration.transaction import LaunchTransaction
 
+    refusal = _live_stage_refusal(build, platforms)
+    if refusal:
+        return refusal
+
     tx = LaunchTransaction(atomic=atomic).execute(
         build, budget_daily=budget_daily, platforms=platforms)
     live = [c for c in tx.campaigns if c.get("status") == "live"]
@@ -138,9 +165,6 @@ def _launch_tiktok(product: str, page_url: str, budget: float,
     if not campaign_id:
         return {"platform": "tiktok", "status": "error", "error": "campaign_create_failed"}
 
-    adgroup_id = tiktok_ads.create_ad_group(
-        campaign_id, name=f"ag_{product[:40]}", daily_budget=budget)
-
     hooks = copy.get("hooks") or [f"Meet the {product}"]
     angles = copy.get("angles") or ["problem-solution"]
     ad_specs = [
@@ -152,14 +176,21 @@ def _launch_tiktok(product: str, page_url: str, budget: float,
         }
         for i, hook in enumerate(hooks[:3])
     ]
-    ad_ids = [aid for aid in tiktok_ads.create_ads_batch(adgroup_id, ad_specs) if aid]
-    if not ad_ids:
-        # A campaign with no ads must not stay enabled; pausing only reduces spend.
-        tiktok_ads.pause_campaign(campaign_id)
+    adgroup_id, ad_ids = "", []
+    try:
+        adgroup_id = tiktok_ads.create_ad_group(
+            campaign_id, name=f"ag_{product[:40]}", daily_budget=budget)
+        ad_ids = [aid for aid in tiktok_ads.create_ads_batch(adgroup_id, ad_specs) if aid]
+    except Exception as exc:
+        # The campaign exists, so it must still be reported.
+        _log.error("tiktok_launch_incomplete campaign_id=%s error_type=%s", campaign_id, type(exc).__name__)
+    # A campaign with no ads must not stay enabled; pausing only reduces spend.
+    paused = None if ad_ids else bool(tiktok_ads.pause_campaign(campaign_id))
 
     return {
         "platform": "tiktok",
         "status": "live" if ad_ids else "error",
+        **({} if ad_ids else {"error": "no_ads_created", "paused": paused}),
         "campaign_id": campaign_id,
         "adgroup_id": adgroup_id,
         "ad_ids": ad_ids,
@@ -178,9 +209,6 @@ def _launch_meta(product: str, page_url: str, budget: float,
     if not campaign_id:
         return {"platform": "meta", "status": "error", "error": "campaign_create_failed"}
 
-    ad_set_id = meta.create_ad_set(campaign_id, name=f"as_{product[:40]}",
-                                   daily_budget=budget)
-
     headlines = copy.get("headlines") or [f"{product} — Shop Now"]
     hooks = copy.get("hooks") or [f"Meet the {product}"]
     angles = copy.get("angles") or ["problem-solution"]
@@ -193,11 +221,20 @@ def _launch_meta(product: str, page_url: str, budget: float,
         }
         for i, headline in enumerate(headlines[:3])
     ]
-    ad_ids = [aid for aid in meta.create_ads_batch(ad_set_id, ad_specs) if aid]
+    ad_set_id, ad_ids = "", []
+    try:
+        ad_set_id = meta.create_ad_set(campaign_id, name=f"as_{product[:40]}",
+                                       daily_budget=budget)
+        ad_ids = [aid for aid in meta.create_ads_batch(ad_set_id, ad_specs) if aid]
+    except Exception as exc:
+        # The campaign exists, so it must still be reported.
+        _log.error("meta_launch_incomplete campaign_id=%s error_type=%s", campaign_id, type(exc).__name__)
+    paused = None if ad_ids else bool(meta.pause_campaign(campaign_id))
 
     return {
         "platform": "meta",
         "status": "live" if ad_ids else "error",
+        **({} if ad_ids else {"error": "no_ads_created", "paused": paused}),
         "campaign_id": campaign_id,
         "adgroup_id": ad_set_id,
         "ad_ids": ad_ids,
