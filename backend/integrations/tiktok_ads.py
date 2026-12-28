@@ -190,6 +190,26 @@ def create_campaign(
     return str(cid)
 
 
+def create_campaign_within_cap(name: str, objective: str = "CONVERSIONS",
+                               budget: float | None = None) -> str:
+    """create_campaign() for callers that don't run the risk gate themselves:
+    a live create is cut to what is left of the daily cap and counted against
+    it. Returns "" when the gate refuses."""
+    if _DRY_RUN:
+        return create_campaign(name=name, objective=objective, budget=budget)
+    from backend.risk.gate import check_spend, record_spend, spend_lock
+    with spend_lock:
+        gate = check_spend(_BUDGET_DAILY if budget is None else budget)
+        if not gate["allowed"]:
+            _log.warning("campaign_create_blocked_by_risk_gate reason=%s", gate["reason"])
+            return ""
+        budget = gate["adjusted_amount"]
+        campaign_id = create_campaign(name=name, objective=objective, budget=budget)
+        if campaign_id:
+            record_spend(budget)
+        return campaign_id
+
+
 @safe_call(default="")
 def create_ad_group(
     campaign_id: str,
@@ -451,6 +471,47 @@ def fetch_roas(campaign_ids: list[str], date: str | None = None) -> dict[str, fl
         revenue = float(metrics.get("revenue", 0) or 0)
         result[cid] = round(revenue / spend, 4) if spend > 0 else 0.0
     return result
+
+
+def get_campaign_lifetime_totals(campaign_ids: list[str],
+                                 start_date: str) -> dict[str, dict] | None:
+    """Totals per campaign from *start_date* (the launch day) to today:
+    {campaign_id: {spend, clicks, impressions}}.
+
+    Cumulative figures: callers turn them into increments with
+    campaign_metrics.record_lifetime_totals. Returns None in dry-run, when
+    TikTok isn't configured, or on any error — never simulated numbers.
+    """
+    ids = [str(c) for c in campaign_ids or [] if c and not str(c).startswith("dry")]
+    if not ids or _DRY_RUN or not is_configured():
+        return None
+    try:
+        import datetime
+        today = datetime.date.today().strftime("%Y-%m-%d")
+        resp = _get("/reports/integrated/get/", {
+            "advertiser_id": os.getenv("TIKTOK_ADVERTISER_ID", ""),
+            "report_type": "BASIC",
+            "dimensions": ["campaign_id"],
+            "metrics": ["spend", "clicks", "impressions"],
+            "start_date": start_date or today,
+            "end_date": today,
+            "filtering": [{"field_name": "campaign_id", "filter_type": "IN",
+                           "filter_value": ids}],
+        })
+        out: dict[str, dict] = {}
+        for row in resp.get("data", {}).get("list", []):
+            cid = str(row.get("dimensions", {}).get("campaign_id", ""))
+            m = row.get("metrics", {})
+            if cid:
+                out[cid] = {"spend": float(m.get("spend", 0) or 0),
+                            "clicks": int(float(m.get("clicks", 0) or 0)),
+                            "impressions": int(float(m.get("impressions", 0) or 0))}
+        for cid in ids:
+            out.setdefault(cid, {"spend": 0.0, "clicks": 0, "impressions": 0})
+        return out
+    except Exception as exc:
+        _log.warning("tiktok_lifetime_totals_failed error=%s", exc)
+        return None
 
 
 @safe_call(default=dict)
