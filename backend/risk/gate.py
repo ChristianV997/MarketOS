@@ -19,14 +19,74 @@ never be recorded).
 from __future__ import annotations
 
 import logging
+import os
 import threading
 from typing import Any
 
+from filelock import FileLock, Timeout
+
 _log = logging.getLogger(__name__)
 
+_LOCK_WAIT_S = 60.0
+
+
+class _SpendLock:
+    """A reentrant lock across threads and processes: the API and the orchestrator
+    share one spend log. If the other processes can't be kept out, entering still
+    works, so dry runs go on, but check_spend then refuses."""
+
+    def __init__(self) -> None:
+        self._thread = threading.RLock()
+        self._depth = 0
+        self._file: FileLock | None = None
+
+    def __enter__(self) -> "_SpendLock":
+        self._thread.acquire()
+        try:
+            if self._depth == 0:
+                self._file = self._lock_file()
+            self._depth += 1
+        except BaseException:
+            self._thread.release()
+            raise
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        try:
+            self._depth -= 1
+            if self._depth == 0 and self._file is not None:
+                held, self._file = self._file, None
+                held.release()
+        finally:
+            self._thread.release()
+
+    @staticmethod
+    def _lock_file() -> FileLock | None:
+        try:
+            from backend.core.persistence import state_path
+            path = os.path.abspath(state_path("spend_gate.lock"))
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            lock = FileLock(path, timeout=_LOCK_WAIT_S, mode=0o666)
+            lock.acquire()  # the system frees it if this process dies
+            return lock
+        except (Timeout, OSError) as exc:
+            _log.error("spend_lock_unavailable error_type=%s", type(exc).__name__)
+            return None
+
+    @property
+    def unshared(self) -> bool:
+        """Whether this thread holds it without keeping other processes out."""
+        if not self._thread.acquire(blocking=False):
+            return False  # another thread holds it, so this one does not
+        try:
+            return self._depth > 0 and self._file is None
+        finally:
+            self._thread.release()
+
+
 # Live paths hold this from check_spend to record_spend, so two of them cannot
-# both see the same headroom. It covers one process, like the spend log itself.
-spend_lock = threading.RLock()
+# both see the same headroom.
+spend_lock = _SpendLock()
 
 
 def _engine():
@@ -70,6 +130,9 @@ def require_live_approval() -> None:
 def check_spend(proposed_amount: float) -> dict[str, Any]:
     """Gate a real-money launch or scale-up: the caps in check_caps, then
     approval. Pausing and budget cuts do not come through here."""
+    if spend_lock.unshared:
+        return {"allowed": False, "adjusted_amount": 0.0,
+                "reason": "spend_lock_unavailable", "triggered_cap": "lock"}
     verdict = check_caps(proposed_amount)
     if verdict["allowed"] and not live_action_approved():
         _log.warning("risk_gate proposed=%.2f allowed=False reason=%s", proposed_amount, NOT_APPROVED)
