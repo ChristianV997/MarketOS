@@ -1,9 +1,11 @@
 import { ReplayInspector } from "@/components/ReplayInspector";
+import { DecisionsReportsHub } from "@/features/decisions-reports-hub";
 
 export default function Replay() {
   return (
-    <div className="max-w-4xl mx-auto p-6 space-y-4">
-      <h1 className="text-lg font-semibold text-zinc-100">Replay</h1>
+    <div className="mx-auto max-w-[1440px] space-y-6 bg-[#13121B] p-6">
+      <h1 className="text-2xl font-semibold text-[#E4E1EE]">Replay &amp; Reports</h1>
+      <DecisionsReportsHub />
       <ReplayInspector />
     </div>
   );
