@@ -413,8 +413,14 @@ def _pause_ads_while_halted() -> dict[str, Any]:
     from core.risk.global_risk_engine import global_risk_engine
     if not global_risk_engine.kill_switch_active:
         return {"status": "skipped", "reason": "kill_switch_off"}
-    from backend.optimization.campaign_ranking import pause_running_campaigns
-    outcome = pause_running_campaigns("kill switch")
+    from backend.optimization import campaign_ranking
+    try:
+        outcome = campaign_ranking.pause_running_campaigns("kill switch")
+    except Exception as exc:
+        # The campaigns could not even be listed: ads may still be spending.
+        campaign_ranking._alert("the kill switch is on but the running campaigns could not be paused "
+                                f"({type(exc).__name__}); pause them on the ad platforms")
+        raise
     return {"status": "ok", "paused": len(outcome["paused"]), "failed": len(outcome["failed"])}
 
 

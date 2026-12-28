@@ -317,6 +317,23 @@ def test_the_kill_switch_file_pauses_running_ads(monkeypatch, tmp_path):
     assert main._pause_ads_while_halted()["paused"] == 1 and len(reasons) == 1
 
 
+def test_a_stop_that_cannot_list_the_ads_is_announced(monkeypatch):
+    from backend.optimization import campaign_ranking
+    from core.risk.global_risk_engine import global_risk_engine
+    from orchestrator import main
+
+    def unreadable(reason):
+        raise RuntimeError("launch records unreadable")
+
+    raised = []
+    monkeypatch.setattr(campaign_ranking, "pause_running_campaigns", unreadable)
+    monkeypatch.setattr(campaign_ranking, "_alert", raised.append)
+    monkeypatch.setattr(type(global_risk_engine), "kill_switch_active", property(lambda self: True))
+    monkeypatch.setattr(main._kill_switch_pause_limiter, "last_run", 0.0)
+    assert main._pause_ads_while_halted()["status"] == "error"
+    assert len(raised) == 1 and "pause them" in raised[0]
+
+
 @pytest.mark.parametrize("live,refused", [("true", {"c_1"}), ("false", set())])
 def test_a_stop_loss_that_could_not_pause_is_announced(monkeypatch, live, refused):
     from backend.optimization import campaign_ranking
