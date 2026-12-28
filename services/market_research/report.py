@@ -52,6 +52,8 @@ MAX_INPUT_NODES = 5_000
 MAX_INPUT_DEPTH = 12
 MAX_INPUT_STRING_BYTES = 8_192
 MAX_REPORT_BYTES = 128 * 1024
+_SCORED_PILLARS = ("marketplace", "supplier", "consumer_attention")
+_FRESHNESS_WORST_FIRST = ("future", "stale", "unknown", "missing", "supplied")
 
 _PILLAR_REPORT_FIELDS = (
     ("marketplace", "marketplace_report"),
@@ -256,8 +258,19 @@ def _freshness_rows(integrity: Mapping[str, Any] | None) -> tuple[dict[str, Any]
     return tuple(sorted(rows, key=lambda row: (row["field"], row["pillar"], row["source_ref"])))
 
 
+def _confidence_grade(synthesis: Mapping[str, Any], evidence_matrix: tuple[EvidenceMatrixRow, ...]) -> str:
+    """The two top grades need all three scored pillars to be current and not fixtures."""
+    grade = synthesis.get("confidence_grade", "F_reject_or_missing")
+    if grade in {"A_live_validated", "B_multi_source_manual"} and any(
+        row.status != "supplied" for row in evidence_matrix if row.pillar in _SCORED_PILLARS
+    ):
+        return "C_fixture_or_partial"
+    return grade
+
+
 def _next_research_actions(
     *,
+    evidence_matrix: tuple[EvidenceMatrixRow, ...],
     follow_up_modules: list[str],
     missing_data: tuple[str, ...],
     freshness: tuple[dict[str, Any], ...],
@@ -270,7 +283,9 @@ def _next_research_actions(
         for item in conflicts
         if item.get("field")
     )
-    if any(item.get("status") in {"stale", "future", "unknown"} for item in freshness):
+    if any(item.get("status") in {"stale", "future", "unknown"} for item in freshness) or any(
+        row.status in {"stale", "future", "unknown"} for row in evidence_matrix
+    ):
         actions.append("refresh_or_reject_temporally_invalid_evidence")
     return tuple(dict.fromkeys(sorted(actions)))
 
@@ -373,17 +388,22 @@ def _candidate_scoped_report(report: Mapping[str, Any] | None, candidate_id: str
     return scoped
 
 
-def _candidate_observed_at(matched: Mapping[str, Any] | None) -> str | None:
+def _candidate_observed_dates(matched: Mapping[str, Any] | None) -> list[str | None]:
+    """The dates behind one candidate row: its own, or else one per evidence or offer item."""
     if not matched:
-        return None
-    for key in ("observed_at", "as_of"):
-        if matched.get(key):
-            return str(matched[key])
-    score = _score_mapping(matched)
-    for key in ("observed_at", "as_of"):
-        if score.get(key):
-            return str(score[key])
-    return None
+        return []
+    for row in (matched, _score_mapping(matched)):
+        for key in ("observed_at", "as_of"):
+            if row.get(key):
+                return [str(row[key])]
+    dates: list[str | None] = []
+    for key in ("evidence", "offers"):
+        items = matched.get(key)
+        if isinstance(items, (list, tuple)):
+            for item in items:
+                value = item.get("observed_at") if isinstance(item, Mapping) else None
+                dates.append(str(value) if value else None)
+    return dates
 
 
 def _product_validation_candidate(report: Mapping[str, Any], candidate_id: str) -> Mapping[str, Any] | None:
@@ -428,22 +448,31 @@ def _pillar_row(name: str, report: Mapping[str, Any] | None, *, candidate_id: st
         note = "candidate_not_bound" if name == "product_validation" else "candidate_not_matched"
         notes.append(f"{name}_{note}:{candidate_id}")
         return EvidenceMatrixRow(name, "missing", evidence_mode, None, tuple(notes))
-    observed_at = _candidate_observed_at(matched)
-    status = "supplied"
     # Delegates to the one canonical freshness classifier
     # (services.market_research_evidence.freshness.classify_freshness)
     # instead of re-deriving the same day-diff/threshold logic here, so
     # the unbound evidence-matrix view and the bound evidence-integrity
     # view can never silently diverge on what counts as stale/future.
-    freshness_status = classify_freshness(observed_at, as_of, freshness_days=DEFAULT_FRESHNESS_DAYS)
+    dated = [
+        (classify_freshness(value, as_of, freshness_days=DEFAULT_FRESHNESS_DAYS), value)
+        for value in _candidate_observed_dates(matched) or [None]
+    ]
+    # A row is only as current as its worst date.
+    freshness_status, observed_at = min(dated, key=lambda entry: _FRESHNESS_WORST_FIRST.index(entry[0]))
+    status = "supplied"
     if freshness_status == "future":
         status = "future"
         notes.append(f"{name}_observed_at_is_after_as_of")
     elif freshness_status == "stale":
         status = "stale"
         notes.append(f"{name}_observed_at_exceeds_{DEFAULT_FRESHNESS_DAYS}_day_freshness_window")
-    elif freshness_status == "unknown":
-        notes.append(f"{name}_observed_at_is_not_a_real_timestamp:{observed_at}")
+    elif freshness_status != "supplied" and (name != "product_validation" or observed_at):
+        # A validation report summarizes other pillars and has no observation
+        # date of its own, so only a date it does carry is checked.
+        status = "unknown"
+        notes.append(f"{name}_age_cannot_be_checked")
+    if status == "supplied" and str(evidence_mode or "").startswith("fixture"):
+        status = "fixture"
     return EvidenceMatrixRow(name, status, evidence_mode, observed_at, tuple(notes))
 
 
@@ -715,6 +744,7 @@ def build_market_research_report(request: MarketResearchRequest) -> MarketResear
 
     conflict_findings = tuple(integrity_conflicts)
     next_research_actions = _next_research_actions(
+        evidence_matrix=evidence_matrix,
         follow_up_modules=follow_up_modules,
         missing_data=missing_data,
         freshness=freshness,
@@ -756,6 +786,7 @@ def build_market_research_report(request: MarketResearchRequest) -> MarketResear
         blockers = tuple(dict.fromkeys(list(blockers) + ["client_safe_export_blocked"]))
         client_safe_projection["blockers"] = list(blockers)
     next_research_actions = _next_research_actions(
+        evidence_matrix=evidence_matrix,
         follow_up_modules=follow_up_modules,
         missing_data=missing_data,
         freshness=freshness,
@@ -768,12 +799,16 @@ def build_market_research_report(request: MarketResearchRequest) -> MarketResear
     # fallback is not an explicit zero for the requested candidate.
     if not supplied_pillars or str(synthesis.get("top_candidate_id") or "") != candidate_id:
         combined_opportunity_score = "missing"
+    confidence_grade = _confidence_grade(synthesis, evidence_matrix)
+    operator_summary = synthesis.get("operator_summary", "")
+    if confidence_grade != synthesis.get("confidence_grade", confidence_grade):
+        operator_summary = operator_summary.replace(str(synthesis["confidence_grade"]), confidence_grade)
     executive_summary = {
         "headline": synthesis.get("client_summary", ""),
-        "operator_summary": synthesis.get("operator_summary", ""),
+        "operator_summary": operator_summary,
         "overall_recommendation": synthesis.get("overall_recommendation", "hold_for_manual_review"),
         "combined_opportunity_score": combined_opportunity_score if combined_opportunity_score is not None else "missing",
-        "confidence_grade": synthesis.get("confidence_grade", "F_reject_or_missing"),
+        "confidence_grade": confidence_grade,
     }
 
     limitations = [
@@ -840,7 +875,7 @@ def build_market_research_report(request: MarketResearchRequest) -> MarketResear
         assumptions=tuple(assumptions),
         observed_facts=tuple(observed_facts),
         source_conflicts=source_conflicts,
-        confidence_grade=synthesis.get("confidence_grade", "F_reject_or_missing"),
+        confidence_grade=confidence_grade,
         limitations=tuple(limitations),
         blockers=blockers,
         risks=risks,
