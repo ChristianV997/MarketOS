@@ -36,7 +36,9 @@ list in `tests/identity/test_route_sign_in.py`. PostgreSQL membership is the wor
 
 Research to proposal: `api/routes/consulting_research.py` serves the report, the opportunity review and the
 proposal draft from the workspace's evidence store (`docs/MARKET_EVIDENCE_STORE.md`). A review always needs a
-person; a draft binds to the operator's own client workspace and copies in only the research's open items. Owner
+person; a draft binds to the operator's own client workspace and copies in only the research's open items. `/proposals` saves the request, not the draft: every read rebuilds it,
+and a person's review (`services/consulting_proposal_draft/review.py`) opens the client-safe export only while the
+rebuilt draft is the one reviewed. Sending it stays blocked by the Approval Ledger. Owner
 performance and the research portfolio are in `api/routes/owner_reports.py`.
 
 Export & isolation contract: `evaluation.trustos.client_workspace_isolation` is
