@@ -7,8 +7,7 @@ suppliers. Products are routed to a brand by category; a new brand is
 auto-created per category up to MAX_BRANDS, after which everything else
 lands on the default general brand.
 
-Persistence: state/brands.json via the shared save_snapshot idiom
-(PatternStore/PlaybookMemory-style snapshot/restore, restored on import).
+Persistence: state/brands.json, shared with other processes (shared_registry).
 """
 from __future__ import annotations
 
@@ -17,9 +16,8 @@ import os
 import re
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
-from threading import Lock
 
-from backend.core.persistence import load_json, save_snapshot, state_path
+from backend.commerce.shared_registry import SharedRegistry
 
 _log = logging.getLogger(__name__)
 
@@ -53,30 +51,36 @@ class Brand:
             self.created_at = datetime.now(timezone.utc).isoformat()
 
 
-class BrandRegistry:
-    """Thread-safe registry of the hosted brands, persisted across restarts."""
+class BrandRegistry(SharedRegistry):
+    """Thread-safe registry of the hosted brands, persisted across restarts and shared across processes."""
+
+    _FILE = _BRANDS_FILE
+    _ROW_IDS = {"brands": "brand_id"}
 
     def __init__(self) -> None:
-        self._lock = Lock()
+        super().__init__()
         self._brands: dict[str, Brand] = {}
         self._category_index: dict[str, str] = {}  # category -> brand_id
 
     # ── CRUD ────────────────────────────────────────────────────────────
 
     def get(self, brand_id: str) -> Brand | None:
+        self._refresh()
         with self._lock:
             return self._brands.get(brand_id)
 
     def all(self) -> list[Brand]:
+        self._refresh()
         with self._lock:
             return list(self._brands.values())
 
     def upsert(self, brand: Brand) -> None:
-        with self._lock:
+        def change() -> None:
             self._brands[brand.brand_id] = brand
             if brand.category:
                 self._category_index.setdefault(brand.category, brand.brand_id)
-        self._persist()
+
+        self._change(change)
 
     # ── category routing ────────────────────────────────────────────────
 
@@ -91,11 +95,19 @@ class BrandRegistry:
         """
         category = (category or "general").strip().lower()
 
-        with self._lock:
-            owner_id = self._category_index.get(category)
-            if owner_id and owner_id in self._brands:
-                return self._brands[owner_id]
+        def owner() -> Brand | None:
+            return self._brands.get(self._category_index.get(category, ""))
 
+        self._refresh()
+        with self._lock:
+            existing = owner()
+        if existing is not None:  # the usual case needs no write
+            return existing
+
+        def change() -> Brand:
+            existing = owner()
+            if existing is not None:  # assigned by another process meanwhile
+                return existing
             non_default = [b for b in self._brands.values()
                            if b.brand_id != _DEFAULT_BRAND_ID]
             if category != "general" and len(non_default) < _MAX_BRANDS:
@@ -112,9 +124,9 @@ class BrandRegistry:
             else:
                 created = self._ensure_default_locked()
                 self._category_index.setdefault(category, created.brand_id)
+            return created
 
-        self._persist()
-        return created
+        return self._change(change)
 
     def _ensure_default_locked(self) -> Brand:
         """Caller must hold the lock."""
@@ -131,10 +143,7 @@ class BrandRegistry:
         return brand
 
     def ensure_default(self) -> Brand:
-        with self._lock:
-            brand = self._ensure_default_locked()
-        self._persist()
-        return brand
+        return self._change(self._ensure_default_locked)
 
     # ── persistence ─────────────────────────────────────────────────────
 
@@ -156,9 +165,6 @@ class BrandRegistry:
                 str(k): str(v) for k, v in data.get("category_index", {}).items()
             }
 
-    def _persist(self) -> None:
-        save_snapshot(state_path(_BRANDS_FILE), self.snapshot)
-
     def reset(self) -> None:
         """Test helper — clear all brands."""
         with self._lock:
@@ -169,11 +175,4 @@ class BrandRegistry:
 brand_registry = BrandRegistry()
 
 
-def _load_on_import() -> None:
-    data = load_json(state_path(_BRANDS_FILE))
-    if data:
-        brand_registry.restore(data)
-        _log.info("brand_registry_loaded brands=%d", len(brand_registry.all()))
-
-
-_load_on_import()
+_log.info("brand_registry_loaded brands=%d", len(brand_registry.all()))

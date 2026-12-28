@@ -3,6 +3,10 @@ export interface RiskView {
   /** undefined until the status is known: never shown as open. */
   blocked: boolean | undefined;
   reason: string;
+  /** undefined until the status is known. */
+  killed: boolean | undefined;
+  /** An environment variable or file on the server, which the API cannot clear. */
+  localHalt: boolean;
   drawdownPct: number | undefined;
   spentToday: number | undefined;
   dailyCeiling: number | undefined;
@@ -15,7 +19,9 @@ export function riskView(
   status: Record<string, unknown> | undefined,
   risk: Record<string, unknown> | undefined,
 ): RiskView {
-  const killed = status?.kill_switch_active;
+  const flag = status?.kill_switch_active;
+  const killed = typeof flag === "boolean" ? flag : undefined;
+  const reason = killed === true ? String(status?.kill_switch_reason ?? "") : "";
   // spend_blocked is the engine's own verdict, drawdown included.
   const verdict = status?.spend_blocked;
   let blocked: boolean | undefined;
@@ -27,7 +33,9 @@ export function riskView(
 
   return {
     blocked,
-    reason: killed === true ? String(status?.kill_switch_reason ?? "") : "",
+    reason,
+    killed,
+    localHalt: reason.startsWith("local halt:"),
     drawdownPct: fraction === undefined ? undefined : fraction * 100,
     spentToday: num(status?.today_spend),
     dailyCeiling: num(status?.max_daily_spend),

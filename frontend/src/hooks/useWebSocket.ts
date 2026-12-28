@@ -60,6 +60,14 @@ export function useWebSocket(onMessage: (e: WsEvent) => void) {
     }
   }, []);
 
+  const clearQueuedEvents = useCallback(() => {
+    queueRef.current = [];
+    if (flushTimerRef.current !== null) {
+      window.clearTimeout(flushTimerRef.current);
+      flushTimerRef.current = null;
+    }
+  }, []);
+
   const flushQueue = useCallback(() => {
     const queued = queueRef.current.splice(0, MAX_BATCH);
 
@@ -126,11 +134,17 @@ export function useWebSocket(onMessage: (e: WsEvent) => void) {
     wsRef.current = ws;
 
     ws.onopen = () => {
+      if (!activeRef.current || wsRef.current !== ws) {
+        return;
+      }
       setStatus("live");
       attemptsRef.current = 0;
     };
 
     ws.onmessage = (ev) => {
+      if (!activeRef.current || wsRef.current !== ws) {
+        return;
+      }
       try {
         const raw = JSON.parse(ev.data) as RuntimeEnvelope;
         queueRef.current.push(normalizeEvent(raw));
@@ -163,14 +177,15 @@ export function useWebSocket(onMessage: (e: WsEvent) => void) {
     ws.onerror = () => ws.close();
   }, [clearReconnectTimer, scheduleFlush]);
 
-  // Drops the socket and any pending attempt without reporting a close.
+  // Drops the socket, buffered frames, and any pending attempt without reporting a close.
   const disconnect = useCallback(() => {
     generationRef.current += 1;
     clearReconnectTimer();
+    clearQueuedEvents();
     const ws = wsRef.current;
     wsRef.current = null;
     ws?.close();
-  }, [clearReconnectTimer]);
+  }, [clearReconnectTimer, clearQueuedEvents]);
 
   useEffect(() => {
     activeRef.current = true;

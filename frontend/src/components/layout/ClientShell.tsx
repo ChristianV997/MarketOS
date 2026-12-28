@@ -38,33 +38,33 @@ export default function ClientShell() {
   }, [pathname]);
 
   return (
-    <div className="min-h-screen bg-[#0a0a0b] text-zinc-100 flex flex-col">
+    <div className="min-h-screen bg-[#13121B] text-[#E4E1EE] flex flex-col">
       <a
         href="#client-main"
         onClick={() => {
           main.current?.focus();
         }}
-        className="sr-only focus:not-sr-only focus:absolute focus:left-3 sm:focus:left-5 focus:top-2 focus:z-50 focus:rounded focus:border focus:border-zinc-700 focus:bg-zinc-900 focus:px-3 focus:py-2 focus:text-xs sm:focus:text-sm focus:font-medium focus:text-zinc-100 focus:shadow-lg focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
+        className="sr-only focus:not-sr-only focus:absolute focus:left-3 sm:focus:left-5 focus:top-2 focus:z-50 focus:rounded focus:border focus:border-[#302F3E] focus:bg-[#1F1F28] focus:px-3 focus:py-2 focus:text-xs sm:focus:text-sm focus:font-medium focus:text-[#E4E1EE] focus:shadow-lg focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C3C0FF]"
       >
         Skip to main content
       </a>
-      <header className="shrink-0 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-3 sm:px-5 py-1 min-h-12 border-b border-white/[0.06] bg-[#0d0d0f]">
+      <header className="shrink-0 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-3 sm:px-5 py-1 min-h-12 border-b border-[#302F3E] bg-[#0E0D16]">
         <div className="flex min-w-0 items-center gap-2 sm:gap-3">
           <nav aria-label="Switch view">
             <Link
               to="/"
-              className="flex min-h-[44px] min-w-[44px] items-center gap-1.5 rounded px-2 text-xs text-zinc-300 hover:text-zinc-100 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-500"
+              className="flex min-h-[44px] min-w-[44px] items-center gap-1.5 rounded px-2 text-xs text-[#C7C4D8] hover:text-[#E4E1EE] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C3C0FF]"
               aria-label="Return to operator dashboard"
             >
               <ArrowLeft size={14} aria-hidden="true" />
               <span>Operator</span>
             </Link>
           </nav>
-          <span aria-hidden="true" className="text-zinc-700">|</span>
+          <span aria-hidden="true" className="text-[#302F3E]">|</span>
           <div className="flex min-w-0 items-center gap-2">
-            <Building2 size={15} aria-hidden="true" className="shrink-0 text-violet-400" />
-            <span className="truncate text-sm font-semibold tracking-tight text-zinc-100">
-              Client <span className="text-violet-400">Workspace</span>
+            <Building2 size={15} aria-hidden="true" className="shrink-0 text-[#C3C0FF]" />
+            <span className="truncate text-sm font-semibold tracking-tight text-[#E4E1EE]">
+              Client <span className="text-[#C3C0FF]">Workspace</span>
             </span>
           </div>
         </div>
@@ -75,7 +75,7 @@ export default function ClientShell() {
         id="client-main"
         tabIndex={-1}
         aria-label="Client workspace"
-        className="flex-1 overflow-auto focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400"
+        className="flex-1 overflow-auto focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C3C0FF]"
       >
         <Outlet />
       </main>

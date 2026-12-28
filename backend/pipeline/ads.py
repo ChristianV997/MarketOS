@@ -1,16 +1,17 @@
 """ads — format hooks into structured ad objects."""
 from __future__ import annotations
 
+# Neutral framing only: signals carry no evidence of sales, ratings, or stock.
 _PRIMARY_TEXT_TEMPLATES = {
-    "tiktok":         "Trending now: {raw_text}. Join thousands discovering this.",
-    "meta":           "Trending now: {raw_text}. Join thousands discovering this.",
-    "youtube":        "Trending now: {raw_text}. Join thousands discovering this.",
-    "amazon":         "Top-rated and bestselling. {raw_text}. Limited stock available.",
-    "google":         "People are searching for this right now. {raw_text}.",
-    "google_trends":  "People are searching for this right now. {raw_text}.",
-    "linkedin":       "Professionals are talking about this. {raw_text}.",
+    "tiktok":         "Take a closer look: {raw_text}.",
+    "meta":           "Take a closer look: {raw_text}.",
+    "youtube":        "Take a closer look: {raw_text}.",
+    "amazon":         "{raw_text}. See the product details.",
+    "google":         "Looking into this? {raw_text}.",
+    "google_trends":  "Looking into this? {raw_text}.",
+    "linkedin":       "For your work: {raw_text}.",
 }
-_DEFAULT_PRIMARY_TEXT = "{raw_text}. See why this is trending."
+_DEFAULT_PRIMARY_TEXT = "{raw_text}. See the details."
 
 _CTAS = {
     "finance":      "Start Saving Today",

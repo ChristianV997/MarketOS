@@ -26,7 +26,7 @@ SERVICE_NAME = "unit_economics"
 
 
 def _default_workspace() -> ClientWorkspace:
-    return get_workspace_registry().register(ClientWorkspace(name="ephemeral", workspace_type="internal"))
+    return get_workspace_registry().register_if_absent(ClientWorkspace(name="ephemeral", workspace_type="internal"))
 
 
 def _canonical_economics(
@@ -247,6 +247,8 @@ def run_unit_economics(
 
     from services.status import commercial_status
     status = commercial_status(workspace=workspace)  # pure math, no external credentials/live data needed
+    if retail_price <= 0 or not base_margin or not canonical_result:
+        status = "blocked"  # no price or no result: there is nothing a client can use
 
     result = UnitEconomicsResult(
         product_name=product_name,

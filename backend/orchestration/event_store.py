@@ -16,8 +16,10 @@ The log also powers prediction→outcome pairing: a launch step records
 ``predicted_roas`` in its data; ``find_launch_event(campaign_id)`` recovers
 it later when real ROAS arrives, even across restarts.
 
-Writes are line-buffered appends under a lock — crash-safe in the sense
-that a torn final line is skipped on read, never corrupting earlier events.
+Writes are appends under a lock shared with other processes. After a crash
+mid-write, the torn final line is skipped on read and the next append starts
+on a new line, so neither earlier nor later events are lost. Existing bytes
+are never rewritten, trimmed or rotated.
 """
 from __future__ import annotations
 
@@ -29,10 +31,14 @@ import time
 import uuid
 from typing import Any, Iterator
 
+from filelock import FileLock
+
 _log = logging.getLogger(__name__)
 
 _DEFAULT_PATH = os.path.join(
     os.getenv("STATE_DIR", "state"), "workflow_executions.jsonl")
+
+_LOCK_TIMEOUT_S = 10.0
 
 _TERMINAL = {"workflow_completed", "workflow_failed"}
 
@@ -71,8 +77,7 @@ class EventStore:
         with self._lock:
             try:
                 os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
-                with open(self.path, "a") as fh:
-                    fh.write(line + "\n")
+                start, st = self._write_line(line)
             except Exception:
                 # Every caller already wraps event_store.append() in its own
                 # try/except (this method itself has never been fail-silent) —
@@ -87,16 +92,43 @@ class EventStore:
                 raise
             # Keep the index current for readers in this same process,
             # without forcing a rebuild — only valid if an index already
-            # exists; otherwise the next read builds it fresh from disk.
+            # exists and nobody else wrote since it was built; otherwise
+            # the next read builds it fresh from disk.
             if self._indexed_mtime is not None:
-                self._by_type.setdefault(event, []).append(record)
-                try:
-                    st = os.stat(self.path)
+                if start == self._indexed_size:
+                    self._by_type.setdefault(event, []).append(record)
                     self._indexed_mtime = st.st_mtime
                     self._indexed_size = st.st_size
-                except OSError:
+                else:
                     self._indexed_mtime = None  # force a rebuild next read
         return record
+
+    def _write_line(self, line: str) -> tuple[int | None, os.stat_result]:
+        """Append *line* on a line of its own. Returns the file size just before the write
+        (None if another writer got in between) and the file's stat just after it."""
+        lock = FileLock(f"{os.path.abspath(self.path)}.lock", timeout=_LOCK_TIMEOUT_S, mode=0o666)
+        try:
+            lock.acquire()
+        except (OSError, NotImplementedError) as exc:  # includes filelock's Timeout
+            # Losing a ledger event is worse than writing without the lock: appends still go to the
+            # end of the file, and the size check below notices another writer.
+            _log.warning("event_store_lock_unavailable error=%s", type(exc).__name__)
+        try:
+            # Unbuffered, so the line goes out in one write and not in buffer-sized pieces.
+            with open(self.path, "a+b", buffering=0) as fh:
+                start = fh.seek(0, os.SEEK_END)
+                data = line.encode("utf-8") + b"\n"
+                if start:
+                    fh.seek(-1, os.SEEK_END)
+                    if fh.read(1) != b"\n":
+                        data = b"\n" + data  # a crash left a torn final line: don't join it
+                rest = memoryview(data)
+                while rest:
+                    rest = rest[fh.write(rest):]
+                st = os.fstat(fh.fileno())
+            return (start if st.st_size == start + len(data) else None), st
+        finally:
+            lock.release()
 
     # ── indexing ─────────────────────────────────────────────────────────
 

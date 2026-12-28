@@ -248,7 +248,8 @@ def test_new_version_replaces_one_pillar_and_retention_hides_it(setup):
                               expires_at=now + timedelta(seconds=1))
     assert version.version == 2
     rows = {r["pillar"]: r for r in client.post(URL, headers=AUTH, json=BODY).json()["evidence_matrix"]}
-    assert rows["marketplace"]["status"] == "supplied" and rows["supplier"]["status"] == "supplied"
+    # The stored supplier rows carry no date, so their age cannot be checked.
+    assert rows["marketplace"]["status"] == "supplied" and rows["supplier"]["status"] == "unknown"
     assert store.purge_expired(now=now + timedelta(seconds=2)) == 1
     rows = {r["pillar"]: r for r in client.post(URL, headers=AUTH, json=BODY).json()["evidence_matrix"]}
     assert rows["marketplace"]["status"] == "stale"

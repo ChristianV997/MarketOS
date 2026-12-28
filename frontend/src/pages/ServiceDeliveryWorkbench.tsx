@@ -6,7 +6,18 @@ import { useServiceDeliveryWorkbench } from "../features/service-delivery-workbe
 import { moveSelection } from "../features/service-delivery-workbench/lib/composeWorkbenchViewModel";
 
 export default function ServiceDeliveryWorkbench() {
-  const { view, filters, setFilters, setSelectedId, recovery } = useServiceDeliveryWorkbench();
+  const {
+    view,
+    filters,
+    setFilters,
+    setSelectedId,
+    recovery,
+    demoMode,
+    isFetching,
+    loadDemoFixtures,
+    clearDemoFixtures,
+    retryLive,
+  } = useServiceDeliveryWorkbench();
   const tableRef = useRef<HTMLDivElement>(null);
   const skipInitialFocus = useRef(true);
 
@@ -39,19 +50,51 @@ export default function ServiceDeliveryWorkbench() {
 
       <WorkbenchStatusBanner surface={view.surface} message={view.statusMessage} />
 
-      <FilterBar filters={filters} onChange={setFilters} count={view.filtered.length} />
-
-      <div ref={tableRef}>
-        <PipelineTable
-          rows={view.filtered}
-          selectedId={view.selected?.engagement_id ?? null}
-          onSelect={setSelectedId}
-          onMove={(delta) => {
-            const next = moveSelection(view.filtered, view.selected?.engagement_id ?? null, delta);
-            if (next) setSelectedId(next);
-          }}
-        />
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <button
+          type="button"
+          onClick={retryLive}
+          disabled={isFetching}
+          className="rounded-md border border-white/[0.10] bg-white/[0.04] px-3 py-1.5 text-zinc-200 hover:bg-white/[0.08] disabled:opacity-50"
+        >
+          {isFetching ? "Checking live endpoint…" : "Retry live fetch"}
+        </button>
+        {demoMode ? (
+          <button
+            type="button"
+            onClick={clearDemoFixtures}
+            className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-amber-200 hover:bg-amber-500/20"
+          >
+            Exit demo fixtures
+          </button>
+        ) : view.filtered.length === 0 ? (
+          <button
+            type="button"
+            onClick={loadDemoFixtures}
+            className="rounded-md border border-indigo-500/30 bg-indigo-500/10 px-3 py-1.5 text-indigo-200 hover:bg-indigo-500/20"
+          >
+            Load demo fixtures
+          </button>
+        ) : null}
       </div>
+
+      {view.surface !== "unavailable" ? (
+        <>
+          <FilterBar filters={filters} onChange={setFilters} count={view.filtered.length} />
+
+          <div ref={tableRef}>
+            <PipelineTable
+              rows={view.filtered}
+              selectedId={view.selected?.engagement_id ?? null}
+              onSelect={setSelectedId}
+              onMove={(delta) => {
+                const next = moveSelection(view.filtered, view.selected?.engagement_id ?? null, delta);
+                if (next) setSelectedId(next);
+              }}
+            />
+          </div>
+        </>
+      ) : null}
 
       {view.selected ? (
         <EngagementWorkflow engagement={view.selected} exportPreview={view.exportPreview} />

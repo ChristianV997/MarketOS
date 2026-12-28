@@ -12,6 +12,7 @@ Also re-exports ``simulation_engine`` for use from ``backend/api.py``.
 from __future__ import annotations
 
 import logging
+import math
 import time
 from typing import Any
 
@@ -19,6 +20,16 @@ _log = logging.getLogger(__name__)
 
 # Re-export so api.py can do: from simulation.integration import simulation_engine
 from simulation.engine import simulation_engine  # noqa: F401
+
+
+def _row_prediction(row: dict[str, Any]) -> float | None:
+    """The ROAS predicted for *row* before it ran, or None if it has no usable one."""
+    value = row.get("prediction", row.get("predicted_roas"))
+    try:
+        prediction = float(value)
+    except (TypeError, ValueError):
+        return None
+    return prediction if math.isfinite(prediction) else None
 
 
 def _run_simulation() -> dict[str, Any]:
@@ -29,6 +40,7 @@ def _run_simulation() -> dict[str, Any]:
         from core.content.patterns import pattern_store
         from core.content.playbook import playbook_memory
         from core.signals import signal_engine as _sig_engine
+        from backend.data.event_identity import event_row_key
 
         # ── pull context ──────────────────────────────────────────────────────
         try:
@@ -54,17 +66,22 @@ def _run_simulation() -> dict[str, Any]:
             warm_ok = _engine.warm_up(rows, patterns=patterns, playbooks=all_playbooks)
 
         # ── record outcomes into calibration audit trail ───────────────────────
-        # For each recent row that has an actual ROAS, try to match a pending
-        # prediction. Also call the engine's own calibration path.
+        # Compare each recent row's own prediction with its outcome, once: the
+        # same rows are still in the window on the next tick. A row without a
+        # prediction says nothing about accuracy, so it is skipped.
         outcomes_recorded = 0
         for row in rows[-20:]:
             product = row.get("product", "")
             actual  = float(row.get("roas", 0.0) or 0.0)
             if not product or not actual:
                 continue
-            pred = float(row.get("predicted_roas", actual))
+            pred = _row_prediction(row)
+            if pred is None:
+                continue
             # calibration audit store (prediction-vs-reality pairs)
-            calibration_store.record(product, pred, actual, ts=row.get("ts"))
+            if not calibration_store.record(product, pred, actual, ts=row.get("ts"),
+                                            key=event_row_key(row)):
+                continue
             # engine-level calibration (Bayesian bias corrector)
             _engine.record_outcome(product, pred, actual, event=row)
             outcomes_recorded += 1
