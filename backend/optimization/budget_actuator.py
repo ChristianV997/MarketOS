@@ -87,9 +87,23 @@ def apply_decision(decision: dict[str, Any], adgroup_id: str = "") -> dict[str, 
         return {**result, "status": "error", "error": str(exc)}
 
 
+def _launched_for_real(campaign_id: str) -> bool:
+    """Whether the launch records hold this as a campaign that is running for real."""
+    try:
+        from backend.optimization.campaign_ranking import running_campaigns
+        return campaign_id in running_campaigns()
+    except Exception as exc:
+        _log.warning("launch_records_unreadable error_type=%s", type(exc).__name__)
+        return True  # unknown: don't claim it was paused
+
+
 def _pause(platform: str, campaign_id: str) -> bool:
     if platform == "tiktok":
         from backend.integrations import tiktok_ads
+        # In dry-run the client answers without asking TikTok, so a real campaign is still spending.
+        if tiktok_ads._DRY_RUN and _launched_for_real(campaign_id):
+            _log.error("tiktok_pause_not_sent campaign=%s reason=tiktok_dry_run", campaign_id)
+            return False
         return tiktok_ads.pause_campaign(campaign_id)
     from backend.integrations import meta_ads_client as meta
     return meta.pause_campaign(campaign_id)

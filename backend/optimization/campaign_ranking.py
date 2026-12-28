@@ -176,7 +176,9 @@ def pause_running_campaigns(reason: str) -> dict[str, list[str]]:
     """Pause every running campaign now: {"paused": ids, "failed": ids}.
 
     For an operator's stop, so it does not wait for BUDGET_APPLY_LIVE. A
-    campaign that could not be paused stays active in the launch records.
+    campaign that could not be paused stays active in the launch records. A
+    paused one is marked "paused", not killed: it can be switched back on in the
+    ad platform, so it is still judged and still counts against the daily cap.
     """
     from backend.dropship.launch_policy import update_campaign
     from backend.optimization.budget_actuator import apply_decision
@@ -184,7 +186,7 @@ def pause_running_campaigns(reason: str) -> dict[str, list[str]]:
     for cid, c in running_campaigns().items():
         outcome = apply_decision({"campaign_id": cid, "platform": c["platform"], "action": "kill"})
         if outcome["status"] == "ok":
-            update_campaign(cid, status="killed", budget=0.0, killed_ts=time.time(), kill_reason=reason)
+            update_campaign(cid, status="paused", paused_ts=time.time(), pause_reason=reason)
             result["paused"].append(cid)
         else:
             result["failed"].append(cid)

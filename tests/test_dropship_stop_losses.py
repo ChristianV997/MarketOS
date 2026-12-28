@@ -176,8 +176,8 @@ def test_kill_switch_pauses_running_campaigns_and_names_the_ones_it_could_not(cl
 
     assert body["kill_switch_active"] is True
     assert body["campaigns"] == {"paused": ["a"], "failed": ["b"]}
-    assert (status("a"), status("b")) == ("killed", "active")
-    assert policy.committed_daily_budget() == 10.0
+    assert (status("a"), status("b")) == ("paused", "active")
+    assert policy.committed_daily_budget() == 20.0  # a paused campaign can be switched back on
     assert client.engine.kill_switch_active is True
 
 
@@ -248,3 +248,95 @@ def test_an_unreadable_state_file_does_not_clear_an_active_switch():
     api.activate_kill_switch("stop")
     open(persistence.state_path("risk_engine.json"), "w").write("{broken")
     assert api.kill_switch_active is True
+
+
+# ── what a second review reproduced ──────────────────────────────────────
+
+def test_a_tiktok_pause_that_was_not_sent_is_not_a_pause(monkeypatch, tmp_path):
+    from backend.integrations import tiktok_ads
+    from backend.optimization.budget_actuator import apply_decision
+
+    monkeypatch.setattr("backend.core.persistence.STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(tiktok_ads, "_DRY_RUN", True)
+    policy.record_launch("tt", [{"campaign_id": "17000000001", "platform": "tiktok", "budget": 10.0}],
+                         dry_run=False)
+    real = apply_decision({"campaign_id": "17000000001", "platform": "tiktok", "action": "kill"})
+    assert real["status"] == "error"
+    assert apply_decision({"campaign_id": "dry_1_1", "platform": "tiktok", "action": "kill"})["status"] == "ok"
+
+
+@pytest.mark.parametrize("platform,paused", [("meta", True), ("meta", False), ("tiktok", True)])
+def test_a_campaign_left_without_ads_is_paused_and_still_reported(monkeypatch, platform, paused):
+    from backend.integrations import meta_ads_client, tiktok_ads
+    from backend.launch import orchestrator
+
+    calls = []
+
+    def refuse(*args, **kwargs):
+        raise RuntimeError("ads refused")
+
+    module = meta_ads_client if platform == "meta" else tiktok_ads
+    monkeypatch.setattr(module, "create_campaign", lambda **k: "c_1")
+    monkeypatch.setattr(module, "create_ad_set" if platform == "meta" else "create_ad_group",
+                        lambda *a, **k: "s_1")
+    monkeypatch.setattr(module, "create_ads_batch", refuse)
+    monkeypatch.setattr(module, "pause_campaign", lambda cid: calls.append(cid) or paused)
+    result = getattr(orchestrator, f"_launch_{platform}")("widget", "https://x", 10.0, {})
+    assert calls == ["c_1"]
+    assert (result["status"], result["campaign_id"], result["paused"]) == ("error", "c_1", paused)
+
+
+def test_a_stop_from_the_kill_switch_keeps_the_campaign_watched(monkeypatch, tmp_path):
+    from backend.dropship import launch_policy
+    from backend.optimization import budget_actuator, campaign_ranking
+
+    monkeypatch.setattr("backend.core.persistence.STATE_DIR", str(tmp_path))
+    launch_policy.record_launch("widget", [{"campaign_id": "c_1", "platform": "meta", "budget": 10.0}],
+                                dry_run=False)
+    monkeypatch.setattr(budget_actuator, "apply_decision", lambda decision: {"status": "ok"})
+    assert campaign_ranking.pause_running_campaigns("test")["paused"] == ["c_1"]
+    assert list(campaign_ranking.running_campaigns()) == ["c_1"]
+    assert launch_policy.committed_daily_budget() == 10.0
+
+
+def test_the_kill_switch_file_pauses_running_ads(monkeypatch, tmp_path):
+    from backend.optimization import campaign_ranking
+    from orchestrator import main
+
+    reasons = []
+    monkeypatch.setattr(campaign_ranking, "pause_running_campaigns",
+                        lambda reason: reasons.append(reason) or {"paused": ["c_1"], "failed": []})
+    switch = tmp_path / "KILL_SWITCH"
+    monkeypatch.setenv("MARKETOS_KILL_SWITCH_FILE", str(switch))
+    monkeypatch.setattr(main._kill_switch_pause_limiter, "last_run", 0.0)
+    assert main._pause_ads_while_halted()["status"] == "skipped" and not reasons
+    switch.touch()
+    assert main._pause_ads_while_halted()["paused"] == 1 and len(reasons) == 1
+
+
+@pytest.mark.parametrize("live,refused", [("true", {"c_1"}), ("false", set())])
+def test_a_stop_loss_that_could_not_pause_is_announced(monkeypatch, live, refused):
+    from backend.optimization import campaign_ranking
+    from orchestrator import main
+
+    messages = []
+    monkeypatch.setenv("BUDGET_APPLY_LIVE", live)
+    monkeypatch.setattr(campaign_ranking, "running_campaigns", lambda: {"c_1": {}})
+    monkeypatch.setattr(campaign_ranking, "_alert", messages.append)
+    main._alert_unpaused_kills([{"action": "kill", "campaign_id": "c_1"}], refused)
+    assert len(messages) == 1 and "c_1" in messages[0]
+
+
+@pytest.mark.parametrize("damage", ["corrupt", "overwritten"])
+def test_a_kill_switch_survives_a_damaged_or_overwritten_state_file(monkeypatch, tmp_path, damage):
+    from core.risk.global_risk_engine import GlobalRiskEngine
+
+    monkeypatch.setattr("backend.core.persistence.STATE_DIR", str(tmp_path))
+    first = GlobalRiskEngine(persist_name="risk.json")
+    first.activate_kill_switch("test")
+    text = "{not json" if damage == "corrupt" else '{"kill_switch_active": false, "spend_log": []}'
+    (tmp_path / "risk.json").write_text(text)
+    other = GlobalRiskEngine(persist_name="risk.json")
+    assert other.kill_switch_active and first.kill_switch_active
+    other.deactivate_kill_switch()
+    assert not other.kill_switch_active and not first.kill_switch_active

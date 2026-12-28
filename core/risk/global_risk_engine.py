@@ -29,6 +29,7 @@ active switch off.
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
 import threading
 import time
@@ -40,6 +41,8 @@ from backend.risk.config import (
     BASE_MAX_DRAWDOWN, BASE_MAX_DAILY_SPEND, DEFAULT_INITIAL_CAPITAL,
     risk_adaptive_live, adaptive_max_drawdown, adaptive_max_daily_spend,
 )
+
+_log = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -130,16 +133,24 @@ class GlobalRiskEngine:
             return
         try:
             from backend.core.persistence import load_json, state_path
-            data = load_json(state_path(self._persist_name), default=None)
+            path = state_path(self._persist_name)
+            data = load_json(path, default=None)
+            halt_marked = os.path.exists(path + ".halt")
+            unreadable = not isinstance(data, dict) and os.path.exists(path)
         except Exception:
-            data = None
+            data, halt_marked, unreadable = None, False, True
+        if halt_marked or unreadable:
+            # Either a switch was turned on, or the file that may say so can't be read.
+            if not self._kill_switch_active:
+                self._kill_switch_reason = "halt marker" if halt_marked else "risk state unreadable"
+                self._kill_switch_active = True
         if not isinstance(data, dict):
             return
         if data.get("kill_switch_active"):
             self._kill_switch_active = True
             self._kill_switch_reason = str(data.get("kill_switch_reason", "") or "restored")
             self._kill_switch_ts = data.get("kill_switch_ts")
-        elif not self._halt_unsaved:
+        elif not self._halt_unsaved and not halt_marked:
             self._kill_switch_active = False
             self._kill_switch_reason = ""
             self._kill_switch_ts = None
@@ -202,8 +213,26 @@ class GlobalRiskEngine:
     # Kill switch
     # ------------------------------------------------------------------
 
+    def _mark_halt(self, on: bool) -> None:
+        if not self._persist_name:
+            return
+        try:
+            from backend.core.persistence import state_path
+            marker = state_path(self._persist_name) + ".halt"
+            if on:
+                os.makedirs(os.path.dirname(marker) or ".", exist_ok=True)
+                with open(marker, "w", encoding="utf-8"):
+                    pass
+            elif os.path.exists(marker):
+                os.remove(marker)
+        except OSError as exc:
+            _log.error("kill_switch_marker_failed on=%s error_type=%s", on, type(exc).__name__)
+
     def activate_kill_switch(self, reason: str = "manual") -> None:
         """Immediately halt all new spend."""
+        # A marker of its own: another process saving the state file at the same
+        # moment cannot write this away.
+        self._mark_halt(True)
         with self._update():
             self._kill_switch_active = True
             self._kill_switch_reason = reason
@@ -212,6 +241,7 @@ class GlobalRiskEngine:
     def deactivate_kill_switch(self) -> None:
         """Re-enable spend after investigation (the local halt switch still applies)."""
         with self._update():
+            self._mark_halt(False)
             self._kill_switch_active = False
             self._kill_switch_reason = ""
             self._kill_switch_ts = None
