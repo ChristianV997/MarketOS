@@ -6,6 +6,18 @@ import pytest
 from backend.patterns.worker import RateLimiter, worker_safe
 
 
+def _clock(monkeypatch):
+    now = [10_000.0]
+    monkeypatch.setattr("backend.patterns.worker.time.time", lambda: now[0])
+    return now
+
+
+def _tick(clock, fn, ticks):
+    for _ in range(ticks):
+        fn()
+        clock[0] += 10
+
+
 class TestRateLimiter:
     def test_ready_initially(self):
         rl = RateLimiter(interval_s=10)
@@ -78,21 +90,84 @@ class TestWorkerSafe:
         fn()
         assert rl.ready() is False  # marked after success
 
-    def test_rate_limiter_marks_on_error_too(self):
-        """An erroring worker still consumes its rate-limit slot, matching
-        the previous per-worker behavior where the timestamp update happened
-        inside the try block right after work started."""
-        rl = RateLimiter(interval_s=999)
-        rl.last_run = 0.0
+    def test_idle_worker_waits_for_its_interval(self, monkeypatch):
+        """A run that found nothing to do is still a run."""
+        clock = _clock(monkeypatch)
+        runs = []
 
-        @worker_safe(rate_limiter=rl)
+        @worker_safe(rate_limiter=RateLimiter(interval_s=900))
         def fn():
+            runs.append(clock[0])
+            return {"status": "skipped", "reason": "no_opportunities"}
+
+        _tick(clock, fn, 91)
+        assert runs == [10_000.0, 10_900.0]
+
+    def test_worker_waiting_for_input_runs_again_next_tick(self, monkeypatch):
+        clock = _clock(monkeypatch)
+        runs = []
+
+        @worker_safe(rate_limiter=RateLimiter(interval_s=900))
+        def fn():
+            runs.append(1)
+            return {"status": "skipped", "reason": "waiting_for_input"}
+
+        _tick(clock, fn, 3)
+        assert len(runs) == 3
+
+    def test_an_off_kill_switch_does_not_delay_the_pause_when_it_turns_on(self, monkeypatch):
+        clock = _clock(monkeypatch)
+        halted, pauses = [], []
+
+        @worker_safe(rate_limiter=RateLimiter(interval_s=60))
+        def fn():
+            if not halted:
+                return {"status": "skipped", "reason": "kill_switch_off"}
+            pauses.append(1)
+            return {"status": "ok"}
+
+        _tick(clock, fn, 1)
+        halted.append(1)
+        _tick(clock, fn, 1)
+        assert len(pauses) == 1
+
+    def test_crashing_worker_backs_off_up_to_its_interval(self, monkeypatch):
+        clock = _clock(monkeypatch)
+        runs = []
+
+        @worker_safe(rate_limiter=RateLimiter(interval_s=300))
+        def fn():
+            runs.append(clock[0] - 10_000.0)
             raise RuntimeError("fail")
 
-        fn()
-        # Error results aren't marked (mirrors: exception means work didn't
-        # complete, so the next tick should be allowed to retry promptly).
-        assert rl.ready() is True
+        _tick(clock, fn, 110)
+        assert runs == [0, 60, 180, 420, 720, 1020]
+
+    def test_crash_never_waits_longer_than_the_interval(self, monkeypatch):
+        clock = _clock(monkeypatch)
+        runs = []
+
+        @worker_safe(rate_limiter=RateLimiter(interval_s=20))
+        def fn():
+            runs.append(1)
+            raise RuntimeError("fail")
+
+        _tick(clock, fn, 5)
+        assert len(runs) == 3
+
+    def test_completed_run_resets_the_crash_backoff(self, monkeypatch):
+        clock = _clock(monkeypatch)
+        runs = []
+
+        @worker_safe(rate_limiter=RateLimiter(interval_s=300))
+        def fn():
+            runs.append(clock[0] - 10_000.0)
+            if len(runs) != 3:
+                raise RuntimeError("fail")
+            return {"status": "ok"}
+
+        _tick(clock, fn, 55)
+        assert runs == [0, 60, 180, 480, 540]
 
     def test_preserves_function_name(self):
         @worker_safe()
