@@ -437,7 +437,7 @@ _shutdown_requested = False
 
 
 def _handle_sigterm(signum: int, frame: Any) -> None:
-    """Signal handler for SIGTERM — only sets a flag, never raises.
+    """Signal handler for SIGTERM and SIGINT — only sets a flag, never raises.
 
     Raising out of a signal handler mid-tick (potentially inside arbitrary
     worker code) is unsafe; the tick loop checks this flag between ticks
@@ -446,6 +446,19 @@ def _handle_sigterm(signum: int, frame: Any) -> None:
     global _shutdown_requested
     _shutdown_requested = True
     _log.info("orchestrator_sigterm_received")
+    if signum == signal.SIGINT:
+        # A second Ctrl-C still interrupts a tick that does not finish.
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+
+
+def _wait_for_next_tick() -> None:
+    """Sleep for one tick interval, returning early once shutdown is requested."""
+    deadline = time.monotonic() + TICK_INTERVAL
+    while not _shutdown_requested:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        time.sleep(min(remaining, 0.5))
 
 
 def _write_checkpoint(tick: int) -> None:
@@ -1227,6 +1240,8 @@ def run() -> None:
     _restore_checkpoint()
     try:
         signal.signal(signal.SIGTERM, _handle_sigterm)
+        # The container image stops with SIGINT (Dockerfile STOPSIGNAL).
+        signal.signal(signal.SIGINT, _handle_sigterm)
     except Exception as exc:
         _log.debug("orchestrator_sigterm_handler_unavailable error=%s", exc)
 
@@ -1331,7 +1346,7 @@ def run() -> None:
         except Exception as exc:
             _log.exception("orchestrator_tick_error error=%s", exc)
 
-        time.sleep(TICK_INTERVAL)
+        _wait_for_next_tick()
 
     if _shutdown_requested:
         _write_checkpoint(tick_count)
