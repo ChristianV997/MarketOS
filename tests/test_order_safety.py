@@ -282,3 +282,17 @@ def test_a_refund_while_the_order_is_being_placed_is_noticed(paid, stripe, cj, a
     assert [alert["key"] for alert in alerts()] == ["cancel_at_supplier:cs_1"] and "cj_new" in alerts()[0]["message"]
 
 
+
+
+def test_the_kill_switch_holds_supplier_orders_and_releases_them(paid, cj, monkeypatch):
+    monkeypatch.setenv("MARKETOS_KILL_SWITCH", "1")
+    summary = process_new_orders()
+    assert [r["status"] for r in summary["results"]] == ["retry"]
+    assert "kill_switch" in summary["results"][0]["error"]
+    assert not cj.created
+    order = paid.orders_by_status("RECEIVED")[0]
+
+    monkeypatch.delenv("MARKETOS_KILL_SWITCH")
+    process_new_orders()
+    assert len(cj.created) == 1
+    assert paid.get_order(order.order_id).fulfillment_status == "PLACED"

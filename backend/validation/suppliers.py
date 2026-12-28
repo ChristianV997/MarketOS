@@ -41,6 +41,17 @@ _MIN_RELIABILITY = float(os.getenv("SUPPLIER_MIN_RELIABILITY", "0.7"))
 _ORDERS_DRY_RUN = os.getenv("SUPPLIER_ORDERS_DRY_RUN", "true").lower() != "false"
 
 
+def _orders_halted() -> str:
+    """Why a real supplier order must wait, or "" when it may be sent. An
+    unreadable switch counts as on."""
+    try:
+        from core.risk.global_risk_engine import global_risk_engine
+        return "kill_switch_active" if global_risk_engine.kill_switch_active else ""
+    except Exception as exc:
+        _log.warning("supplier_kill_switch_unreadable error=%s", exc)
+        return "kill_switch_unreadable"
+
+
 class ExistingOrderLookupError(RuntimeError):
     """The supplier could not say whether it already has this order, so none was created."""
 
@@ -149,9 +160,13 @@ class SupplierClient:
         placement is idempotent (a retry after a crash mid-place resolves
         to the same supplier_order_id rather than double-ordering).
         status "retry": nothing was ordered, and asking again later is safe.
+        A real order is held that way while the kill switch is on.
         """
         if _ORDERS_DRY_RUN or not self.is_configured():
             return self._dry_place_order(order)
+        halted = _orders_halted()
+        if halted:
+            return {"status": "retry", "supplier_order_id": "", "error": halted, "dry_run": False}
         try:
             return self._live_place_order(order)
         except ExistingOrderLookupError as exc:
