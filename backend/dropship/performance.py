@@ -93,13 +93,25 @@ def product_sales(catalog_product_id: str, since_ts: float) -> tuple[int, float]
     """(units sold, revenue) for one store product since *since_ts*."""
     if not catalog_product_id:
         return 0, 0.0
+    from backend.commerce.catalog import product_catalog
     from backend.data.repositories.order_repository import order_repository
     from backend.risk.profit_budget import refunded_amounts
     refunded = refunded_amounts()
+    sold_as: dict[tuple[str, str], str] = {}  # an order can carry the supplier's product id instead
+
+    def catalog_id(order: Any) -> str:
+        if order.product_id == catalog_product_id:
+            return catalog_product_id
+        key = (order.product_id, order.brand_id)
+        if key not in sold_as:
+            entry = product_catalog.find_sold(*key)
+            sold_as[key] = entry.product_id if entry else order.product_id
+        return sold_as[key]
+
     units, revenue = 0, 0.0
     for status in _SALE_STATUSES:
         for order in order_repository.orders_by_status(status, limit=100_000):
-            if order.product_id != catalog_product_id:
+            if catalog_id(order) != catalog_product_id:
                 continue
             if str(order.order_id).startswith(("dry", "test", "cs_test_")):
                 continue

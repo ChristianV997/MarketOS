@@ -469,3 +469,165 @@ class TestShopifyWebhook:
         assert commerce.get_order("555").amount == 24.50
         assert self._send(client, self._order_payload(), "orders/paid").json()["duplicate"] is True
         assert self._send(client, self._order_payload(), "orders/create").json()["duplicate"] is True
+
+    def _refund(self, client, refund_id, amount, **extra):
+        return self._send(client, {"id": refund_id, "order_id": 555, "transactions": [
+            {"kind": "refund", "status": "success", "amount": amount}], **extra}, "refunds/create")
+
+    def _revenue(self, order_id="555"):
+        import backend.commerce.orders as orders_mod
+        with sqlite3.connect(orders_mod._roas_repo.db_path) as conn:
+            return round(conn.execute("SELECT COALESCE(SUM(total_price), 0) FROM orders WHERE id IN (?, ?)",
+                                      (order_id, f"refund_{order_id}")).fetchone()[0], 2)
+
+    @pytest.fixture
+    def alerts(self, monkeypatch):
+        import backend.monitoring.alerts as alerts_mod
+        raised = []
+        monkeypatch.setattr(alerts_mod, "raise_alert", lambda key, message, **data: raised.append((key, message)))
+        return raised
+
+    def test_a_multi_item_order_is_held_for_a_person(self, commerce, client, alerts):
+        from backend.commerce.fulfillment import process_new_orders
+        payload = {**self._order_payload(), "line_items": [{"sku": "jade-roller", "quantity": 1},
+                                                           {"sku": "gua-sha", "quantity": 2}]}
+        assert self._send(client, payload, "orders/create").status_code == 200
+        self._send(client, payload, "orders/paid")
+        order = commerce.get_order("555")
+        assert (order.fulfillment_status, order.product_id, order.qty) == ("FAILED", "multiple_items", 3)
+        assert process_new_orders()["status"] == "skipped"
+        assert [key for key, _ in alerts] == ["multi_item_order:555"]
+        assert "1 x jade-roller, 2 x gua-sha" in alerts[0][1]
+        assert self._revenue() == 24.50
+
+    @pytest.mark.parametrize("test, stored_id", [(False, "555"), (True, "test_555")])
+    def test_a_cancelled_order_is_reversed(self, commerce, client, test, stored_id):
+        payload = {**self._order_payload(), "test": test}
+        self._send(client, payload, "orders/paid")
+        for _ in range(2):  # Shopify may deliver it twice
+            resp = self._send(client, {**payload, "cancelled_at": "2026-12-28T00:00:00Z"}, "orders/cancelled")
+            assert resp.status_code == 200
+        assert commerce.get_order(stored_id).fulfillment_status == "REFUNDED"
+        assert self._revenue(stored_id) == 0
+
+    @pytest.mark.parametrize("test, stored_id", [(False, "555"), (True, "test_555")])
+    def test_a_cancellation_that_arrives_first_is_remembered(self, commerce, client, alerts, test, stored_id):
+        payload = {**self._order_payload(), "test": test,
+                   "line_items": [{"sku": "jade-roller"}, {"sku": "gua-sha"}]}
+        self._send(client, {**payload, "cancelled_at": "2026-12-28T00:00:00Z"}, "orders/cancelled")
+        assert self._send(client, payload, "orders/paid").status_code == 200
+        assert commerce.get_order(stored_id).fulfillment_status == "REFUNDED"
+        assert self._revenue(stored_id) == 0
+        assert alerts == []
+
+    @pytest.mark.parametrize("test, stored_id", [(False, "555"), (True, "test_555")])
+    def test_refunds_add_up_and_the_full_amount_reverses(self, commerce, client, test, stored_id):
+        self._send(client, {**self._order_payload(), "test": test}, "orders/paid")
+        for _ in range(2):  # the same refund twice counts once
+            assert self._refund(client, 1, "10.00").status_code == 200
+        assert commerce.get_order(stored_id).fulfillment_status == "RECEIVED"
+        assert self._revenue(stored_id) == 14.50
+        self._refund(client, 2, "4.50")
+        assert self._revenue(stored_id) == 10.00
+        self._refund(client, 3, "10.00")
+        assert commerce.get_order(stored_id).fulfillment_status == "REFUNDED"
+        assert self._revenue(stored_id) == 0
+
+    @pytest.mark.parametrize("amount, status, revenue", [("4.50", "RECEIVED", 20.00), ("24.50", "REFUNDED", 0)])
+    def test_a_refund_that_arrives_first_is_remembered(self, commerce, client, amount, status, revenue):
+        assert self._refund(client, 1, amount).status_code == 200
+        self._send(client, self._order_payload(), "orders/paid")
+        assert commerce.get_order("555").fulfillment_status == status
+        assert self._revenue() == revenue
+
+    @pytest.mark.parametrize("refund_first", [False, True])
+    def test_a_refund_in_another_currency_holds_the_order(self, commerce, client, alerts, refund_first):
+        from backend.commerce.fulfillment import process_new_orders
+        yen = [{"kind": "refund", "status": "success", "amount": "500", "currency": "JPY"}]
+        if refund_first:
+            assert self._refund(client, 1, "500", transactions=yen).status_code == 200
+        self._send(client, self._order_payload(), "orders/paid")
+        if not refund_first:
+            assert self._refund(client, 1, "500", transactions=yen).status_code == 200
+        # 500 yen is not a full refund of 24.50 dollars: nothing is reversed, and nothing is sent.
+        assert commerce.get_order("555").fulfillment_status == "FAILED"
+        assert process_new_orders()["status"] == "skipped"
+        assert self._revenue() == 24.50
+        assert [key for key, _ in alerts] == ["refund_currency:555"]
+
+    def test_a_sent_order_with_a_refund_in_another_currency_earns_the_ad_cap_nothing(
+            self, commerce, client, alerts, monkeypatch):
+        import backend.commerce.catalog as cat_mod
+        import backend.risk.profit_budget as profit_budget
+        monkeypatch.setattr(cat_mod.product_catalog, "get",
+                            lambda pid: type("Entry", (), {"landed_cost": 5.0})())
+        self._send(client, self._order_payload(), "orders/paid")
+        commerce.update_fulfillment("555", "PLACED", supplier_order_id="cj_1")
+        assert profit_budget._order_profit()[0] == 24.50
+        self._refund(client, 1, "19.00", transactions=[
+            {"kind": "refund", "status": "success", "amount": "19.00", "currency": "GBP"}])
+        assert commerce.get_order("555").fulfillment_status == "PLACED"
+        revenue, goods, fees, count = profit_budget._order_profit()
+        # No revenue, but what was paid for it still counts, so the cap can't rise.
+        assert (revenue, goods, count) == (0, 5.0, 1) and fees > 0
+        assert "cancel there" in alerts[0][1]
+
+    def test_an_order_that_may_be_at_the_supplier_is_not_reported_as_unsent(self, commerce, client, alerts):
+        self._send(client, self._order_payload(), "orders/paid")
+        commerce.mark_create_sent("555")
+        commerce.update_fulfillment("555", "FAILED")
+        self._refund(client, 1, "19.00", transactions=[
+            {"kind": "refund", "status": "success", "amount": "19.00", "currency": "GBP"}])
+        assert "check there before ordering" in alerts[0][1]
+        assert "Nothing was sent" not in alerts[0][1]
+
+    def test_the_shop_currency_amount_is_used_when_shopify_sends_it(self, commerce, client):
+        self._send(client, self._order_payload(), "orders/paid")
+        self._refund(client, 1, "500", transactions=[{
+            "kind": "refund", "status": "success", "amount": "500", "currency": "JPY",
+            "amount_set": {"shop_money": {"amount": "3.00", "currency_code": "USD"}}}])
+        assert commerce.get_order("555").fulfillment_status == "RECEIVED"
+        assert self._revenue() == 21.50
+
+    def test_a_refund_that_returned_no_money_changes_nothing(self, commerce, client):
+        self._send(client, self._order_payload(), "orders/paid")
+        failed = [{"kind": "refund", "status": "failure", "amount": "24.50"}]
+        for refund_id, transactions in ((1, failed), (2, [])):
+            assert self._refund(client, refund_id, "0", transactions=transactions).json()["ignored"] == "no_money_refunded"
+        assert commerce.get_order("555").fulfillment_status == "RECEIVED"
+        assert self._revenue() == 24.50
+
+    def test_a_reversal_that_could_not_be_written_is_sent_again(self, commerce, client, monkeypatch):
+        import backend.commerce.orders as orders_mod
+        self._send(client, self._order_payload(), "orders/paid")
+        with monkeypatch.context() as broken:
+            broken.setattr(orders_mod, "_get_roas_repo", lambda: 1 / 0)
+            assert self._refund(client, 1, "10.00").status_code == 500
+        assert self._refund(client, 1, "10.00").status_code == 200
+        assert self._revenue() == 14.50
+
+    def test_an_order_named_by_its_supplier_sku_counts_as_a_sale(self, commerce, client):
+        import backend.commerce.catalog as cat_mod
+        from backend.commerce.catalog import CatalogEntry
+        from backend.dropship.performance import product_sales
+        cat_mod.product_catalog.register(CatalogEntry(
+            product_id="gua-sha", brand_id="beauty", title="Gua Sha", retail_price=24.50,
+            supplier="cj_dropshipping", supplier_product_id="cj_sku_9"))
+        self._send(client, {**self._order_payload(), "line_items": [{"sku": "cj_sku_9", "quantity": 1}]},
+                   "orders/paid")
+        assert product_sales("gua-sha", 0) == (1, 24.50)
+        assert product_sales("jade-roller", 0) == (0, 0.0)
+
+
+def test_a_supplier_sku_shared_by_several_products_needs_the_brand(commerce):
+    import backend.commerce.catalog as cat_mod
+    from backend.commerce.catalog import CatalogEntry
+    catalog = cat_mod.product_catalog
+    for product_id, brand_id in (("a", "one"), ("b", "two"), ("c", "two")):
+        catalog.register(CatalogEntry(product_id=product_id, brand_id=brand_id, title=product_id,
+                                      retail_price=1.0, supplier_product_id="shared"))
+    assert catalog.find_sold("shared", "one").product_id == "a"
+    assert catalog.find_sold("shared", "two") is None
+    assert catalog.find_sold("shared") is None
+    assert catalog.find_sold("") is None
+    assert catalog.get("shared") is None  # what fulfilment uses: no new supplier orders

@@ -156,6 +156,14 @@ class OrderRepository:
                     ts TEXT
                 )
             """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS shopify_refunds (
+                    refund_id TEXT PRIMARY KEY,
+                    shopify_order_id TEXT,
+                    amount REAL,
+                    currency TEXT
+                )
+            """)
             self._migrate_commerce_orders_columns(conn)
             conn.commit()
         finally:
@@ -219,6 +227,30 @@ class OrderRepository:
             return False
         finally:
             conn.close()
+
+    def record_shopify_refund(self, refund_id: str, shopify_order_id: str, amount: float,
+                              currency: str = "") -> None:
+        """Remember one refund, whether or not its order is known yet. A repeat changes nothing.
+        An empty *currency* means the shop's own."""
+        conn = self._connect()
+        try:
+            conn.execute("INSERT OR IGNORE INTO shopify_refunds VALUES (?, ?, ?, ?)",
+                         (refund_id, shopify_order_id, amount, currency))
+            conn.commit()
+        finally:
+            conn.close()
+
+    def shopify_refunds(self, shopify_order_id: str, order_currency: str) -> tuple[float, bool]:
+        """(refunded so far in the order's currency, whether any refund is in another one)."""
+        conn = self._connect()
+        try:
+            rows = conn.execute("SELECT amount, currency FROM shopify_refunds WHERE shopify_order_id = ?",
+                                (shopify_order_id,)).fetchall()
+        finally:
+            conn.close()
+        known = ("", str(order_currency or "").upper())
+        total = sum(float(row[0]) for row in rows if row[1] in known)
+        return total, any(row[1] not in known for row in rows)
 
     # ── customers ────────────────────────────────────────────────────────
 
