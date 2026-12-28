@@ -100,6 +100,8 @@ def product_sales(catalog_product_id: str, since_ts: float) -> tuple[int, float]
     sold_as: dict[tuple[str, str], str] = {}  # an order can carry the supplier's product id instead
 
     def catalog_id(order: Any) -> str:
+        if order.product_id == catalog_product_id:
+            return catalog_product_id
         key = (order.product_id, order.brand_id)
         if key not in sold_as:
             entry = product_catalog.find_sold(*key)
