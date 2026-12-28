@@ -12,6 +12,7 @@ fast, and fully testable with TestClient offline.
 from __future__ import annotations
 
 import html
+import json
 import logging
 import os
 import re
@@ -99,6 +100,42 @@ def _safe_description(value: object) -> str:
     except Exception:
         return html.escape(text, quote=True)
     return parser.render()
+
+
+# Meta's standard pixel loader.
+_PIXEL_LOADER = (
+    "!function(f,b,e,v,n,t,s){if(f.fbq)return;n=f.fbq=function(){n.callMethod?"
+    "n.callMethod.apply(n,arguments):n.queue.push(arguments)};if(!f._fbq)f._fbq=n;"
+    "n.push=n;n.loaded=!0;n.version='2.0';n.queue=[];t=b.createElement(e);t.async=!0;"
+    "t.src=v;s=b.getElementsByTagName(e)[0];s.parentNode.insertBefore(t,s)}(window,"
+    "document,'script','https://connect.facebook.net/en_US/fbevents.js');"
+)
+
+
+def _pixel_script(product_id: str, price: float, purchased: bool) -> str:
+    """The Meta pixel for a product page ("" when META_PIXEL_ID is not set).
+
+    Purchase is reported only on the return from checkout in the tab where Buy
+    was clicked, once, so a reload or a shared link counts nothing. It only
+    guides Meta's delivery: orders and revenue come from the Stripe webhook."""
+    from backend.integrations.meta_ads_client import pixel_id
+
+    pixel = pixel_id()
+    if not pixel:
+        return ""
+    item = json.dumps({"content_ids": [product_id], "content_type": "product",
+                       "value": round(float(price), 2), "currency": "USD"}).replace("<", "\\u003c")
+    key = json.dumps(f"mos_buy_{product_id}").replace("<", "\\u003c")
+    if purchased:
+        event = (f"try{{if(sessionStorage.getItem({key})){{sessionStorage.removeItem({key});"
+                 f"fbq('track','Purchase',{item});}}}}catch(e){{}}")
+    else:
+        event = (f"fbq('track','ViewContent',{item});"
+                 "document.addEventListener('click',function(ev){"
+                 "if(ev.target.closest&&ev.target.closest('a.buy')){"
+                 f"try{{sessionStorage.setItem({key},'1');}}catch(e){{}}"
+                 f"fbq('track','InitiateCheckout',{item});}}}});")
+    return f"<script>{_PIXEL_LOADER}fbq('init','{pixel}');fbq('track','PageView');{event}</script>"
 
 
 def _utm_query(params: dict) -> str:
@@ -251,7 +288,9 @@ def product_page(brand_id: str, product_id: str, request: Request) -> HTMLRespon
         f"<ul>{bullets}</ul>{cta}</main>"
         f"<footer>{html.escape(brand.name)} — ships direct from our fulfillment partners</footer>"
     )
-    return HTMLResponse(f"<style>{_PAGE_STYLE}</style>{body}")
+    pixel = _pixel_script(entry.product_id, entry.retail_price,
+                          request.query_params.get("purchased") == "1")
+    return HTMLResponse(f"<style>{_PAGE_STYLE}</style>{body}{pixel}")
 
 
 @router.get("/s/{brand_id}/{product_id}/checkout")

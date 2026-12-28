@@ -82,6 +82,24 @@ class TestCreates:
         assert meta.create_ad_set("c1", name="s", targeting=targeting) == "s1"
         assert json.loads(graph.writes()[0][1]["targeting"]) == sent
 
+    def test_the_page_and_pixel_are_sent_when_set(self, graph, monkeypatch):
+        monkeypatch.setenv("META_PAGE_ID", "111")
+        monkeypatch.setenv("META_PIXEL_ID", "222")
+        monkeypatch.setenv("META_AD_IMAGE_URL", "https://shop.example/lamp.jpg")
+        graph.answer = {"adsets": {"id": "s1"}, "adcreatives": {"id": "cr1"}, "ads": {"id": "a1"}}
+
+        assert meta.create_ad_set("c1", name="s") == "s1"
+        assert meta.create_ad("s1", "Ad", headline="H", body="B", link_url="https://shop.example/p") == "a1"
+
+        (_, ad_set), (_, creative), _ = graph.writes()
+        assert json.loads(ad_set["promoted_object"]) == {"pixel_id": "222", "custom_event_type": "PURCHASE"}
+        story = json.loads(creative["object_story_spec"])
+        assert story["page_id"] == "111"
+        assert story["link_data"] == {
+            "link": "https://shop.example/p", "name": "H", "message": "B",
+            "picture": "https://shop.example/lamp.jpg",
+            "call_to_action": {"type": "SHOP_NOW", "value": {"link": "https://shop.example/p"}}}
+
     def test_ad_is_created_paused_from_its_own_creative(self, graph):
         graph.answer = {"adcreatives": {"id": "cr1"}, "ads": {"id": "a1"}}
 

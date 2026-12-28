@@ -49,6 +49,8 @@ change: most are read at startup.
 | `STRIPE_WEBHOOK_SECRET` | Signing secret of the Stripe webhook that posts to `{PUBLIC_BASE_URL}/webhooks/stripe`. Test and live mode have different ones. Without it every paid order is refused (503) and never recorded. Events: `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `charge.refunded`, `charge.dispute.created`, `payment_intent.payment_failed`. |
 | `CJ_EMAIL`, `CJ_API_KEY` | CJ account email and API key. Both are needed. |
 | `META_ACCESS_TOKEN`, `META_AD_ACCOUNT_ID` | Test day only. The account id goes in without `act_`. Without both, Meta stays in dry-run. |
+| `META_PAGE_ID`, `META_PIXEL_ID` | Numbers from your Facebook Page and your pixel in Events Manager. A live Meta launch is refused without both. With the pixel set, the product page loads it (page view, product view, checkout start, and purchase on the return from checkout). The page has no cookie consent banner. |
+| `META_AD_IMAGE_URL` | Optional `https://` picture for the ads. The product page has no picture of its own, so without this Meta has none to use. |
 
 ### Sign-in
 
@@ -179,9 +181,10 @@ The worker also pauses campaigns the kill rule catches, with
 ## Still open
 
 - The live-action approval step (see the top) does not exist.
-- The code sets no Facebook Page on the ads and no Meta pixel on the ad set or
-  the product page. The ad set asks Meta to optimise for website conversions,
-  which needs a pixel, so expect Meta to refuse the ads until both are added.
+- The Page, pixel and ad creative have not been tried against a real Meta
+  account. The purchase event comes from the buyer's browser, so it can miss
+  sales; orders and profit are counted from the Stripe webhook only.
+- The product page shows no product picture.
 - Live calls to Meta (insights, pause, ad set budget) and TikTok are not yet
   tested against real accounts.
 - Orders carry no per-campaign UTM, so with two campaigns on one product,

@@ -281,3 +281,24 @@ def test_page_prefix_follows_the_public_base_path(monkeypatch):
     assert storefront._page_prefix() == ""
     monkeypatch.setenv("PUBLIC_BASE_URL", "javascript:alert(1)")
     assert storefront._page_prefix() == ""
+
+
+def test_product_page_has_no_pixel_until_it_is_set(client, monkeypatch):
+    for value in (None, "", "12');alert(1);//"):
+        if value is None:
+            monkeypatch.delenv("META_PIXEL_ID", raising=False)
+        else:
+            monkeypatch.setenv("META_PIXEL_ID", value)
+        assert "<script" not in client.get("/s/beauty/jade-roller").text
+
+
+def test_product_page_reports_views_and_purchases_to_the_pixel(client, monkeypatch):
+    monkeypatch.setenv("META_PIXEL_ID", "222")
+    page = client.get("/s/beauty/jade-roller").text
+    assert "fbq('init','222')" in page and "fbq('track','ViewContent'" in page
+    assert "'Purchase'" not in page
+    assert '"value": 19.99, "currency": "USD"' in page
+    # Back from checkout: counted only in the tab where Buy was clicked, once.
+    back = client.get("/s/beauty/jade-roller?purchased=1").text
+    assert "fbq('track','Purchase'" in back and "'ViewContent'" not in back
+    assert 'if(sessionStorage.getItem("mos_buy_jade-roller")){sessionStorage.removeItem(' in back
