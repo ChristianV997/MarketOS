@@ -10,7 +10,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 
 from backend.identity.http import require_workspace_permission, resolve_workspace_access
 from backend.identity.repository import OWNER_TYPE
-from backend.identity.roles import INTELLIGENCE_RUN
+from backend.identity.roles import INTELLIGENCE_RUN, role_grants
 from backend.identity.workspaces import WorkspaceAccess
 from backend.discovery.discovery_registry import get_discovery_registry
 from backend.discovery.acquisition_plan import build_acquisition_plan_from_recommendation
@@ -223,7 +223,7 @@ def opportunity_discovery(
     payload: dict[str, Any] = Body(default_factory=dict),
     workspace: WorkspaceAccess = Depends(resolve_workspace_access),
 ) -> dict[str, Any]:
-    """Run offline discovery for a verified internal workspace only.
+    """Run offline discovery for an operator of a verified internal workspace only.
 
     ``X-MarketOS-Workspace`` is only a selector among memberships returned by
     the server-side resolver. Body and query selectors are rejected; they never
@@ -235,6 +235,8 @@ def opportunity_discovery(
             status_code=403,
             detail={"code": "workspace_type_mismatch"},
         )
+    if not role_grants(workspace.role, INTELLIGENCE_RUN):
+        raise HTTPException(status_code=403, detail={"code": "role_not_authorized"})
     from services.opportunity_discovery import OpportunityDiscoveryError, run_discovery
     from backend.commerce.owner_opportunity_read_model import (
         OwnerOpportunityReadModelError,
