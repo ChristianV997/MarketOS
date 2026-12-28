@@ -29,6 +29,20 @@ export function isAccessRefusal(error: unknown): boolean {
   return error instanceof ApiRequestError && error.status in REFUSALS;
 }
 
+const UNAVAILABLE_POLL_MS = 60_000;
+
+/**
+ * A `refetchInterval` that does not keep asking a server that refused. 401 and 403
+ * stop the polling; opening the screen again or changing session asks once more.
+ * 503 can clear by itself (a server starting up), so it is asked again, slowly.
+ */
+export function pollEvery(ms: number) {
+  return ({ state: { error } }: { state: { error: unknown } }): number | false => {
+    if (!isAccessRefusal(error)) return ms;
+    return (error as ApiRequestError).status === 503 ? Math.max(ms, UNAVAILABLE_POLL_MS) : false;
+  };
+}
+
 /** Text for an operator control whose request failed. Never claims the action ran. */
 export function describeActionFailure(error: unknown): string {
   if (!(error instanceof ApiRequestError)) {
