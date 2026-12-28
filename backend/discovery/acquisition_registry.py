@@ -5,6 +5,7 @@ import os
 import threading
 from pathlib import Path
 
+from backend.core.persistence import save_snapshot
 from .acquisition_plan import EvidenceAcquisitionPlan
 from .connector_stubs import EvidenceConnectorStub
 
@@ -27,9 +28,7 @@ class AcquisitionRegistry:
             raw = json.loads(self.path.read_text(encoding="utf-8")); self.plans = {k: EvidenceAcquisitionPlan.from_dict(v) for k, v in raw.get("plans", {}).items()}; self.stubs = {k: EvidenceConnectorStub.from_dict(v) for k, v in raw.get("stubs", {}).items()}
         except Exception: self.plans, self.stubs = {}, {}
     def save(self):
-        try:
-            self.path.parent.mkdir(parents=True, exist_ok=True); temp = self.path.with_suffix(".tmp"); temp.write_text(json.dumps(self.to_dict(), indent=2, default=str), encoding="utf-8"); temp.replace(self.path)
-        except Exception: pass
+        save_snapshot(self.path, self.to_dict)
 
 
 _singleton = None; _lock = threading.Lock()

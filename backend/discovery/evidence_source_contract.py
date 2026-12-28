@@ -6,6 +6,7 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from backend.core.persistence import save_snapshot
 
 
 @dataclass
@@ -91,10 +92,7 @@ class EvidenceSourceRegistry:
                 if isinstance(value, dict): self.sources[value.get("source_name", "")] = EvidenceSourceCapability.from_dict(value)
         except Exception: pass
     def save(self) -> None:
-        try:
-            self.path.parent.mkdir(parents=True, exist_ok=True); temp = self.path.with_suffix(self.path.suffix + ".tmp")
-            temp.write_text(json.dumps({"sources": {key: value.to_dict() for key, value in self.sources.items()}}, indent=2, default=str), encoding="utf-8"); temp.replace(self.path)
-        except Exception: pass
+        save_snapshot(self.path, lambda: {"sources": {key: value.to_dict() for key, value in self.sources.items()}})
 
 
 def default_source_capabilities() -> list[EvidenceSourceCapability]:

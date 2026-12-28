@@ -5,6 +5,7 @@ import os
 import threading
 from pathlib import Path
 
+from backend.core.persistence import save_snapshot
 from .portfolio_actions import PortfolioActionSet
 from .scenario import PortfolioOptimizationPlan
 
@@ -30,9 +31,7 @@ class OptimizationRegistry:
             raw = json.loads(self.path.read_text(encoding="utf-8")); self.action_sets = {k: PortfolioActionSet.from_dict(v) for k, v in raw.get("action_sets", {}).items()}; self.plans = {k: PortfolioOptimizationPlan.from_dict(v) for k, v in raw.get("plans", {}).items()}
         except Exception: self.action_sets, self.plans = {}, {}
     def save(self):
-        try:
-            self.path.parent.mkdir(parents=True, exist_ok=True); temp = self.path.with_suffix(".tmp"); temp.write_text(json.dumps(self.to_dict(), indent=2, default=str), encoding="utf-8"); temp.replace(self.path)
-        except Exception: pass
+        save_snapshot(self.path, self.to_dict)
 
 
 _singleton = None; _lock = threading.Lock()

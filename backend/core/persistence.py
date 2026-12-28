@@ -5,8 +5,8 @@ that needs to survive a restart (PatternStore, PlaybookMemory, CalibrationStore,
 LineageTracker, EpisodicStore).  stdlib only — no new dependencies.
 
 Design:
-  * Writes go through a temp file + ``os.replace`` so a crash mid-write never
-    corrupts the existing snapshot (atomic on POSIX).
+  * Writes go through a unique, fsynced temp file + ``os.replace``, so neither a
+    crash mid-write nor a second writer of the same file can corrupt it.
   * All failures are swallowed and logged at debug level — persistence is
     best-effort and must never disturb the caller.
   * Paths default under ``state/`` (git-ignored); the directory is created on
@@ -17,6 +17,9 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
+import uuid
+from collections.abc import Callable
 from typing import Any
 
 _log = logging.getLogger(__name__)
@@ -30,6 +33,55 @@ def state_path(name: str) -> str:
     return os.path.join(STATE_DIR, name)
 
 
+def write_text_atomic(path: str | os.PathLike[str], text: str) -> None:
+    """Replace *path* with *text*. Raises on failure and leaves the old content as it was."""
+    path = os.fspath(path)
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    # Unique per call: writers sharing one temp name overwrite or steal each other's file.
+    tmp = os.path.join(parent, f".{uuid.uuid4().hex}.tmp")
+    try:
+        with open(tmp, "x", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+_snapshot_locks: dict[str, threading.Lock] = {}
+_snapshot_locks_guard = threading.Lock()
+
+
+def save_snapshot(path: str | os.PathLike[str], build: Callable[[], Any]) -> bool:
+    """Persist ``build()``, the current state of an in-memory registry. Never raises; a failure is logged.
+
+    The state is read inside a per-file lock, so a slower writer can't put older state back over newer.
+    ``build`` must not wait for a lock that its registry holds while saving.
+    """
+    path = os.path.abspath(os.fspath(path))
+    with _snapshot_locks_guard:
+        lock = _snapshot_locks.setdefault(path, threading.Lock())
+    with lock:
+        for _ in range(5):
+            try:
+                write_text_atomic(path, json.dumps(build(), indent=2, default=str))
+                return True
+            except RuntimeError as exc:  # another thread added an entry while build() was iterating
+                failure: Exception = exc
+            except Exception as exc:  # noqa: BLE001 — best-effort persistence
+                failure = exc
+                break
+    _log.warning("snapshot_failed file=%s error=%s", os.path.basename(path), type(failure).__name__)
+    return False
+
+
 def save_json_atomic(path: str, data: Any) -> bool:
     """Atomically write *data* as JSON to *path*.  Returns True on success.
 
@@ -38,13 +90,7 @@ def save_json_atomic(path: str, data: Any) -> bool:
     if not path:
         return False
     try:
-        parent = os.path.dirname(path)
-        if parent:
-            os.makedirs(parent, exist_ok=True)
-        tmp = f"{path}.tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False)
-        os.replace(tmp, path)
+        write_text_atomic(path, json.dumps(data, ensure_ascii=False))
         return True
     except Exception as exc:  # noqa: BLE001 — best-effort persistence
         _log.debug("persist_failed path=%s error=%s", path, exc)

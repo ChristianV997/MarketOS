@@ -25,7 +25,7 @@ import re
 import unicodedata
 from typing import Any
 
-from backend.core.persistence import state_path
+from backend.core.persistence import state_path, write_text_atomic
 from backend.workspaces.client_workspace import ClientWorkspace
 from backend.workspaces.registry import WorkspaceRegistry, get_workspace_registry
 
@@ -118,13 +118,7 @@ def _redact_secret_shaped(data: Any) -> Any:
 def _save_json(path: str, data: Any) -> bool:
     """Atomically persist an already-authorized JSON artifact without path logs."""
     try:
-        parent = os.path.dirname(path)
-        if parent:
-            os.makedirs(parent, exist_ok=True)
-        tmp = f"{path}.tmp"
-        with open(tmp, "w", encoding="utf-8") as handle:
-            json.dump(data, handle, ensure_ascii=False, indent=2, default=str)
-        os.replace(tmp, path)
+        write_text_atomic(path, json.dumps(data, ensure_ascii=False, indent=2, default=str))
         return True
     except Exception:  # noqa: BLE001 — persistence is deliberately fail-soft
         _log.debug("artifact_store_save_json_failed")
@@ -202,13 +196,7 @@ class ArtifactStore:
         try:
             if _SECRET_SHAPED_VALUE.search(text):
                 text = _SECRET_SHAPED_VALUE.sub(_REDACTED, text)
-            parent = os.path.dirname(path)
-            if parent:
-                os.makedirs(parent, exist_ok=True)
-            tmp = f"{path}.tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                f.write(text)
-            os.replace(tmp, path)
+            write_text_atomic(path, text)
             return True
         except Exception:  # noqa: BLE001 — best-effort persistence
             _log.debug("artifact_store_save_text_failed")
