@@ -81,6 +81,21 @@ class ProductCatalog(SharedRegistry):
         with self._lock:
             return self._entries.get(product_id)
 
+    def find_sold(self, product_id: str, brand_id: str = "") -> CatalogEntry | None:
+        """The entry a sold product id belongs to, for reporting. Products MarketOS creates in
+        Shopify carry the supplier's product id as their SKU, so that is tried too. None when
+        several entries share it and *brand_id* doesn't settle which.
+
+        Fulfilment uses get() on purpose: a match there would send supplier orders."""
+        entry = self.get(product_id)
+        if entry or not product_id:
+            return entry
+        with self._lock:
+            matches = [e for e in self._entries.values() if e.supplier_product_id == product_id]
+        if len(matches) > 1:
+            matches = [e for e in matches if e.brand_id == brand_id]
+        return matches[0] if len(matches) == 1 else None
+
     def update(self, product_id: str, **fields) -> CatalogEntry | None:
         """Update mutable fields; returns the updated entry or None."""
         def change() -> CatalogEntry | None:

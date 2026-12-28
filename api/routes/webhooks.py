@@ -2,7 +2,8 @@
 
 Two sources funnel into backend.commerce.orders.ingest_order:
   POST /webhooks/stripe   — checkout.session.completed (Stripe Checkout)
-  POST /webhooks/shopify  — orders/create and orders/paid (for brands bound to Shopify)
+  POST /webhooks/shopify  — orders/create and orders/paid (for brands bound to Shopify);
+                            orders/cancelled and refunds/create reverse them
 
 Security invariant, non-negotiable: fulfillment is triggered ONLY from a
 verified webhook, NEVER from a checkout success redirect. A customer can
@@ -249,6 +250,66 @@ def _handle_stripe_reversal_event(event_type: str, event: dict) -> dict:
     return reverse_order(order.order_id, reason=event_type)
 
 
+def _apply_shopify_reversals(shopify_order_id: str) -> dict | None:
+    """Bring the stored order in line with the cancellation and refunds received for it so far.
+    None when there is no such order or nothing to apply. Safe to repeat; raises when it could
+    not be applied, so that Shopify sends the event again."""
+    from backend.commerce.orders import record_partial_refund, reverse_order
+    from backend.data.repositories.order_repository import order_repository
+
+    # A refund doesn't say whether its order was a test order.
+    order = (order_repository.get_order(shopify_order_id)
+             or order_repository.get_order(f"test_{shopify_order_id}"))
+    if order is None or order.source != "shopify":
+        return None
+    refunded = order_repository.shopify_refund_total(shopify_order_id)
+    cancelled = order_repository.event_already_seen(f"shopify_cancelled_{shopify_order_id}")
+    if cancelled or (refunded > 0 and refunded >= order.amount - 0.005):
+        result = reverse_order(order.order_id, reason="orders/cancelled" if cancelled else "refunds/create")
+        if order_repository.get_order(order.order_id).fulfillment_status != "REFUNDED":
+            raise RuntimeError(f"order_not_reversed: {result.get('error')}")
+        return result
+    return record_partial_refund(order.order_id, refunded) if refunded > 0 else None
+
+
+def _handle_shopify_reversal_event(topic: str, event: dict) -> dict:
+    """orders/cancelled carries the order, refunds/create one refund of it. Each is remembered
+    before the order is looked up, because it can arrive before the order does."""
+    from backend.data.repositories.order_repository import order_repository
+
+    event_id = str(event.get("id") or "")
+    order_id = event_id if topic == "orders/cancelled" else str(event.get("order_id") or "")
+    if not event_id or not order_id:
+        return {"status": "ok", "ignored": f"{topic}_no_id"}
+    if topic == "orders/cancelled":
+        order_repository.mark_event_seen(f"shopify_cancelled_{order_id}", source="shopify")
+    else:
+        # A pending refund counts: no second event comes when it settles.
+        amount = sum(
+            float(((t.get("amount_set") or {}).get("shop_money") or {}).get("amount") or t.get("amount") or 0)
+            for t in event.get("transactions") or []
+            if t.get("kind") == "refund" and t.get("status") not in ("failure", "error"))
+        if amount <= 0:
+            return {"status": "ok", "ignored": "no_money_refunded"}
+        order_repository.record_shopify_refund(event_id, order_id, amount)
+    return _apply_shopify_reversals(order_id) or {"status": "ok", "ignored": f"{topic}_no_matching_order"}
+
+
+def _alert_multi_item_order(order_id: str, line_items: list[dict]) -> None:
+    from backend.data.repositories.order_repository import order_repository
+    from backend.monitoring.alerts import raise_alert
+
+    stored = order_repository.get_order(order_id)
+    if stored is None or stored.fulfillment_status != "FAILED":  # cancelled or refunded already
+        return
+    items = ", ".join(f"{i.get('quantity', 1)} x {i.get('sku') or i.get('title') or i.get('product_id')}"
+                      for i in line_items)
+    raise_alert(f"multi_item_order:{order_id}",
+                f"Paid Shopify order {order_id} has {len(line_items)} different items ({items}). Nothing was "
+                f"sent to a supplier: order every item by hand, or refund it.",
+                order_id=order_id, reason="multiple_items")
+
+
 @router.post("/webhooks/shopify")
 async def shopify_webhook(
     request: Request,
@@ -266,7 +327,8 @@ async def shopify_webhook(
         _journal_signature_failure("shopify")
         raise HTTPException(status_code=400, detail="invalid_signature")
 
-    if x_shopify_topic and x_shopify_topic not in {"orders/create", "orders/paid"}:
+    if x_shopify_topic and x_shopify_topic not in {
+            "orders/create", "orders/paid", "orders/cancelled", "refunds/create"}:
         return {"status": "ok", "ignored": x_shopify_topic}
 
     try:
@@ -275,6 +337,14 @@ async def shopify_webhook(
         raise HTTPException(status_code=400, detail="invalid_payload")
 
     from backend.data.repositories.order_repository import order_repository
+    if x_shopify_topic in {"orders/cancelled", "refunds/create"}:
+        try:
+            return _handle_shopify_reversal_event(x_shopify_topic, order)
+        except Exception as exc:
+            _log.error("shopify_webhook_processing_failed topic=%s id=%s error=%s",
+                       x_shopify_topic, order.get("id"), exc, exc_info=True)
+            raise HTTPException(status_code=500, detail="processing_failed")
+
     order_id = str(order.get("id", ""))
     dedupe_key = f"shopify_{order_id}"
     if order_id and order_repository.event_already_seen(dedupe_key):
@@ -292,6 +362,8 @@ async def shopify_webhook(
     try:
         line_items = order.get("line_items") or [{}]
         first_item = line_items[0]
+        # An order row holds one product. Ordering only the first would short the customer.
+        multi_item = len(line_items) > 1
         customer = order.get("customer") or {}
         shipping = order.get("shipping_address") or {}
         note_attrs = {a.get("name", ""): a.get("value", "")
@@ -301,8 +373,10 @@ async def shopify_webhook(
             # A Shopify test order is marked so the profit cap and supplier skip it.
             "order_id": f"test_{order_id}" if order.get("test") else order_id,
             "brand_id": str(note_attrs.get("brand_id", "")),
-            "product_id": str(first_item.get("sku", first_item.get("product_id", ""))),
-            "qty": int(first_item.get("quantity", 1) or 1),
+            "product_id": ("multiple_items" if multi_item
+                           else str(first_item.get("sku", first_item.get("product_id", "")))),
+            "qty": sum(int(i.get("quantity", 1) or 1) for i in line_items),
+            "hold": multi_item,
             "amount": float(order.get("total_price", 0.0) or 0.0),
             "currency": str(order.get("currency") or ""),
             "customer": {
@@ -327,10 +401,24 @@ async def shopify_webhook(
             "utm": {k: v for k, v in note_attrs.items() if k.startswith("utm_")},
         }
 
+        # Recorded as refunded from the start, so no batch can pick it up in between.
+        refunded = order_repository.shopify_refund_total(order_id)
+        payload["already_refunded"] = (
+            order_repository.event_already_seen(f"shopify_cancelled_{order_id}")
+            or (refunded > 0 and refunded >= payload["amount"] - 0.005))
+
         from backend.commerce.orders import ingest_order
         result = ingest_order("shopify", payload)
         if result.get("status") != "ok":
             raise RuntimeError(f"ingest_order_failed: {result.get('error')}")
+        # Checked again: one may have arrived since. This also books it in the ledger.
+        if _apply_shopify_reversals(order_id) is not None:
+            stored = order_repository.get_order(payload["order_id"])
+            if stored is None or not stored.side_effects_done:
+                # The refund alone would leave revenue negative: have the event sent again.
+                raise RuntimeError("order_revenue_not_recorded")
+        if multi_item:
+            _alert_multi_item_order(payload["order_id"], line_items)
     except Exception as exc:
         _log.error("shopify_webhook_processing_failed order_id=%s error=%s",
                   order_id, exc, exc_info=True)

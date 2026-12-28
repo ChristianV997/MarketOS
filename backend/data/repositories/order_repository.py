@@ -156,6 +156,13 @@ class OrderRepository:
                     ts TEXT
                 )
             """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS shopify_refunds (
+                    refund_id TEXT PRIMARY KEY,
+                    shopify_order_id TEXT,
+                    amount REAL
+                )
+            """)
             self._migrate_commerce_orders_columns(conn)
             conn.commit()
         finally:
@@ -217,6 +224,26 @@ class OrderRepository:
             return True
         except sqlite3.IntegrityError:
             return False
+        finally:
+            conn.close()
+
+    def record_shopify_refund(self, refund_id: str, shopify_order_id: str, amount: float) -> None:
+        """Remember one refund, whether or not its order is known yet. A repeat changes nothing."""
+        conn = self._connect()
+        try:
+            conn.execute("INSERT OR IGNORE INTO shopify_refunds VALUES (?, ?, ?)",
+                         (refund_id, shopify_order_id, amount))
+            conn.commit()
+        finally:
+            conn.close()
+
+    def shopify_refund_total(self, shopify_order_id: str) -> float:
+        """Everything refunded on a Shopify order so far."""
+        conn = self._connect()
+        try:
+            return float(conn.execute(
+                "SELECT COALESCE(SUM(amount), 0) FROM shopify_refunds WHERE shopify_order_id = ?",
+                (shopify_order_id,)).fetchone()[0])
         finally:
             conn.close()
 

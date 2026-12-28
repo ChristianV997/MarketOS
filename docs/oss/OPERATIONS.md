@@ -127,9 +127,14 @@ event store before acknowledging events; the adapter ledger is a first-line
 replay guard, not a cross-process replacement for durable persistence.
 Set `MARKETOS_WEBHOOK_DEDUP_DB` to a shared SQLite path for cross-process
 deduplication; the default `:memory:` mode is intended for local/testing use.
-Subscribe Shopify to both `orders/create` and `orders/paid` on `/webhooks/shopify`.
+Subscribe Shopify to `orders/create`, `orders/paid`, `orders/cancelled` and
+`refunds/create` on `/webhooks/shopify`.
 Only an order that Shopify reports as `paid` and not cancelled is ingested, so an order
 paid after checkout (bank transfer, manual capture) arrives through `orders/paid`.
+A cancelled or fully refunded order is reversed and never sent to a supplier; if it was
+already sent, an alert asks a person to cancel it there. A partial refund only corrects
+revenue, and the order still ships. An order with more than one line item is recorded as
+`FAILED` with an alert: nothing is ordered for it, so order its items by hand.
 Each integration webhook source requires its secret: `MEDUSA_WEBHOOK_SECRET` or
 `POSTIZ_WEBHOOK_SECRET`. Without a secret the route answers 503 and publishes nothing.
 Inbound events are verified with constant-time HMAC-SHA256 over the exact request

@@ -63,6 +63,8 @@ def ingest_order(source: str, payload: dict[str, Any]) -> dict[str, Any]:
                                      order; see reverse_order()),
           "already_refunded": bool (optional) — record it as REFUNDED, never
                                      open for placement,
+          "hold": bool (optional) — record it as FAILED, so nothing orders it
+                                    and a person handles it (the caller alerts),
         }
 
     Returns {status, order_id, is_new} on success, or {status: "error", ...}
@@ -109,7 +111,8 @@ def ingest_order(source: str, payload: dict[str, Any]) -> dict[str, Any]:
             utm=dict(payload.get("utm") or {}),
             payment_intent_id=str(payload.get("payment_intent_id", "")),
             shipping=customer_info.get("shipping") or {},
-            fulfillment_status="REFUNDED" if payload.get("already_refunded") else "RECEIVED",
+            fulfillment_status=("REFUNDED" if payload.get("already_refunded")
+                                else "FAILED" if payload.get("hold") else "RECEIVED"),
         )
         is_new = order_repository.record_order(order)
     except Exception as exc:
@@ -306,7 +309,7 @@ def _feed_ltv(order: Any, customer_id: str) -> None:
         from backend.economics.ltv import cohort_tracker
         from backend.commerce.catalog import product_catalog
 
-        entry = product_catalog.get(order.product_id)
+        entry = product_catalog.find_sold(order.product_id, order.brand_id)
         category = "general"
         try:
             from backend.commerce.brands import brand_registry
