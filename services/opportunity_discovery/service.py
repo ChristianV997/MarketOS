@@ -622,7 +622,14 @@ def _unit_scenarios(candidate: OpportunityCandidate) -> tuple[dict[str, Any], di
         malformed = {"status": "malformed", "error": "economics_contract_rejected"}
         return {"best": malformed, "base": malformed, "worst": malformed}, malformed, ["economics_contract_rejected"]
     ordered = {"best": results["upside"].to_dict(), "base": results["base"].to_dict(), "worst": results["downside"].to_dict()}
-    all_missing = sorted({name for item in results.values() for name in item.missing_inputs})
+    # A market lane fills a rate nobody stated with zero, which the kernel then takes as known.
+    unstated = [name for name in ("duty_rate", "tax_rate")
+                if lane and getattr(assumptions, name) is None and candidate.geography.get(name) is None]
+    if price.tax_inclusion_state == "inclusive" and "tax_rate" in unstated:
+        unstated.remove("tax_rate")
+    for item in ordered.values():
+        item["missing_inputs"] = sorted({*item["missing_inputs"], *unstated})
+    all_missing = sorted({*unstated, *(name for item in results.values() for name in item.missing_inputs)})
     if all_missing:
         missing.extend(all_missing)
     return ordered, ordered["base"], sorted(set(missing))

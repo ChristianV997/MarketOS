@@ -683,3 +683,19 @@ def test_markup_check_matches_the_expression_it_replaced():
         for letters in itertools.product("<>/a ", repeat=size):
             value = "".join(letters)
             assert _forbidden_value(value) == bool(markup.search(value)), value
+
+
+@pytest.mark.parametrize("tax_inclusion, unstated", [("exclusive", ["duty_rate", "tax_rate"]), ("inclusive", ["duty_rate"])])
+def test_a_rate_nobody_stated_is_a_gap_not_zero(tax_inclusion, unstated) -> None:
+    payload = ready_product()
+    economics = payload["candidates"][0]["economics"]
+    economics["price"]["tax_inclusion_state"] = tax_inclusion
+    for rates in (economics["assumptions"], payload["candidates"][0]["geography"]):
+        rates.pop("tax_rate")
+        rates.pop("duty_rate")
+
+    decision = run_discovery("evaluate", payload).decisions[0]
+
+    assert sorted(set(decision.evidence_gaps) & {"duty_rate", "tax_rate"}) == unstated
+    assert set(unstated) <= set(decision.scenarios["base"]["missing_inputs"])
+    assert decision.readiness != "ready"
