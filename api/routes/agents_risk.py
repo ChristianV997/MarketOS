@@ -60,6 +60,13 @@ def risk_engine_status():
     engine = _core._global_risk_engine
     status = engine.status()
     status["spend_blocked"] = _spend_blocked(engine, status)
+    # The profit-based daily cap real spend is held to (max($10, 15% of
+    # realised net profit)), on top of the engine's own static cap.
+    try:
+        from backend.risk.profit_budget import budget_status
+        status["profit_budget"] = budget_status()
+    except Exception:
+        pass
     return status
 
 

@@ -577,4 +577,70 @@ async def get_credentials_needed() -> dict:
     }
 
 
+# ── Launch proposals (operator approval for real-money launches) ─────────────
+
+@router.get("/proposals", dependencies=_READ)
+def list_launch_proposals(status: str = Query("pending")):
+    """Products the cycle ranked first and staged for approval, with the
+    current launch rules and profit-based daily cap."""
+    from backend.dropship import launch_policy as policy
+    from backend.risk.profit_budget import budget_status
+    return {
+        "proposals": [{k: p.get(k) for k in ("id", "product", "rank_score", "budget_daily",
+                                             "platforms", "status", "ts")}
+                      for p in policy.list_proposals(status or None)],
+        "launch_block_reason": policy.launch_block_reason(),
+        "live_problems": policy.live_readiness(),
+        "budget": _public_budget(budget_status()),
+    }
+
+
+@router.post("/proposals/{proposal_id}/approve", dependencies=_EXECUTE)
+def approve_launch_proposal(proposal_id: str):
+    """Build and launch an approved proposal (commerce execution gate). The
+    live-stage checks, trial rules, the daily cap and the risk gate's
+    live-action approval all still apply, so with live actions off the
+    campaigns are created in dry-run only."""
+    from backend.dropship import launch_policy as policy
+    return _public_approval(policy.approve_proposal(proposal_id))
+
+
+_PUBLIC_CAMPAIGN_KEYS = ("campaign_id", "platform", "status", "budget")
+
+
+def _public_approval(result: Mapping[str, Any]) -> dict[str, Any]:
+    """What the approve route returns: status codes and campaign ids only.
+
+    The launch result can hold provider and exception messages; those stay
+    in the logs and never reach the response."""
+    out: dict[str, Any] = {"status": result.get("status", "error")}
+    if result.get("reason"):
+        out["reason"] = str(result["reason"])
+    launch = result.get("launch")
+    if isinstance(launch, Mapping):
+        out["launch"] = {
+            "product": launch.get("product", ""),
+            "launch_status": launch.get("launch_status", ""),
+            "campaigns": [{k: c.get(k) for k in _PUBLIC_CAMPAIGN_KEYS if k in c}
+                          for c in launch.get("campaigns", []) or []
+                          if isinstance(c, Mapping)],
+        }
+    return out
+
+
+def _public_budget(status: Mapping[str, Any]) -> dict[str, Any]:
+    """The profit-based cap without any error detail from the profit read."""
+    profit = dict(status.get("profit") or {})
+    profit.pop("error_type", None)
+    profit["available"] = not profit.pop("error", "")
+    return {**status, "profit": profit}
+
+
+@router.post("/proposals/{proposal_id}/reject", dependencies=_EXECUTE)
+def reject_launch_proposal(proposal_id: str):
+    from backend.dropship import launch_policy as policy
+    found = policy.reject_proposal(proposal_id)
+    return {"status": "ok" if found else "not_found"}
+
+
 __all__ = ["router", "_safe_error", "_log_failure"]

@@ -95,15 +95,46 @@ def check_caps(proposed_amount: float) -> dict[str, Any]:
         current_capital=current_capital,
         peak_capital=peak_capital,
     )
-    if not override.allowed or override.adjusted_budget < proposed_amount:
+    result_allowed = override.allowed
+    adjusted = override.adjusted_budget
+    reason = override.reason
+    triggered = override.triggered_cap
+    if result_allowed:
+        # Owner's rule: real spend per 24h never exceeds the profit-based
+        # cap ($10 base, growing at 15% of realised profit). Applied on top
+        # of the engine's own (much higher) static cap.
+        try:
+            from backend.risk.profit_budget import daily_cap
+            cap = daily_cap()
+        except Exception:
+            cap = 10.0
+        # Spend already committed per day: the larger of the 24h spend log
+        # and the daily budgets of real dropship campaigns still running. A
+        # campaign launched yesterday keeps spending its budget today even
+        # though its launch has left the 24h log.
+        used = engine.today_spend()
+        try:
+            from backend.dropship.launch_policy import committed_daily_budget
+            used = max(used, committed_daily_budget())
+        except Exception:
+            pass
+        remaining = cap - used
+        if remaining <= 0:
+            result_allowed, adjusted = False, 0.0
+            reason = f"Profit-based daily cap reached ({cap:.2f})"
+            triggered = "profit_budget"
+        elif adjusted > remaining:
+            adjusted = round(remaining, 2)
+            reason = f"Capped by profit-based daily cap (remaining={remaining:.2f} of {cap:.2f})"
+            triggered = "profit_budget"
+    if not result_allowed or adjusted < proposed_amount:
         _log.warning("risk_gate proposed=%.2f allowed=%s adjusted=%.2f reason=%s",
-                    proposed_amount, override.allowed, override.adjusted_budget,
-                    override.reason)
+                    proposed_amount, result_allowed, adjusted, reason)
     return {
-        "allowed": override.allowed,
-        "adjusted_amount": override.adjusted_budget,
-        "reason": override.reason,
-        "triggered_cap": override.triggered_cap,
+        "allowed": result_allowed,
+        "adjusted_amount": adjusted,
+        "reason": reason,
+        "triggered_cap": triggered,
     }
 
 
