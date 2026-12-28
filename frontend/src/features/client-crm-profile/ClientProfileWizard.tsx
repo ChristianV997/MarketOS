@@ -70,26 +70,26 @@ export default function ClientProfileWizard({ onSave, initialState, focusOnMount
   }
 
   return (
-    <section aria-labelledby="cp-page-heading" data-client-profile className="mx-auto w-full max-w-5xl min-w-0 space-y-4 p-3 text-zinc-100 sm:p-6">
+    <section aria-labelledby="cp-page-heading" data-client-profile className="mx-auto w-full max-w-5xl min-w-0 space-y-4 p-3 text-[#E4E1EE] sm:p-6">
       <p role="status" aria-live="polite" aria-atomic="true" className="sr-only" data-live-summary>
         {state.announcement}
       </p>
 
-      <header className="space-y-2">
-        <p className="inline-flex rounded border border-zinc-600 bg-zinc-900 px-2 py-0.5 text-xs text-zinc-200">Client view</p>
-        <h1 ref={heading} id="cp-page-heading" tabIndex={-1} className="text-xl font-semibold text-zinc-50 focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400">Company profile</h1>
-        <p className="text-sm text-zinc-300">
+      <header className="space-y-2 rounded-xl border border-[#302F3E] bg-[#1B1B24] p-4 sm:p-5">
+        <p className="inline-flex rounded-full border border-[#302F3E] bg-[#413F82] px-2.5 py-0.5 text-xs font-semibold text-[#E2DFFF]">Client view</p>
+        <h1 ref={heading} id="cp-page-heading" tabIndex={-1} className="text-xl font-semibold text-[#E4E1EE] focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#C3C0FF]">Company profile</h1>
+        <p className="text-sm text-[#C7C4D8]">
           Set up your own company profile. This page does not load information about any other company and has no owner controls.
         </p>
       </header>
 
       {persistenceAvailable ? (
-        <div role="note" data-mode="persistent" className="rounded-lg border border-zinc-600 bg-zinc-900/60 p-3 text-sm text-zinc-200">
+        <div role="note" data-mode="persistent" className="rounded-lg border border-[#302F3E] bg-[#1F1F28] p-3 text-sm text-[#E4E1EE]">
           Your profile is saved to the server only when you confirm on the last step and the server accepts it. The server stores your company
           name, business type, segments, target markets, offering names and social handles. Everything else you type stays in this tab.
         </div>
       ) : (
-        <div role="note" data-mode="demo" className="space-y-2 rounded-lg border border-violet-400/60 bg-violet-500/10 p-3 text-sm text-violet-100">
+        <div role="note" data-mode="demo" className="space-y-2 rounded-lg border border-[#413F82] bg-[#413F82]/25 p-3 text-sm text-[#E2DFFF]">
           <p className="font-semibold">Demo mode. Nothing is saved or sent.</p>
           <p data-demo-input-warning className="font-medium">Use fictional information only. Do not enter real client information in this demo.</p>
           <p>The sample data is fictional. Nothing here is observed or saved, it is not connected to any account, and what you type stays in this tab.</p>
