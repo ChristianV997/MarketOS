@@ -311,3 +311,16 @@ jobs:
       - name: Stop container
         if: always()
         run: docker rm --force marketos-smoke || true
+
+  stack-boot:
+    # The whole local compose stack, not only the API image above.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Boot every service and check the wiring
+        run: |
+          cp .env.example .env
+          bash scripts/ci/check_compose_boot.sh
