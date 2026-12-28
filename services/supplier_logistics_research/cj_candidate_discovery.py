@@ -300,7 +300,7 @@ def _normalize_offer(
             for key, value in canonical_provenance.items()
         },
         "warnings": warnings + [f"stale_{field}" for field in sorted(stale_fields)],
-        "observed_at": _iso_timestamp(max((float(value) for value in timestamps.values() if value is not None), default=now)),
+        "observed_at": _iso_timestamp(max((float(value) for value in timestamps.values() if value is not None), default=None)),
     }
     # Do not expose descriptions or arbitrary provider response keys through
     # this integration. The existing supplier normalizer accepts this field set.

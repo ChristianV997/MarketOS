@@ -107,9 +107,14 @@ async def _lifespan(_: FastAPI):
         pass
     from backend.core.serializer import load, save
 
-    loaded = load(STATE_PATH)
-    if loaded:
-        _state = loaded
+    if _ORCHESTRATOR_HANDLES_CYCLES:
+        # The orchestrator writes this file. Opening it for writing here can lose
+        # the lock race at boot, which stops the API or the orchestrator's restore.
+        _follow_checkpoint()
+    else:
+        loaded = load(STATE_PATH)
+        if loaded:
+            _state = loaded
 
     _bg_running = True
     _runtime_services_ready = False
@@ -139,90 +144,34 @@ app = FastAPI(title="MarketOS v4", version="4.0.0", lifespan=_lifespan)
 configure_identity(app)
 
 # Governed, dry-run-only organization endpoints are kept in route modules so
-# they can evolve without duplicating the legacy runtime API below.
-try:
-    from api.routes.governance import router as _governance_router
-    from api.routes.discovery import router as _discovery_router
-    from api.routes.organization import router as _organization_router
-    app.include_router(_organization_router)
-    from api.routes.client_profile import router as _client_profile_router
-    app.include_router(_client_profile_router)
-    app.include_router(_governance_router)
-    app.include_router(_discovery_router)
+# they can evolve without duplicating the legacy runtime API below. Each module
+# loads on its own: the legacy API stays importable when one cannot, and that one
+# takes no other routes with it. /ready lists whatever is missing.
+UNAVAILABLE_ROUTES: list[str] = []
+for _module in (
+    "api.routes.organization",
+    "api.routes.client_profile",
+    "api.routes.governance",
+    "api.routes.discovery",
+    "api.routes.deliverables",
+    "api.routes.intelligence",
+    "api.routes.canonical_events",
+    "api.routes.owner_reports",
+    "api.routes.commerce_mvp",
+    "api.routes.commerce_evaluations",
+    "api.routes.phase1_readiness",
+    "api.routes.phase1_benchmark_matrix",
+    "api.routes.phase1_public_market_benchmark",
+    "api.routes.service_delivery_workbench",
+    "api.routes.deployment_readiness",
+    "api.routes.workflows",
+    "api.routes.optimization",
+):
     try:
-        from api.routes.deliverables import router as _deliverables_router
-        app.include_router(_deliverables_router)
-    except ImportError:
-        pass
-    try:
-        from api.routes.intelligence import router as _intelligence_router
-        app.include_router(_intelligence_router)
-    except ImportError:
-        pass
-    try:
-        from api.routes.canonical_events import router as _canonical_events_router
-        app.include_router(_canonical_events_router)
-    except ImportError:
-        pass
-    try:
-        from api.routes.owner_reports import router as _owner_reports_router
-        app.include_router(_owner_reports_router)
-    except ImportError:
-        pass
-    try:
-        from api.routes.commerce_mvp import router as _commerce_mvp_router
-        app.include_router(_commerce_mvp_router)
-    except ImportError:
-        pass
-    try:
-        from api.routes.commerce_evaluations import router as _commerce_evaluations_router
-        app.include_router(_commerce_evaluations_router)
-    except ImportError:
-        pass
-    try:
-        from api.routes.phase1_readiness import router as _phase1_readiness_router
-        app.include_router(_phase1_readiness_router)
-    except ImportError:
-        pass
-    try:
-        from api.routes.phase1_benchmark_matrix import router as _phase1_benchmark_router
-        app.include_router(_phase1_benchmark_router)
-    except ImportError:
-        pass
-    try:
-        from api.routes.phase1_public_market_benchmark import router as _phase1_public_market_benchmark_router
-        app.include_router(_phase1_public_market_benchmark_router)
-    except ImportError:
-        pass
-    try:
-        from api.routes.service_delivery_workbench import router as _service_delivery_workbench_router
-        app.include_router(_service_delivery_workbench_router)
-    except ImportError:
-        pass
-    try:
-        from api.routes.deployment_readiness import router as _deployment_readiness_router
-        app.include_router(_deployment_readiness_router)
-    except ImportError:
-        pass
-except Exception:
-    # The legacy API must remain importable if an optional route dependency is
-    # unavailable in a minimal deployment image.
-    logging.getLogger(__name__).exception("governance routes unavailable")
-
-# Mount the synchronous workflow API once, independently of optional
-# governance imports. A legacy optional dependency must not prevent recovery
-# endpoints from loading; no route-list inspection is needed.
-try:
-    from api.routes.workflows import router as _workflows_router
-    app.include_router(_workflows_router)
-except Exception:
-    logging.getLogger(__name__).exception("workflow routes unavailable")
-
-try:
-    from api.routes.optimization import router as _optimization_router
-    app.include_router(_optimization_router)
-except Exception:
-    logging.getLogger(__name__).exception("optimization routes unavailable")
+        app.include_router(__import__(_module, fromlist=["router"]).router)
+    except Exception:
+        UNAVAILABLE_ROUTES.append(_module)
+        logging.getLogger(__name__).exception("routes unavailable module=%s", _module)
 
 app.add_middleware(
     CORSMiddleware,

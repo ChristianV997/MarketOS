@@ -47,6 +47,33 @@ def _bounded(report: Mapping[str, Any]) -> dict[str, Any]:
     return {**report, "candidates": [row]}
 
 
+def _operator_value(value: Any) -> Any:
+    """An amount as the operator stated it. Any claim about where it came from is replaced."""
+    if not isinstance(value, Mapping):
+        return value
+    kept = {name: value[name] for name in ("amount", "currency", "tax_inclusion_state") if name in value}
+    return {**kept, "source": "operator", "provenance": "assumed", "evidence_state": "assumed"}
+
+
+def _operator_economics(economics: Mapping[str, Any]) -> dict[str, Any]:
+    """Request costs are always the operator's assumptions, never evidence, whatever labels they carry."""
+    result: dict[str, Any] = {}
+    for name, value in economics.items():
+        if name == "scenario_overrides":  # plain factors; discovery checks their shape
+            result[name] = value
+        elif name == "assumptions" and isinstance(value, Mapping):
+            result[name] = {key: _operator_value(item) for key, item in value.items()}
+        elif name == "scenarios" and isinstance(value, Mapping):
+            result[name] = {
+                key: {field: _operator_value(item) for field, item in scenario.items()}
+                if isinstance(scenario, Mapping) else scenario
+                for key, scenario in value.items()
+            }
+        else:
+            result[name] = _operator_value(value)
+    return result
+
+
 def discovery_payload(
     stored: StoredEvidence, *, run_id: str, now: datetime, economics: Mapping[str, Any] | None = None
 ) -> dict[str, Any]:
@@ -76,7 +103,7 @@ def discovery_payload(
         "offering_kind": _OFFERING.get(subject.offering_kind, subject.offering_kind),
         "category": subject.category or "unknown",
         "evidence": evidence,
-        "economics": dict(economics or {}),
+        "economics": _operator_economics(economics or {}),
         "reports": reports,
     }
     if subject.geography:

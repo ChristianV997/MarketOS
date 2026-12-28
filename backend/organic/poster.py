@@ -1,7 +1,9 @@
 """backend.organic.poster — organic content selection + publishing.
 
 Candidates = live catalog products (brand-routed) plus playbook products
-with a content gap (no scheduled post within the calendar's threshold).
+that are in the catalog and have a content gap (no scheduled post within the
+calendar's threshold). Playbooks also exist for simulated products, so one
+without a catalog entry is never posted.
 Each post carries the product's landing URL with organic UTM tags so any
 resulting orders attribute back to the exact post (closing the loop into
 the Phase C order/attribution path).
@@ -45,14 +47,17 @@ def _already_posted_products(index: dict, within_hours: float = 72.0) -> set[str
 
 def _candidate_products() -> list[dict[str, Any]]:
     """Products worth posting about: live catalog entries first, then
-    playbook products with a content gap."""
+    playbook products from the catalog with a content gap."""
     candidates: list[dict[str, Any]] = []
     seen: set[str] = set()
+    drafts: dict[str, Any] = {}  # catalog entries by title and id
 
     try:
-        from backend.commerce.catalog import STATUS_LIVE, product_catalog
+        from backend.commerce.catalog import STATUS_DRAFT, STATUS_LIVE, product_catalog
         from backend.commerce.brands import brand_registry
         for entry in product_catalog.all():
+            if entry.status == STATUS_DRAFT and entry.stock_ok:
+                drafts[entry.title] = drafts[entry.product_id] = entry
             if entry.status != STATUS_LIVE or not entry.stock_ok:
                 continue
             brand = brand_registry.get(entry.brand_id)
@@ -73,14 +78,15 @@ def _candidate_products() -> list[dict[str, Any]]:
         from core.content.playbook import playbook_memory
         from core.ugc.content_calendar import content_calendar
         for pb in playbook_memory.all():
-            if pb.product in seen:
+            entry = drafts.get(pb.product)
+            if entry is None or pb.product in seen:
                 continue
             has_gap, _ = content_calendar.has_content_gap(pb.product)
             if has_gap:
                 candidates.append({
                     "product": pb.product,
-                    "product_id": "",
-                    "brand_id": "",
+                    "product_id": entry.product_id,
+                    "brand_id": entry.brand_id,
                     "landing_url": "",
                     "platforms": _DEFAULT_PLATFORMS,
                 })
@@ -112,6 +118,7 @@ def run_organic_posting() -> dict[str, Any]:
     recently_posted = _already_posted_products(index)
 
     posted = 0
+    failed = 0
     results = []
     for cand in _candidate_products():
         if posted >= _MAX_POSTS_PER_RUN:
@@ -123,6 +130,7 @@ def run_organic_posting() -> dict[str, Any]:
         result = create_post(text, platforms=cand["platforms"])
         if result.get("status") != "ok" or not result.get("post_id"):
             _log.warning("organic_post_failed product=%s", cand["product"])
+            failed += 1
             continue
 
         record = {
@@ -160,5 +168,10 @@ def run_organic_posting() -> dict[str, Any]:
     if posted:
         _save_post_index(index)
 
-    return {"status": "ok" if posted else "skipped",
-            "posted": posted, "posts": results}
+    if not posted:
+        # Nothing to post yet: the orchestrator checks again next tick rather
+        # than holding a new product back for the whole posting interval.
+        return {"status": "skipped",
+                "reason": "post_failed" if failed else "waiting_for_input",
+                "posted": 0, "posts": []}
+    return {"status": "ok", "posted": posted, "posts": results}

@@ -52,6 +52,8 @@ jobs:
     # red here without stopping the test job from running. No waivers.
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      PIP_CONSTRAINT: ${{ github.workspace }}/constraints-py312.txt
 
     steps:
       - uses: actions/checkout@v7
@@ -84,6 +86,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
+      PIP_CONSTRAINT: ${{ github.workspace }}/constraints-py312.txt
       PYTHONPATH: ${{ github.workspace }}
       # The Mergify plugin is installed by the shared test profile for
       # reporting, but test selection must stay disabled in the blocking job.
@@ -203,6 +206,7 @@ jobs:
     timeout-minutes: 20
     continue-on-error: true
     env:
+      PIP_CONSTRAINT: ${{ github.workspace }}/constraints-py312.txt
       PYTHONPATH: ${{ github.workspace }}
 
     steps:
@@ -232,7 +236,9 @@ jobs:
           # Keep Mergify retries/quarantine out of the blocking test job.
           MERGIFY_TOKEN: ${{ secrets.MERGIFY_TOKEN }}
           MERGIFY_TEST_SELECTION_ENABLE: "false"
-        run: pytest tests/ --cov=. --cov-report=term-missing --cov-fail-under=65 || true
+        # -n auto, as in the test job: serially this took 15 to 20 minutes and
+        # was cancelled by the job limit on pull requests.
+        run: pytest tests/ -n auto --cov=. --cov-report=term-missing --cov-fail-under=65 || true
 
   container-smoke:
     runs-on: ubuntu-latest
@@ -311,3 +317,16 @@ jobs:
       - name: Stop container
         if: always()
         run: docker rm --force marketos-smoke || true
+
+  stack-boot:
+    # The whole local compose stack, not only the API image above.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Boot every service and check the wiring
+        run: |
+          cp .env.example .env
+          bash scripts/ci/check_compose_boot.sh

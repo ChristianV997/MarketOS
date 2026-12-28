@@ -76,6 +76,10 @@ def generate_creative(product: str, angle: str) -> str:
     returns a deterministic placeholder so the system works offline / in tests.
     """
     try:
+        from backend.creative_intelligence.claim_safety import (
+            COPY_CLAIM_RULES,
+            find_unsupported_copy_claims,
+        )
         from backend.inference import complete
 
         response = complete(
@@ -83,7 +87,7 @@ def generate_creative(product: str, angle: str) -> str:
                 f"Write a short TikTok ad script for '{product}'. "
                 f"Angle: {angle}. "
                 "Include a hook, problem, solution, and CTA. "
-                "Keep it under 60 words."
+                f"Keep it under 60 words. {COPY_CLAIM_RULES}"
             ),
             model=_DEFAULT_MODEL,
             max_tokens=256,
@@ -96,7 +100,9 @@ def generate_creative(product: str, angle: str) -> str:
         )
         content = (response.content or "").strip()
         if response.provider != "mock" and content:
-            return content
+            # Copy asserting unsupplied facts gets the neutral fallback below.
+            if not find_unsupported_copy_claims(content, product=product):
+                return content
     except (KeyboardInterrupt, SystemExit):
         raise
     except Exception:

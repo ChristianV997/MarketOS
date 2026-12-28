@@ -33,8 +33,7 @@ def _resolve_workspace(name: str | None):
     registry = get_workspace_registry()
     ws = registry.by_name(name)
     if ws is None:
-        ws = ClientWorkspace(name=name, workspace_type="internal")
-        registry.register(ws)
+        ws = registry.register_if_absent(ClientWorkspace(name=name, workspace_type="internal"))
     return ws
 
 

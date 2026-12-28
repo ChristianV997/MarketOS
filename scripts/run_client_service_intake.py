@@ -286,8 +286,8 @@ def run(
     registry = workspace_registry
     workspace = registry.by_name(workspace_name)
     if workspace is None:
-        workspace = registry.register(ClientWorkspace(name=workspace_name, workspace_type="client_service", dry_run_default=True))
-    elif workspace.workspace_type != "client_service":
+        workspace = registry.register_if_absent(ClientWorkspace(name=workspace_name, workspace_type="client_service", dry_run_default=True))
+    if workspace.workspace_type != "client_service":
         raise IntakeError(f"workspace {workspace_name!r} already exists with workspace_type={workspace.workspace_type!r}, not client_service")
 
     data_fields = data_quality_override if data_quality_override is not None else raw.get("data_fields")
