@@ -129,19 +129,17 @@ class RoasRepository:
             conn.close()
 
     def ingest_orders(self, orders: list[Order]) -> int:
-        """Ingest orders. An id already stored is left as it is, including its duplicate
-        mark. Returns count inserted."""
+        """Ingest Shopify orders. Returns count inserted."""
         conn = sqlite3.connect(self.db_path)
         inserted = 0
         try:
             for order in orders:
                 try:
-                    inserted += conn.execute(
+                    conn.execute(
                         """
-                        INSERT INTO orders
+                        INSERT OR REPLACE INTO orders
                         (id, customer_id, product_id, created_at, total_price, source, platform)
                         VALUES (?, ?, ?, ?, ?, ?, ?)
-                        ON CONFLICT(id) DO NOTHING
                         """,
                         (
                             order.id,
@@ -152,7 +150,8 @@ class RoasRepository:
                             order.source,
                             order.platform or "unknown",
                         ),
-                    ).rowcount
+                    )
+                    inserted += 1
                 except sqlite3.IntegrityError:
                     pass  # Skip duplicates
             conn.commit()
