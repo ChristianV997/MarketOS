@@ -97,7 +97,7 @@ def product_sales(catalog_product_id: str, since_ts: float) -> tuple[int, float]
         for order in order_repository.orders_by_status(status, limit=100_000):
             if order.product_id != catalog_product_id:
                 continue
-            if str(order.order_id).startswith("dry"):
+            if str(order.order_id).startswith(("dry", "test", "cs_test_")):
                 continue
             if _iso_ts(order.created_at) < since_ts:
                 continue
