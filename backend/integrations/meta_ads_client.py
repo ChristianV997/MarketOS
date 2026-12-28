@@ -9,9 +9,11 @@ API call" leaf inside each function was swapped.
 import logging
 import math
 import os
+import time
 from contextlib import nullcontext
 import datetime
 
+from backend.core.persistence import load_json, save_json_atomic, state_path
 from backend.patterns.safe_call import safe_call
 from backend.risk.gate import require_live_approval
 
@@ -42,6 +44,9 @@ GRAPH_API_VERSION = os.getenv("META_GRAPH_API_VERSION", "v20.0")
 
 # Without one the SDK waits forever, and a hung pause would never report back.
 _TIMEOUT_S = 30.0
+
+# campaign_id -> when Meta last answered with its spend (0 spent counts too).
+_SPEND_READS = "meta_spend_reads.json"
 
 
 def _is_dry_run() -> bool:
@@ -419,9 +424,17 @@ def get_campaign_lifetime_insights(campaign_ids: list[str]) -> dict[str, dict] |
         # A campaign with no delivery yet has no insights row: it spent 0.
         for cid in ids:
             out.setdefault(cid, {"spend": 0.0, "clicks": 0, "impressions": 0})
+        reads = load_json(state_path(_SPEND_READS), default={}) or {}
+        save_json_atomic(state_path(_SPEND_READS), {**reads, **dict.fromkeys(ids, time.time())})
         return out
     except (KeyboardInterrupt, SystemExit):
         raise
     except Exception as exc:
         _log.warning("meta_lifetime_insights_failed error=%s", exc)
         return None
+
+
+def last_spend_read(campaign_id: str) -> float:
+    """When Meta last answered with this campaign's spend; 0.0 if it never did."""
+    reads = load_json(state_path(_SPEND_READS), default={}) or {}
+    return float(reads.get(str(campaign_id), 0.0) or 0.0)

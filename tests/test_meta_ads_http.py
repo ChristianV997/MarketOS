@@ -171,3 +171,12 @@ def test_unpaused_campaign_keeps_its_budget_committed(monkeypatch):
     assert result["not_actuated"] == ["9001"]
     assert policy.launch_history()[0]["campaigns"][0]["status"] == "active"
     assert policy.committed_daily_budget() == 10.0
+
+
+def test_insights_use_the_account_once_and_note_the_read(graph, monkeypatch):
+    monkeypatch.setattr(meta, "AD_ACCOUNT_ID", "act_123")
+    graph.answer = {"insights": {"data": [{"campaign_id": "9001", "spend": "4.5", "clicks": "2", "impressions": "50"}]}}
+    assert meta.get_campaign_lifetime_insights(["9001"])["9001"]["spend"] == 4.5
+    assert graph.sent[0][:2] == ("GET", "act_123/insights")
+    assert meta.last_spend_read("9001") > 0
+    assert meta.last_spend_read("never") == 0.0

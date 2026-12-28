@@ -364,6 +364,7 @@ def _run_budget_scaling() -> dict[str, Any]:
     Kills and cuts are applied and mirrored onto the in-memory campaign
     artifacts, so spend proration uses the reduced budgets. Increases are held
     for review, and a budget that was refused or failed is never mirrored.
+    Runs in every phase: a first campaign loses money long before SCALE.
     """
     from backend.optimization.budget_scaling import (
         apply_scaling_decisions, compute_scaling_decisions)
@@ -376,6 +377,8 @@ def _run_budget_scaling() -> dict[str, Any]:
             # A budget the platform did not accept is not the campaign's budget.
             if artifact is not None and d["campaign_id"] not in refused:
                 artifact.budget = d["new_budget"]
+    from backend.optimization.campaign_ranking import alert_unread_spend
+    alert_unread_spend()
     kills = sum(1 for d in decisions if d["action"] == "kill")
     ups   = sum(1 for d in decisions if d["action"] == "scale_up")
     if decisions:
@@ -1135,14 +1138,15 @@ _PHASE_WORKERS: dict[Phase, list[Any]] = {
     # RESEARCH: discover signals + warm simulation; ingest first metrics
     Phase.RESEARCH:  [_run_simulation, _run_signal_ingestion, _run_signal_ingestion,
                       _run_execution_cycle, _run_fulfillment,
-                      _run_metrics_ingestion, _run_alerting,
+                      _run_metrics_ingestion, _run_budget_scaling, _run_alerting,
                       _run_sleep_consolidation, _run_obsidian_sync],
     # → organic posting → dropship cycle (rate-limited internally)
     Phase.EXPLORE:   [_run_simulation, _run_signal_ingestion, _run_commerce_cycle,
                       _run_execution_cycle, _run_execution_cycle, _run_feedback_collection,
                       _run_content_generation, _run_organic_posting,
                       _run_engagement_ingestion, _run_dropship_pipeline,
-                      _run_fulfillment, _run_metrics_ingestion, _run_alerting,
+                      _run_fulfillment, _run_metrics_ingestion,
+                      _run_budget_scaling, _run_alerting,
                       _run_sleep_consolidation, _run_obsidian_sync],
     # VALIDATE: execution + feedback × 2 + organic validation + inventory
     # Sleep consolidation runs in every phase: an orchestrated API leaves it to us.
@@ -1150,7 +1154,7 @@ _PHASE_WORKERS: dict[Phase, list[Any]] = {
                       _run_feedback_collection, _run_feedback_collection,
                       _run_content_generation, _run_organic_posting,
                       _run_engagement_ingestion, _run_inventory_sync,
-                      _run_fulfillment, _run_metrics_ingestion,
+                      _run_fulfillment, _run_metrics_ingestion, _run_budget_scaling,
                       _run_alerting, _run_sleep_consolidation, _run_obsidian_sync],
     # SCALE: execute + feedback + launch playbooks + scale winners + ingest metrics
     Phase.SCALE:     [_run_signal_ingestion, _run_commerce_cycle, _run_execution_cycle,
