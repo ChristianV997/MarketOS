@@ -285,6 +285,12 @@ def launch_candidate(
                              catalog_product_id=str((build.get("page") or {}).get("product_id", "")),
                              economics=policy.unit_economics(verdict))
 
+    # The launch put these budgets in the 24h spend log, so the cap must not add them to it again.
+    for c in campaigns:
+        cid = str(c.get("campaign_id", "") or "")
+        if c.get("status") == "live" and cid and not cid.startswith("dry"):
+            policy.update_campaign(cid, logged_budget=c.get("budget", 0.0))
+
     return {
         "product": product,
         "brand_id": build.get("brand_id", ""),

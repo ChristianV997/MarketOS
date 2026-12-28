@@ -161,7 +161,7 @@ def _handle_stripe_order_event(event_type: str, event: dict, event_id: str) -> d
         "product_id": str(metadata.get("product_id", "")),
         "qty": int(metadata.get("qty", 1) or 1),
         "amount": float(session.get("amount_total", 0) or 0) / 100.0,
-        "currency": str(session.get("currency", "usd")),
+        "currency": str(session.get("currency") or ""),
         "customer": {
             "email": str(customer_details.get("email", "")),
             "name": str(customer_details.get("name", "")),
@@ -287,7 +287,7 @@ async def shopify_webhook(
             "product_id": str(first_item.get("sku", first_item.get("product_id", ""))),
             "qty": int(first_item.get("quantity", 1) or 1),
             "amount": float(order.get("total_price", 0.0) or 0.0),
-            "currency": str(order.get("currency", "usd")),
+            "currency": str(order.get("currency") or ""),
             "customer": {
                 "email": str(order.get("email", customer.get("email", ""))),
                 "name": f"{customer.get('first_name', '')} {customer.get('last_name', '')}".strip(),

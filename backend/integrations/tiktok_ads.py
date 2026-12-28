@@ -190,6 +190,26 @@ def create_campaign(
     return str(cid)
 
 
+def create_campaign_within_cap(name: str, objective: str = "CONVERSIONS",
+                               budget: float | None = None) -> str:
+    """create_campaign() for callers that don't run the risk gate themselves:
+    a live create is cut to what is left of the daily cap and counted against
+    it. Returns "" when the gate refuses."""
+    if _DRY_RUN:
+        return create_campaign(name=name, objective=objective, budget=budget)
+    from backend.risk.gate import check_spend, record_spend, spend_lock
+    with spend_lock:
+        gate = check_spend(_BUDGET_DAILY if budget is None else budget)
+        if not gate["allowed"]:
+            _log.warning("campaign_create_blocked_by_risk_gate reason=%s", gate["reason"])
+            return ""
+        budget = gate["adjusted_amount"]
+        campaign_id = create_campaign(name=name, objective=objective, budget=budget)
+        if campaign_id:
+            record_spend(budget)
+        return campaign_id
+
+
 @safe_call(default="")
 def create_ad_group(
     campaign_id: str,

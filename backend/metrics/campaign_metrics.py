@@ -234,10 +234,9 @@ def ingest_campaign_metrics() -> dict[str, Any]:
     }
 
 
-def _read_rows(since_ts: float = 0.0) -> list[dict]:
-    """Read raw metric rows newer than since_ts; never raises."""
-    if not _METRICS_PATH.exists():
-        return []
+def _read_rows(since_ts: float = 0.0, *, strict: bool = False) -> list[dict]:
+    """Read raw metric rows newer than since_ts. Skips what it can't read,
+    unless *strict*: then it raises. No log at all is no rows."""
     rows = []
     try:
         with open(_METRICS_PATH) as f:
@@ -248,10 +247,16 @@ def _read_rows(since_ts: float = 0.0) -> list[dict]:
                 try:
                     row = json.loads(line)
                 except json.JSONDecodeError:
+                    if strict:
+                        raise
                     continue
                 if row.get("timestamp", 0) >= since_ts:
                     rows.append(row)
+    except FileNotFoundError:
+        return []
     except Exception as exc:
+        if strict:
+            raise
         _log.error("campaign_metrics_read_failed error=%s", exc)
     return rows
 
