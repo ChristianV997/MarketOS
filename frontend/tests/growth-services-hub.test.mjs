@@ -106,6 +106,11 @@ test("normalizer extracts server metrics, warnings, verdict, and chart series wi
   assert.match(md, /No live action authority/);
 });
 
+test("a backslash in server text cannot split an exported table row", () => {
+  const report = normalizeServiceResult("profit_stack_advisor", { result: { note: String.raw`a\|b` } });
+  assert.ok(formatServiceReportMarkdown(report).includes(String.raw`| a\\\|b |`));
+});
+
 test("missing payload normalizes safely to no_data", () => {
   const report = normalizeServiceResult("digital_product", null);
   assert.equal(report.verdict, "no_data");

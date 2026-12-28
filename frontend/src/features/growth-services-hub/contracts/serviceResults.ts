@@ -122,7 +122,7 @@ export function normalizeServiceResult(serviceId: GrowthServiceId, payload: unkn
   return report;
 }
 
-const tableCell = (value: string) => value.replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ");
+const tableCell = (value: string) => value.replace(/[\\|]/g, "\\$&").replace(/\s*\n\s*/g, " ");
 
 export function formatServiceReportMarkdown(report: NormalizedServiceReport): string {
   const lines: string[] = [
