@@ -174,38 +174,66 @@ def _handle_stripe_order_event(event_type: str, event: dict, event_id: str) -> d
             },
         },
         "utm": {k: v for k, v in metadata.items() if k.startswith("utm_")},
-        "payment_intent_id": str(session.get("payment_intent", "")),
+        "payment_intent_id": str(session.get("payment_intent") or ""),
     }
 
-    from backend.commerce.orders import ingest_order
+    from backend.commerce.orders import ingest_order, reverse_order
+    from backend.data.repositories.order_repository import order_repository
+    reversal_key = _early_reversal_key(payload["payment_intent_id"])
+    # Recorded as refunded from the start, so no batch can pick it up in between.
+    payload["already_refunded"] = order_repository.event_already_seen(reversal_key)
     result = ingest_order("stripe", payload)
     if result.get("status") != "ok":
         raise RuntimeError(f"ingest_order_failed: {result.get('error')}")
+    # Checked again: the refund may have arrived since. This also books it in the ledger.
+    if order_repository.event_already_seen(reversal_key):
+        reverse_order(payload["order_id"], reason="reversed_before_order")
+        stored = order_repository.get_order(payload["order_id"])
+        if stored is None or not stored.side_effects_done:
+            # The refund alone would leave revenue negative: have the event sent again.
+            raise RuntimeError("order_revenue_not_recorded")
     return result
+
+
+def _early_reversal_key(payment_intent_id: str) -> str:
+    """Where a full refund or dispute that arrived before its order is remembered."""
+    return f"stripe_reversed_{payment_intent_id}" if payment_intent_id else ""
 
 
 def _handle_stripe_reversal_event(event_type: str, event: dict) -> dict:
     """charge.refunded / payment_intent.payment_failed / charge.dispute.created
     all reference a PaymentIntent (directly, or via the charge/dispute's own
     payment_intent field) rather than our Checkout-Session-derived order_id —
-    look the order up by that and reverse it."""
+    look the order up by that and reverse it. A partial refund leaves the order
+    open and only corrects its revenue."""
     obj = event.get("data", {}).get("object", {})
     if event_type == "payment_intent.payment_failed":
         payment_intent_id = str(obj.get("id", ""))
     else:
-        payment_intent_id = str(obj.get("payment_intent", ""))
+        payment_intent_id = str(obj.get("payment_intent") or "")
 
     if not payment_intent_id:
         return {"status": "ok", "ignored": f"{event_type}_no_payment_intent"}
 
     from backend.data.repositories.order_repository import order_repository
+    # Stripe sends charge.refunded for partial refunds too; only `refunded` tells them apart.
+    partial = event_type == "charge.refunded" and obj.get("refunded") is False
     order = order_repository.get_order_by_payment_intent(payment_intent_id)
+    if order is None and not partial and event_type != "payment_intent.payment_failed":
+        # The order's own event may still be on its way. A declined card isn't
+        # remembered: the customer can pay the same PaymentIntent with another one.
+        order_repository.mark_event_seen(_early_reversal_key(payment_intent_id), source="stripe")
+        # Looked up again in case the order was recorded just before the line above.
+        order = order_repository.get_order_by_payment_intent(payment_intent_id)
     if order is None:
         # Nothing on our side to reverse (e.g. a failed PaymentIntent whose
         # Checkout Session never completed) — not an error.
         return {"status": "ok", "ignored": f"{event_type}_no_matching_order"}
 
-    from backend.commerce.orders import reverse_order
+    from backend.commerce.orders import record_partial_refund, reverse_order
+    if partial:
+        return record_partial_refund(
+            order.order_id, float(obj.get("amount_refunded", 0) or 0) / 100.0)
     return reverse_order(order.order_id, reason=event_type)
 
 
