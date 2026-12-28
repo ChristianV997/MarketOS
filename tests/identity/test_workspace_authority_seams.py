@@ -16,11 +16,13 @@ from backend.identity.roles import CLIENT_VIEWER, INTERNAL_OPERATOR
 from backend.workspaces.client_workspace import ClientWorkspace
 from backend.workspaces.registry import WorkspaceRegistry
 from tests.identity.test_postgres_deployment import ISSUER, connect, production  # noqa: F401
-from tests.identity.test_route_sign_in import ANY_MEMBER, GATED, PUBLIC, ROUTES
+from tests.identity.test_route_sign_in import GATED, PUBLIC, ROUTES
 from tests.identity.test_service_route_workspace import OTHER, OWN, RUNS, client  # noqa: F401
 from tests.postgres_server import postgres_dsn, postgres_server  # noqa: F401
 
 PROFILE = "/api/organization/client-profile"
+# Takes the workspace from a header, so someone with several is asked to pick one instead of being refused.
+SELECTS_WORKSPACE = ("POST", "/api/discovery/opportunity-discovery")
 
 
 @pytest.fixture
@@ -50,13 +52,11 @@ def _url(path):
     ("client-operator", 60, 403), ("both", 60, 403),
 ])
 def test_every_gated_route_refuses_whoever_postgres_does_not_authorize(members, subject, lifetime, status):
-    skipped = {("viewer", ANY_MEMBER), ("no-role", ANY_MEMBER)}
     answers = {
         (method, path): members(subject, method, _url(path), lifetime=lifetime).status_code for method, path in GATED
-        if (subject, (method, path)) not in skipped and not (subject == "client-operator" and path == PROFILE)
+        if not (subject == "client-operator" and path == PROFILE)
     }
-    # A person with several internal workspaces must pick one by header here; every other route refuses them.
-    expected = {route: 400 if subject == "both" and route == ANY_MEMBER else status for route in answers}
+    expected = {route: 400 if subject == "both" and route == SELECTS_WORKSPACE else status for route in answers}
     assert {route: got for route, got in answers.items() if got != expected[route]} == {}
 
 
