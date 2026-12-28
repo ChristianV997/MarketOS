@@ -1064,15 +1064,22 @@ def _with_retry(fn: Any, attempts: int = 2) -> dict[str, Any]:
     """Run worker fn up to ``attempts`` times.
 
     - Returns first ``ok`` or ``skipped`` result immediately.
+    - A ``rate_limited`` skip did not run the worker: it neither hides an error
+      from the attempt before it nor resets the consecutive error count.
     - On repeated ``error`` status, emits an ``anomaly.detected`` event.
     - Never raises — always returns a status dict.
     """
     last_result: dict[str, Any] = {"status": "error", "error": "no_attempts"}
     for attempt in range(attempts):
         try:
-            last_result = fn()
+            result = fn()
         except Exception as exc:
-            last_result = {"status": "error", "error": str(exc)}
+            result = {"status": "error", "error": str(exc)}
+        if result.get("status") == "skipped" and result.get("reason") == "rate_limited":
+            if attempt == 0:
+                return result
+            break
+        last_result = result
         if last_result.get("status") in ("ok", "skipped"):
             _worker_error_counts[fn.__name__] = 0
             return last_result

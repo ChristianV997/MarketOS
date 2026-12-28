@@ -112,6 +112,7 @@ def run_organic_posting() -> dict[str, Any]:
     recently_posted = _already_posted_products(index)
 
     posted = 0
+    failed = 0
     results = []
     for cand in _candidate_products():
         if posted >= _MAX_POSTS_PER_RUN:
@@ -123,6 +124,7 @@ def run_organic_posting() -> dict[str, Any]:
         result = create_post(text, platforms=cand["platforms"])
         if result.get("status") != "ok" or not result.get("post_id"):
             _log.warning("organic_post_failed product=%s", cand["product"])
+            failed += 1
             continue
 
         record = {
@@ -160,5 +162,10 @@ def run_organic_posting() -> dict[str, Any]:
     if posted:
         _save_post_index(index)
 
-    return {"status": "ok" if posted else "skipped",
-            "posted": posted, "posts": results}
+    if not posted:
+        # Nothing to post yet: the orchestrator checks again next tick rather
+        # than holding a new product back for the whole posting interval.
+        return {"status": "skipped",
+                "reason": "post_failed" if failed else "waiting_for_input",
+                "posted": 0, "posts": []}
+    return {"status": "ok", "posted": posted, "posts": results}

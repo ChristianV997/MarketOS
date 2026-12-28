@@ -61,6 +61,16 @@ class TestOrganicPosting:
         assert first["posted"] >= 1
         second = run_organic_posting()
         assert second["posted"] == 0  # recently posted -> skipped
+        assert second["reason"] == "waiting_for_input"
+
+    def test_failed_post_is_not_reported_as_waiting(self, commerce, monkeypatch):
+        """A provider refusal must hold the posting interval, not retry every tick."""
+        from backend.organic.poster import run_organic_posting
+
+        monkeypatch.setattr("backend.integrations.postiz_client.create_post",
+                            lambda text, **kw: {"status": "error"})
+        result = run_organic_posting()
+        assert (result["status"], result["reason"]) == ("skipped", "post_failed")
 
     def test_utm_threaded_into_post_text(self, commerce, monkeypatch):
         from backend.organic import poster as poster_mod

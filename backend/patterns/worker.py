@@ -33,6 +33,11 @@ except ImportError:
     _log = logging.getLogger(__name__)
 
 
+# First wait after a crash; it doubles with each crash in a row, up to the
+# worker's own interval, so orders and budget cuts recover quickly from a blip.
+_CRASH_RETRY_S = 60.0
+
+
 class RateLimiter:
     """Minimal 'don't run more than every N seconds' gate.
 
@@ -44,12 +49,19 @@ class RateLimiter:
     def __init__(self, interval_s: float):
         self.interval_s = interval_s
         self.last_run = 0.0
+        self._crash_retry_s = _CRASH_RETRY_S
 
     def ready(self) -> bool:
         return time.time() - self.last_run >= self.interval_s
 
     def mark(self) -> None:
         self.last_run = time.time()
+        self._crash_retry_s = _CRASH_RETRY_S
+
+    def mark_crashed(self) -> None:
+        wait_s = min(self._crash_retry_s, self.interval_s)
+        self.last_run = time.time() - self.interval_s + wait_s
+        self._crash_retry_s = wait_s * 2
 
 
 def worker_safe(rate_limiter: RateLimiter | None = None) -> Callable:
@@ -59,6 +71,11 @@ def worker_safe(rate_limiter: RateLimiter | None = None) -> Callable:
     ``{"status": "ok", ...}``. Any exception raised is caught, logged with
     the worker's name, and converted to ``{"status": "error", "error": str(exc)}``
     — the wrapped body no longer needs its own try/except for this.
+
+    Every run uses up the interval, including one that found nothing to do,
+    and a crash backs off (see ``_CRASH_RETRY_S``). The exception is a cheap
+    ``{"status": "skipped", "reason": "waiting_for_input"}``: the worker has
+    not done its work yet and is tried again on the next tick.
 
     Usage:
         _dropship_limiter = RateLimiter(interval_s=900)
@@ -77,8 +94,12 @@ def worker_safe(rate_limiter: RateLimiter | None = None) -> Callable:
                 result = fn()
             except Exception as exc:
                 _log.exception(f"{fn.__name__}_failed error=%s", exc)
+                if rate_limiter is not None:
+                    rate_limiter.mark_crashed()
                 return {"status": "error", "error": str(exc)}
-            if rate_limiter is not None and result.get("status") not in ("skipped",):
+            waiting = (result.get("status") == "skipped"
+                       and result.get("reason") == "waiting_for_input")
+            if rate_limiter is not None and not waiting:
                 rate_limiter.mark()
             return result
         return wrapper
