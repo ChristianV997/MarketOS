@@ -24,6 +24,7 @@ from pathlib import Path
 
 _log = logging.getLogger(__name__)
 
+HELD_ATTEMPTS = 1_000_000  # fulfillment_attempts of an order held for a person
 FULFILLMENT_STATES = ["RECEIVED", "PLACED", "SHIPPED", "DELIVERED", "FAILED", "REFUNDED"]
 
 _VALID_TRANSITIONS = {
@@ -469,6 +470,16 @@ class OrderRepository:
                 "UPDATE commerce_orders SET side_effects_done = 1 WHERE order_id = ?",
                 (order_id,),
             )
+            conn.commit()
+        finally:
+            conn.close()
+
+    def hold(self, order_id: str) -> None:
+        """Keep a FAILED order for a person: no retry, however high its limit, sends it."""
+        conn = self._connect()
+        try:
+            conn.execute("UPDATE commerce_orders SET fulfillment_attempts = ? "
+                         "WHERE order_id = ? AND fulfillment_status = 'FAILED'", (HELD_ATTEMPTS, order_id))
             conn.commit()
         finally:
             conn.close()

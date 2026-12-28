@@ -94,7 +94,7 @@ def product_sales(catalog_product_id: str, since_ts: float) -> tuple[int, float]
     if not catalog_product_id:
         return 0, 0.0
     from backend.commerce.catalog import product_catalog
-    from backend.data.repositories.order_repository import order_repository
+    from backend.data.repositories.order_repository import HELD_ATTEMPTS, order_repository
     from backend.risk.profit_budget import refunded_amounts
     refunded = refunded_amounts()
     sold_as: dict[tuple[str, str], str] = {}  # an order can carry the supplier's product id instead
@@ -114,6 +114,8 @@ def product_sales(catalog_product_id: str, since_ts: float) -> tuple[int, float]
             if catalog_id(order) != catalog_product_id:
                 continue
             if str(order.order_id).startswith(("dry", "test", "cs_test_")):
+                continue
+            if order.fulfillment_attempts >= HELD_ATTEMPTS:  # not sent, and maybe refunded
                 continue
             if _iso_ts(order.created_at) < since_ts:
                 continue

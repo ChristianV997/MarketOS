@@ -85,3 +85,26 @@ def test_the_create_sent_upgrade_is_all_or_nothing(tmp_path):
     conn.close()
 
     assert OrderRepository(db_path=path).get_order("o1").create_sent is True
+
+
+@pytest.mark.parametrize("status, refunded_in", [("partially_refunded", None), ("paid", "MXN")])
+def test_retrying_failed_orders_never_sends_a_held_one(commerce, client, monkeypatch, status, refunded_in):
+    from backend.commerce import fulfillment
+    from backend.dropship.performance import product_sales
+    sent = []
+    monkeypatch.setattr(fulfillment, "_place_one_order",
+                        lambda order: sent.append(order.order_id) or {"status": "placed"})
+    _priced(monkeypatch)
+    assert _shopify(client, 7003, financial_status=status).status_code == 200
+    if refunded_in:  # a refund whose size is unknown holds an order already waiting to be sent
+        body = json.dumps({"id": 1, "order_id": 7003, "transactions": [
+            {"id": 2, "kind": "refund", "status": "success", "amount": "900.00", "currency": refunded_in}]}).encode()
+        assert client.post("/webhooks/shopify", content=body, headers={
+            "X-Shopify-Hmac-Sha256": _shopify_signature(body, "shpss_test_secret"),
+            "X-Shopify-Topic": "refunds/create"}).status_code == 200
+    assert commerce.get_order("7003").fulfillment_status == "FAILED"
+
+    fulfillment.retry_failed_orders(max_attempts=100)
+
+    assert sent == []
+    assert product_sales("jade-roller", 0.0) == (0, 0.0)

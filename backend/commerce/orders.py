@@ -77,6 +77,7 @@ def ingest_order(source: str, payload: dict[str, Any]) -> dict[str, Any]:
     those completing self-heals instead of skipping them forever.
     """
     from backend.data.repositories.order_repository import (
+        HELD_ATTEMPTS,
         CommerceOrder,
         CustomerRecord,
         order_repository,
@@ -114,6 +115,7 @@ def ingest_order(source: str, payload: dict[str, Any]) -> dict[str, Any]:
             shipping=customer_info.get("shipping") or {},
             fulfillment_status=("REFUNDED" if payload.get("already_refunded")
                                 else "FAILED" if payload.get("hold") else "RECEIVED"),
+            fulfillment_attempts=HELD_ATTEMPTS if payload.get("hold") else 0,
         )
         is_new = order_repository.record_order(order)
     except Exception as exc:

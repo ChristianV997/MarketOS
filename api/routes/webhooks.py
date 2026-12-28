@@ -291,6 +291,7 @@ def _hold_for_refund_currency(order_id: str) -> dict:
 
     if order_repository.get_order(order_id).fulfillment_status == "RECEIVED":
         order_repository.update_fulfillment(order_id, "FAILED")
+    order_repository.hold(order_id)
     order = order_repository.get_order(order_id)
     if order.fulfillment_status == "RECEIVED":
         raise RuntimeError("order_not_held")
