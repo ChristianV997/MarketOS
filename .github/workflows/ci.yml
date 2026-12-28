@@ -232,7 +232,9 @@ jobs:
           # Keep Mergify retries/quarantine out of the blocking test job.
           MERGIFY_TOKEN: ${{ secrets.MERGIFY_TOKEN }}
           MERGIFY_TEST_SELECTION_ENABLE: "false"
-        run: pytest tests/ --cov=. --cov-report=term-missing --cov-fail-under=65 || true
+        # -n auto, as in the test job: serially this took 15 to 20 minutes and
+        # was cancelled by the job limit on pull requests.
+        run: pytest tests/ -n auto --cov=. --cov-report=term-missing --cov-fail-under=65 || true
 
   container-smoke:
     runs-on: ubuntu-latest
