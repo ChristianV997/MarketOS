@@ -114,7 +114,7 @@ def test_production_artifact_callers_use_registered_workspace_contract():
         return (
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Attribute)
-            and node.func.attr in {"get", "register"}
+            and node.func.attr in {"get", "register", "register_if_absent"}
             and isinstance(node.func.value, ast.Call)
             and isinstance(node.func.value.func, ast.Name)
             and node.func.value.func.id == "get_workspace_registry"

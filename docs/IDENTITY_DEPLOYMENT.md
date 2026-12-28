@@ -44,6 +44,13 @@ The database role must own the tables. Row-level security is on with no policies
 
 Budget ceilings and integrations saved under a workspace *name* are ignored by the API. To move them, stop the API and run `python scripts/identity_admin.py adopt-settings --workspace ws_... --from "old name"`, check the output, then repeat with `--apply`. It refuses to overwrite settings the workspace already has. It also refuses a name that several old entries share (use the entry's id from `state/workspaces.json` as `--from`), and settings labelled for the other workspace type (client or internal). Live mode is never copied; the old entry is kept, so undoing it means deleting the `ws_...` entry from `state/workspaces.json`.
 
+PostgreSQL alone decides which workspace a caller acts for. An entry in `state/workspaces.json` only holds settings, and the key it is stored under is its workspace id. No migration is needed for old entries, and nothing rewrites them when they are read:
+
+* An entry without a `workspace_id` belongs to its key. Its name never becomes a second id.
+* An entry whose `workspace_id` names another workspace is refused: service routes answer an error and record nothing. Correct that entry by hand.
+* A name that several entries share selects none of them. The command-line tools stop with `ambiguous_workspace_name`; rename one of the entries.
+* A service run never changes saved settings. A change made while a run is in progress is kept, and applies to the next run.
+
 Records saved under a name or `default` (service runs, evidence, plans) are kept on disk but not shown. They are not moved automatically, because nothing proves which workspace they belong to.
 
 ## Rollback

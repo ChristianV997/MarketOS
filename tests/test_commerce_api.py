@@ -201,9 +201,11 @@ def test_integration_webhook_without_a_configured_secret_publishes_nothing(monke
 
 def test_commerce_publish_refuses_live_before_publishing():
     from backend.api import commerce_publish
+    from backend.identity.workspaces import WorkspaceAccess
+    access = WorkspaceAccess("https://issuer.test", "operator", "ws_owner", "internal", "owner", "internal_operator")
     bundle = {"artifact_id": "bundle-api", "product_id": "p", "creative_id": "c", "primary_text": "Try it"}
-    assert commerce_publish({"bundle": bundle, "dry_run": True})["published"] is True
-    assert commerce_publish({"bundle": bundle, "dry_run": False})["reasons"] == ["live_approval_unavailable"]
+    assert commerce_publish({"bundle": bundle, "dry_run": True}, access)["published"] is True
+    assert commerce_publish({"bundle": bundle, "dry_run": False}, access)["reasons"] == ["live_approval_unavailable"]
 
 
 def test_postiz_analytics_reconcile_translates_and_records_feedback(monkeypatch):

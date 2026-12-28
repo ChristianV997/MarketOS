@@ -412,6 +412,14 @@ def test_a_non_client_service_workspace_with_the_same_name_is_rejected(tmp_path:
         bridge.run(_base_intake(), workspace_registry=ws_registry, deliverable_registry=dl_registry)
 
 
+
+def test_a_name_that_several_workspaces_share_is_rejected(tmp_path: Path):
+    ws_registry, dl_registry = _registries(tmp_path)
+    for workspace_id in ("ws_1", "ws_2"):
+        ws_registry.register(ClientWorkspace(workspace_id=workspace_id, name="Synthetic Test Workspace", workspace_type="client_service"))
+    with pytest.raises(bridge.IntakeError, match="ambiguous_workspace_name"):
+        bridge.run(_base_intake(), workspace_registry=ws_registry, deliverable_registry=dl_registry)
+
 def test_the_registered_workspace_record_never_contains_business_data(tmp_path: Path):
     ws_registry, dl_registry = _registries(tmp_path)
     bridge.run(_base_intake(), workspace_registry=ws_registry, deliverable_registry=dl_registry)

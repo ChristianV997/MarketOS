@@ -22,6 +22,21 @@ def _without_timestamps(row: dict) -> dict:
     return {key: value for key, value in row.items() if key not in ("created_at", "updated_at")}
 
 
+def _listed(workspace_id: str, row: dict) -> ClientWorkspace:
+    """The entry as saved. A row from an older format may lack fields; reading it twice gives the same values."""
+    return ClientWorkspace.from_dict(
+        {"created_at": 0.0, "updated_at": 0.0, **row, "workspace_id": row.get("workspace_id") or workspace_id}
+    )
+
+
+def _entry(workspace_id: str, row: dict) -> ClientWorkspace:
+    """The settings stored under ``workspace_id``, which is the identity: a row can't point at another workspace."""
+    workspace = _listed(workspace_id, row)
+    if workspace.workspace_id != workspace_id:
+        raise ValueError("workspace_entry_names_another_workspace")
+    return workspace
+
+
 class WorkspaceRegistry:
     def __init__(self, path: str | None = None) -> None:
         self._path = path or state_path(_DEFAULT_FILENAME)
@@ -50,7 +65,7 @@ class WorkspaceRegistry:
 
         stored = self._load().get(workspace.workspace_id)
         if same(stored):  # the usual case needs no lock
-            return ClientWorkspace.from_dict(stored)
+            return _entry(workspace.workspace_id, stored)
         canonical = row
 
         def change(data: dict[str, dict]) -> bool:
@@ -62,12 +77,13 @@ class WorkspaceRegistry:
             return True
 
         self._change(change)
-        return workspace if canonical is row else ClientWorkspace.from_dict(canonical)
+        return workspace if canonical is row else _entry(workspace.workspace_id, canonical)
 
     def register_if_absent(self, workspace: ClientWorkspace) -> ClientWorkspace:
         """Store ``workspace`` only if its id is new and return the stored entry; use the return value.
 
-        For first use: settings saved after the caller's own lookup, by any process, are kept.
+        For first use, and for a service run that was handed a workspace: settings saved after the caller's own
+        lookup, by any process, are kept.
         """
         stored = self._load().get(workspace.workspace_id)
 
@@ -80,21 +96,22 @@ class WorkspaceRegistry:
 
         if stored is None:  # an entry that exists needs no lock
             self._change(change)
-        return workspace if stored is None else ClientWorkspace.from_dict(stored)
+        return workspace if stored is None else _entry(workspace.workspace_id, stored)
 
     def get(self, workspace_id: str) -> ClientWorkspace | None:
         data = self._load()
         row = data.get(workspace_id)
-        return ClientWorkspace.from_dict(row) if row else None
+        return _entry(workspace_id, row) if row else None
 
     def by_name(self, name: str) -> ClientWorkspace | None:
-        for row in self._load().values():
-            if row.get("name") == name:
-                return ClientWorkspace.from_dict(row)
-        return None
+        """The entry with this name. A name is only a label, so one that several entries share picks none of them."""
+        found = [(key, row) for key, row in self._load().items() if row.get("name") == name]
+        if len(found) > 1:
+            raise ValueError("ambiguous_workspace_name")
+        return _entry(*found[0]) if found else None
 
     def list_all(self) -> list[ClientWorkspace]:
-        return [ClientWorkspace.from_dict(row) for row in self._load().values()]
+        return [_listed(key, row) for key, row in self._load().items()]
 
     def update(self, workspace: ClientWorkspace) -> ClientWorkspace:
         workspace.touch()

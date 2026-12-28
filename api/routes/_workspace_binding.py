@@ -18,7 +18,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
-from backend.identity.errors import WorkspaceAccessDenied
+from backend.identity.errors import StorageUnavailable, WorkspaceAccessDenied
 from backend.identity.http import http_exception
 from backend.identity.workspaces import WorkspaceAccess
 
@@ -48,18 +48,22 @@ def service_workspace(access: WorkspaceAccess) -> ClientWorkspace:
     """The service-layer settings (live mode, budget ceilings) of the verified workspace.
 
     Looked up by id, never by name: a name is not an identity, and another workspace's entry may allow live
-    actions. A workspace without an entry gets the dry-run defaults.
+    actions. A workspace without an entry gets the dry-run defaults. An entry that can't be read as this
+    workspace's settings is refused with 503.
     """
     from backend.workspaces.client_workspace import ClientWorkspace
     from backend.workspaces.registry import get_workspace_registry
 
     registry = get_workspace_registry()
-    return registry.get(access.workspace_id) or registry.register_if_absent(
-        ClientWorkspace(
-            workspace_id=access.workspace_id, name=access.workspace_id, workspace_type=access.workspace_type,
-            mode="client_service" if access.workspace_type == "client_service" else "internal_own_store",
+    try:
+        return registry.get(access.workspace_id) or registry.register_if_absent(
+            ClientWorkspace(
+                workspace_id=access.workspace_id, name=access.workspace_id, workspace_type=access.workspace_type,
+                mode="client_service" if access.workspace_type == "client_service" else "internal_own_store",
+            )
         )
-    )
+    except ValueError:
+        raise http_exception(StorageUnavailable()) from None
 
 
 def owned(record: Any, workspace_id: str) -> bool:
