@@ -23,6 +23,7 @@ Environment variables:
   ADOBE_IMS_URL          IMS token endpoint (default: Adobe production IMS)
 """
 import datetime
+import math
 import os
 import threading
 
@@ -100,7 +101,10 @@ def _patch_campaign(campaign_id: str, payload: dict) -> dict:
     except (KeyboardInterrupt, SystemExit):
         raise
     except Exception as exc:
-        return {"error": str(exc), "campaign_id": campaign_id}
+        result = {"error": str(exc), "campaign_id": campaign_id}
+        if getattr(exc, "response", None) is None:
+            result["outcome"] = "unknown"  # AJO did not refuse it, so it may have applied
+        return result
 
 
 def pause_campaign(campaign_id: str) -> dict:
@@ -117,8 +121,13 @@ def pause_campaign(campaign_id: str) -> dict:
     return result
 
 
-def scale_campaign(campaign_id: str, budget_multiplier: float = 1.5) -> dict:
+def scale_campaign(campaign_id: str, budget_multiplier: float = 1.5,
+                   current_budget: float | None = None) -> dict:
     """Scale up an AJO campaign's daily budget by *budget_multiplier*.
+
+    An increase needs *current_budget*, the campaign's daily budget in USD, so
+    the added dollars can pass the risk gate; without it the increase is refused.
+    The multiplier is cut to what is left of the daily spend cap.
 
     Returns a result dict with ``status``, ``campaign_id``, and
     ``budget_multiplier`` keys.  Falls back to stub when credentials absent.
@@ -135,13 +144,34 @@ def scale_campaign(campaign_id: str, budget_multiplier: float = 1.5) -> dict:
             "budget_multiplier": budget_multiplier,
         }
 
-    from backend.risk.gate import NOT_APPROVED, live_action_approved
-    if not is_cut and not live_action_approved():
-        return {"status": "blocked", "error": NOT_APPROVED, "campaign_id": campaign_id}
+    if is_cut:
+        result = _patch_campaign(
+            campaign_id, {"budgetMultiplier": round(float(budget_multiplier), 4)}
+        )
+    else:
+        from backend.risk.gate import (
+            NOT_APPROVED, check_spend, live_action_approved, record_spend, spend_lock,
+        )
 
-    result = _patch_campaign(
-        campaign_id, {"budgetMultiplier": round(float(budget_multiplier), 4)}
-    )
+        def blocked(reason: str) -> dict:
+            return {"status": "blocked", "error": reason, "campaign_id": campaign_id}
+
+        if not live_action_approved():
+            return blocked(NOT_APPROVED)
+        if (type(current_budget) not in (int, float) or not math.isfinite(current_budget)
+                or current_budget <= 0 or not math.isfinite(budget_multiplier)):
+            return blocked("budget_unknown")
+        with spend_lock:
+            gate = check_spend(current_budget * (budget_multiplier - 1))
+            if not gate["allowed"]:
+                return blocked(f"risk_gate_blocked: {gate['reason']}")
+            added = gate["adjusted_amount"]
+            # Rounded down, so rounding never adds more than the gate allowed.
+            allowed = math.floor((1 + added / current_budget) * 10_000 + 1e-6) / 10_000
+            budget_multiplier = min(budget_multiplier, allowed)
+            result = _patch_campaign(campaign_id, {"budgetMultiplier": budget_multiplier})
+            if not result.get("error") or result.get("outcome") == "unknown":
+                record_spend(added)
     result.setdefault("status", "scaled")
     result["budget_multiplier"] = budget_multiplier
     return result
