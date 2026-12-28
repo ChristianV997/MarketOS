@@ -514,3 +514,18 @@ def test_a_gate_without_platforms_approves_nothing(monkeypatch):
     monkeypatch.setattr(policy, "ads_live", lambda platforms: True)
     monkeypatch.setattr(gate, "live_action_approved", lambda: True)
     assert not policy._grant_covers(("meta",), 10.0)
+
+
+def test_live_meta_ads_need_a_page_and_a_pixel(monkeypatch):
+    from backend.integrations import meta_ads_client
+
+    monkeypatch.setenv("META_DRY_RUN", "false")
+    monkeypatch.setattr(meta_ads_client, "ACCESS_TOKEN", "fake")
+    monkeypatch.setattr(meta_ads_client, "AD_ACCOUNT_ID", "fake")
+    monkeypatch.delenv("META_PAGE_ID", raising=False)
+    monkeypatch.delenv("META_PIXEL_ID", raising=False)
+    needed = {"meta_page_id_missing", "meta_pixel_id_missing"}
+    assert needed <= set(policy.live_readiness())
+    monkeypatch.setenv("META_PAGE_ID", "111")
+    monkeypatch.setenv("META_PIXEL_ID", "222")
+    assert not needed & set(policy.live_readiness())

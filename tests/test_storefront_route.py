@@ -281,3 +281,38 @@ def test_page_prefix_follows_the_public_base_path(monkeypatch):
     assert storefront._page_prefix() == ""
     monkeypatch.setenv("PUBLIC_BASE_URL", "javascript:alert(1)")
     assert storefront._page_prefix() == ""
+
+
+def test_product_page_has_no_pixel_until_it_is_set(client, monkeypatch):
+    for value in (None, "", "12');alert(1);//"):
+        if value is None:
+            monkeypatch.delenv("META_PIXEL_ID", raising=False)
+        else:
+            monkeypatch.setenv("META_PIXEL_ID", value)
+        assert "<script" not in client.get("/s/beauty/jade-roller").text
+
+
+def test_product_page_reports_views_and_purchases_to_the_pixel(client, monkeypatch):
+    monkeypatch.setenv("META_PIXEL_ID", "222")
+    page = client.get("/s/beauty/jade-roller").text
+    assert "fbq('init','222')" in page and "fbq('track','ViewContent'" in page
+    assert "'Purchase'" not in page
+    assert '"value": 19.99, "currency": "USD"' in page
+    # Back from checkout: counted only in the tab where Buy was clicked, once.
+    monkeypatch.setenv("CHECKOUT_DRY_RUN", "false")
+    monkeypatch.setenv("STRIPE_SECRET_KEY", "sk_live_example")
+    back = client.get("/s/beauty/jade-roller?purchased=1").text
+    assert "fbq('track','Purchase'" in back and "'ViewContent'" not in back
+    assert 'if(sessionStorage.getItem("mos_buy_jade-roller")){sessionStorage.removeItem(' in back
+
+
+@pytest.mark.parametrize("dry_run, key", [(None, "sk_live_example"), ("false", "sk_test_example"), ("false", "")])
+def test_no_purchase_is_reported_when_no_money_is_taken(client, monkeypatch, dry_run, key):
+    monkeypatch.setenv("META_PIXEL_ID", "222")
+    monkeypatch.setenv("STRIPE_SECRET_KEY", key)
+    if dry_run is None:
+        monkeypatch.delenv("CHECKOUT_DRY_RUN", raising=False)
+    else:
+        monkeypatch.setenv("CHECKOUT_DRY_RUN", dry_run)
+    back = client.get("/s/beauty/jade-roller?purchased=1").text
+    assert "fbq('track','PageView')" in back and "'Purchase'" not in back

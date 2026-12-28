@@ -140,6 +140,16 @@ def live_readiness(page_url: str | None = None) -> list[str]:
         problems.append("fulfillment_status_unknown")
     if page_url is not None and not _public_https(page_url):
         problems.append("page_not_public_https")
+    try:
+        if ads_live(("meta",)):
+            from backend.integrations import meta_ads_client as meta
+            # Meta refuses an ad with no Page, and a sales ad set with no pixel.
+            if not meta.page_id():
+                problems.append("meta_page_id_missing")
+            if not meta.pixel_id():
+                problems.append("meta_pixel_id_missing")
+    except Exception:
+        problems.append("meta_status_unknown")
     return problems
 
 

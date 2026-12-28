@@ -62,6 +62,21 @@ def _live() -> bool:
     return not _is_dry_run() and FacebookAdsApi is not None
 
 
+def _numeric_setting(key: str) -> str:
+    value = str(_cfg(key) or "").strip()
+    return value if value.isascii() and value.isdigit() else ""
+
+
+def page_id() -> str:
+    """The Facebook Page the ads are published as ("" = not set)."""
+    return _numeric_setting("META_PAGE_ID")
+
+
+def pixel_id() -> str:
+    """The Meta pixel on the store page, which ad sets optimise on ("" = not set)."""
+    return _numeric_setting("META_PIXEL_ID")
+
+
 # Monotonic counter keeps dry-run IDs unique within one second
 _dry_seq = 0
 
@@ -239,28 +254,36 @@ def create_ad_set(campaign_id: str, name: str, daily_budget: float = 50.0,
     else:
         require_live_approval()
         _ensure_api()
-        obj = _call_with_guards("adsets", lambda: _account().create_ad_set(
-            params={
-                "name": name,
-                "campaign_id": campaign_id,
-                "daily_budget": int(round(daily_budget * 100)),  # Meta wants cents
-                "billing_event": "IMPRESSIONS",
-                "optimization_goal": "OFFSITE_CONVERSIONS",
-                "targeting": targeting or {"geo_locations": {"countries": ["US"]}},
-                "status": "PAUSED",
-            },
-        ), attempts=1)
+        params = {
+            "name": name,
+            "campaign_id": campaign_id,
+            "daily_budget": int(round(daily_budget * 100)),  # Meta wants cents
+            "billing_event": "IMPRESSIONS",
+            "optimization_goal": "OFFSITE_CONVERSIONS",
+            "targeting": targeting or {"geo_locations": {"countries": ["US"]}},
+            "status": "PAUSED",
+        }
+        if pixel_id():  # what a website conversion is measured by
+            params["promoted_object"] = {"pixel_id": pixel_id(), "custom_event_type": "PURCHASE"}
+        obj = _call_with_guards("adsets", lambda: _account().create_ad_set(params=params), attempts=1)
         asid = str(obj["id"])
     _log.info("meta_adset_created id=%s", asid)
     return asid
 
 
 def _creative_params(ad: dict) -> dict:
-    return {
-        "title": ad.get("headline", "")[:40],
-        "body": ad.get("body", "")[:280],
-        "object_url": ad.get("link_url", ""),
-    }
+    headline = ad.get("headline", "")[:40]
+    body = ad.get("body", "")[:280]
+    link = ad.get("link_url", "")
+    if not page_id():
+        return {"title": headline, "body": body, "object_url": link}
+    link_data = {"link": link, "name": headline, "message": body,
+                 "call_to_action": {"type": "SHOP_NOW", "value": {"link": link}}}
+    image = os.getenv("META_AD_IMAGE_URL", "").strip()
+    if image.startswith("https://"):
+        link_data["picture"] = image
+    return {"name": ad.get("name") or headline,
+            "object_story_spec": {"page_id": page_id(), "link_data": link_data}}
 
 
 def _ad_params(ad_set_id: str, name: str, creative_id: str) -> dict:
