@@ -5,7 +5,9 @@ Service Delivery deployment dry-run and release smoke validation.
 from __future__ import annotations
 
 import json
+import socket
 import sys
+import threading
 from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
@@ -606,3 +608,31 @@ def test_only_a_sign_in_refusal_excuses_a_503(body, status):
 
     with patch("backend.deployment.service_delivery_smoke.urllib_request.build_opener", return_value=Opener()):
         assert probe_service_delivery_workbench(base_url="http://127.0.0.1:3000")["status"] == status
+
+
+_HEAD = b"HTTP/1.1 %s X\r\nContent-Type: application/json\r\n"
+_CUT = b'Transfer-Encoding: chunked\r\n\r\n40\r\n{"deta'
+_DEEP = b"Content-Length: 60000\r\n\r\n" + b"[" * 60000
+
+
+@pytest.mark.parametrize("reply, reason", [
+    (_HEAD % b"503" + _CUT, "http_error_503"),
+    (_HEAD % b"200" + _CUT, "malformed_http_response"),
+    (b"garbage\r\n\r\n", "malformed_http_response"),
+    (_HEAD % b"200" + b"Content-Length: 2\r\n\r\n\xff\xfe", "invalid_json_endpoint_response"),
+    (_HEAD % b"200" + _DEEP, "invalid_json_endpoint_response"),
+    (_HEAD % b"503" + _DEEP, "http_error_503"),
+], ids=["503-cut-short", "200-cut-short", "bad-status-line", "not-utf8", "200-deep-json", "503-deep-json"])
+def test_a_malformed_reply_fails_the_probe_instead_of_crashing_it(reply, reason):
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        def serve():
+            connection, _ = server.accept()
+            with connection:
+                connection.recv(65536)
+                connection.sendall(reply)
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        result = probe_service_delivery_workbench(f"http://127.0.0.1:{server.getsockname()[1]}")
+        thread.join(timeout=5)
+    assert (result["status"], result["reason"]) == ("failed", reason)
