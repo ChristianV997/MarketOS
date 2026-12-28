@@ -4,6 +4,7 @@ import {
   useCampaignOverride, useTikTokLaunch,
 } from "@/lib/api";
 import { describeActionFailure } from "@/lib/apiRequest";
+import { confirmCampaignAction } from "@/lib/confirmCampaignAction";
 import { cn, fmt, fmtK } from "@/lib/utils";
 import { Rocket, Globe, CreditCard, ChevronDown } from "lucide-react";
 
@@ -69,7 +70,7 @@ export default function Campaigns() {
             className="px-2 py-1.5 text-xs bg-white/[0.04] border border-white/[0.08] rounded-lg text-zinc-200"
           />
           <button
-            onClick={() => tikTokLaunch.mutate(launchProduct.trim())}
+            onClick={() => confirmCampaignAction("launch", launchProduct.trim(), () => tikTokLaunch.mutate(launchProduct.trim()))}
             disabled={tikTokLaunch.isPending || !launchProduct.trim()}
             className="flex items-center gap-1.5 px-3 py-1.5 text-xs bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg transition-colors disabled:opacity-50"
           >
@@ -148,7 +149,7 @@ export default function Campaigns() {
                               <button
                                 key={action}
                                 onClick={() => {
-                                  override.mutate({ id, action });
+                                  confirmCampaignAction(action, id, () => override.mutate({ id, action }));
                                   setOverrideMenu(null);
                                 }}
                                 className={cn(
