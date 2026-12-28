@@ -1,6 +1,8 @@
 """api.routes.agents_risk — agent hierarchy performance panel + global risk engine controls."""
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, Depends, Request
 
 from agents.arbitration import arbitrate
@@ -8,6 +10,8 @@ from backend import api as _core
 from backend.identity.operator_gates import runtime_control_gate
 from backend.identity.workspaces import WorkspaceAccess
 from api.routes.event_access import event_read_gate
+
+_log = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -96,13 +100,26 @@ def activate_kill_switch(
     _access: WorkspaceAccess = Depends(runtime_control_gate),
     body_reason: str | None = Depends(_body_reason),
 ):
-    """Activate the global kill-switch — halts all new spend immediately.
+    """Activate the global kill-switch — halts all new spend immediately, then
+    pauses the ad campaigns already running.
 
-    ``reason`` comes from the query string or else a JSON body.
+    ``reason`` comes from the query string or else a JSON body. ``campaigns``
+    is present when any were running: a campaign listed under ``failed`` may
+    still be spending, so pause it on the ad platform or activate again.
     """
     reason = reason if reason is not None else body_reason or "manual"
     _core._global_risk_engine.activate_kill_switch(reason=reason)
-    return {"kill_switch_active": True, "reason": reason}
+    result = {"kill_switch_active": True, "reason": reason}
+    # The halt is already in force, whatever happens to the pauses.
+    try:
+        from backend.optimization import campaign_ranking
+        campaigns = campaign_ranking.pause_running_campaigns(f"kill switch: {reason}")
+        if any(campaigns.values()):
+            result["campaigns"] = campaigns
+    except Exception as exc:
+        _log.error("kill_switch_pause_failed error_type=%s", type(exc).__name__)
+        result["campaigns"] = {"error": "pause_failed"}
+    return result
 
 
 @router.post("/risk/killswitch/deactivate")

@@ -364,6 +364,7 @@ def _run_budget_scaling() -> dict[str, Any]:
     Kills and cuts are applied and mirrored onto the in-memory campaign
     artifacts, so spend proration uses the reduced budgets. Increases are held
     for review, and a budget that was refused or failed is never mirrored.
+    Runs in every phase: a first campaign loses money long before SCALE.
     """
     from backend.optimization.budget_scaling import (
         apply_scaling_decisions, compute_scaling_decisions)
@@ -376,6 +377,9 @@ def _run_budget_scaling() -> dict[str, Any]:
             # A budget the platform did not accept is not the campaign's budget.
             if artifact is not None and d["campaign_id"] not in refused:
                 artifact.budget = d["new_budget"]
+    _alert_unpaused_kills(decisions, refused)
+    from backend.optimization.campaign_ranking import alert_unread_spend
+    alert_unread_spend()
     kills = sum(1 for d in decisions if d["action"] == "kill")
     ups   = sum(1 for d in decisions if d["action"] == "scale_up")
     if decisions:
@@ -384,6 +388,40 @@ def _run_budget_scaling() -> dict[str, Any]:
     return {"status": "ok", "decisions": len(decisions),
             "scale_up": ups, "kills": kills,
             "budget_change": result.get("budget_change", 0.0)}
+
+
+def _alert_unpaused_kills(decisions: list[dict], refused: set) -> None:
+    """A campaign the stop-loss gave up on but could not pause keeps spending."""
+    from backend.optimization import budget_actuator, campaign_ranking
+    running = campaign_ranking.running_campaigns()
+    unpaused = [d["campaign_id"] for d in decisions
+                if d.get("action") == "kill" and d.get("campaign_id") in running
+                and (not budget_actuator.live() or d["campaign_id"] in refused)]
+    if unpaused:
+        campaign_ranking._alert(f"stop-loss could not pause campaign(s) {', '.join(unpaused)}; "
+                                "pause them on the ad platform"
+                                + ("" if budget_actuator.live() else " (BUDGET_APPLY_LIVE is not true)"))
+
+
+_kill_switch_pause_limiter = RateLimiter(interval_s=float(os.getenv("KILL_SWITCH_PAUSE_INTERVAL_S", "60")))
+
+
+@worker_safe(rate_limiter=_kill_switch_pause_limiter)
+def _pause_ads_while_halted() -> dict[str, Any]:
+    """While the kill switch is on, however it was turned on (the API, the
+    KILL_SWITCH file or the environment), pause every running campaign."""
+    from core.risk.global_risk_engine import global_risk_engine
+    if not global_risk_engine.kill_switch_active:
+        return {"status": "skipped", "reason": "kill_switch_off"}
+    from backend.optimization import campaign_ranking
+    try:
+        outcome = campaign_ranking.pause_running_campaigns("kill switch")
+    except Exception as exc:
+        # The campaigns could not even be listed: ads may still be spending.
+        campaign_ranking._alert("the kill switch is on but the running campaigns could not be paused "
+                                f"({type(exc).__name__}); pause them on the ad platforms")
+        raise
+    return {"status": "ok", "paused": len(outcome["paused"]), "failed": len(outcome["failed"])}
 
 
 _ALERTING_MIN_INTERVAL_S = float(os.getenv("ALERTING_MIN_INTERVAL_S", "600"))
@@ -1181,14 +1219,15 @@ _PHASE_WORKERS: dict[Phase, list[Any]] = {
     # RESEARCH: discover signals + warm simulation; ingest first metrics
     Phase.RESEARCH:  [_run_simulation, _run_signal_ingestion, _run_signal_ingestion,
                       _run_execution_cycle, _run_fulfillment,
-                      _run_metrics_ingestion, _run_alerting,
+                      _run_metrics_ingestion, _run_budget_scaling, _run_alerting,
                       _run_sleep_consolidation, _run_obsidian_sync],
     # → organic posting → dropship cycle (rate-limited internally)
     Phase.EXPLORE:   [_run_simulation, _run_signal_ingestion, _run_commerce_cycle,
                       _run_execution_cycle, _run_execution_cycle, _run_feedback_collection,
                       _run_content_generation, _run_organic_posting,
                       _run_engagement_ingestion, _run_dropship_pipeline,
-                      _run_fulfillment, _run_metrics_ingestion, _run_alerting,
+                      _run_fulfillment, _run_metrics_ingestion,
+                      _run_budget_scaling, _run_alerting,
                       _run_sleep_consolidation, _run_obsidian_sync],
     # VALIDATE: execution + feedback × 2 + organic validation + inventory
     # Sleep consolidation runs in every phase: an orchestrated API leaves it to us.
@@ -1196,7 +1235,7 @@ _PHASE_WORKERS: dict[Phase, list[Any]] = {
                       _run_feedback_collection, _run_feedback_collection,
                       _run_content_generation, _run_organic_posting,
                       _run_engagement_ingestion, _run_inventory_sync,
-                      _run_fulfillment, _run_metrics_ingestion,
+                      _run_fulfillment, _run_metrics_ingestion, _run_budget_scaling,
                       _run_alerting, _run_sleep_consolidation, _run_obsidian_sync],
     # SCALE: execute + feedback + launch playbooks + scale winners + ingest metrics
     Phase.SCALE:     [_run_signal_ingestion, _run_commerce_cycle, _run_execution_cycle,
@@ -1360,6 +1399,7 @@ def run() -> None:
             except Exception:
                 pass
 
+            _pause_ads_while_halted()  # first, so a stop does not wait for the workers
             for worker_fn in _PHASE_WORKERS.get(phase, []):
                 result = _with_retry(worker_fn)
                 _record_worker(worker_fn.__name__)

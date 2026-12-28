@@ -185,6 +185,7 @@ class TestActuation:
         policy.record_launch("Mug", [{"campaign_id": "t1", "platform": "tiktok",
                                       "budget": 10.0}], dry_run=False)
         paused, scaled = [], []
+        monkeypatch.setattr("backend.integrations.tiktok_ads._DRY_RUN", False)  # a real pause
         monkeypatch.setattr("backend.integrations.tiktok_ads.pause_campaign",
                             lambda cid: paused.append(cid) or True)
         monkeypatch.setattr("backend.integrations.tiktok_ads.scale_budget",

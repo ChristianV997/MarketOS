@@ -90,6 +90,10 @@ def apply_decision(decision: dict[str, Any], adgroup_id: str = "") -> dict[str, 
 def _pause(platform: str, campaign_id: str) -> bool:
     if platform == "tiktok":
         from backend.integrations import tiktok_ads
+        # In dry-run the client answers without asking TikTok, so a campaign without a dry-run id may still be spending.
+        if tiktok_ads._DRY_RUN and not str(campaign_id).startswith("dry"):
+            _log.error("tiktok_pause_not_sent campaign=%s reason=tiktok_dry_run", campaign_id)
+            return False
         return tiktok_ads.pause_campaign(campaign_id)
     from backend.integrations import meta_ads_client as meta
     return meta.pause_campaign(campaign_id)
