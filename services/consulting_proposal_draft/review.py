@@ -20,7 +20,9 @@ from evaluation.companyos.approval_ledger import make_request
 from evaluation.secret_markers import contains_secret_shaped
 from evaluation.trustos.client_workspace_isolation import check_workspace_leakage
 
-EXPORT_SCHEMA = "consulting-proposal-client-export-v1"
+from .findings import proposed_fee
+
+EXPORT_SCHEMA = "consulting-proposal-client-export-v2"
 APPROVE, REJECT = "approve_for_export", "reject"
 DECISIONS = (APPROVE, REJECT)
 NOTICE = "Planning draft. Not a quote, contract, invoice, launch approval, or authority to do work."
@@ -53,10 +55,14 @@ def _has_secret(value: Any) -> bool:
     return isinstance(value, str) and contains_secret_shaped(value)
 
 
-def review_digest(request: Mapping[str, Any], draft: Mapping[str, Any], research: Mapping[str, Any] | None) -> str:
-    """Identifies what a reviewer saw. The research run ID is left out because it changes every day."""
+def review_digest(request: Mapping[str, Any], draft: Mapping[str, Any], research: Mapping[str, Any] | None,
+                  document: Mapping[str, Any]) -> str:
+    """Identifies what a reviewer saw, including every word of the client document.
+
+    The research run ID is left out because it changes every day.
+    """
     seen = {key: value for key, value in (research or {}).items() if key != "run_id"}
-    return _digest([request, draft["fingerprint"], seen])
+    return _digest([request, draft["fingerprint"], seen, document])
 
 
 def save_request(store: ArtifactStore, request: Mapping[str, Any], *, research_workspace_id: str | None,
@@ -135,7 +141,27 @@ def delivery_state(proposal_id: str) -> dict[str, Any]:
             "status": request.status, "external_action_performed": request.external_action_performed}
 
 
-def build_client_export(proposal_id: str, draft: Mapping[str, Any], *, evidence_modes: list[str], store: ArtifactStore,
+def client_document(proposal_id: str, workspace_id: str, request: Mapping[str, Any], draft: Mapping[str, Any], *,
+                    evidence_modes: list[str], findings: Mapping[str, Any] | None) -> dict[str, Any]:
+    """What the client would receive. Unchecked: only ``build_client_export`` lets it out."""
+    scope = draft["scope"]
+    return {
+        "schema": EXPORT_SCHEMA,
+        "workspace_id": workspace_id,
+        "proposal_id": proposal_id,
+        "notice": NOTICE,
+        "scope": scope["text"],
+        "inclusions": scope["inclusions"],
+        "exclusions": scope["exclusions"],
+        "assumptions": scope["assumptions"],
+        "price": proposed_fee(request),
+        "research_evidence_modes": evidence_modes,
+        "research": findings,
+        "client_export": draft["client_export"],
+    }
+
+
+def build_client_export(draft: Mapping[str, Any], document: Mapping[str, Any], *, store: ArtifactStore,
                         registry: WorkspaceRegistry, private_ids: tuple[str, ...]) -> dict[str, Any]:
     """The client's document. Refused unless the draft is ready and every field passes the TrustOS boundary.
 
@@ -143,24 +169,17 @@ def build_client_export(proposal_id: str, draft: Mapping[str, Any], *, evidence_
     """
     if draft["status"] != "draft_ready" or draft["blockers"] or not draft["client_export"]:
         raise ProposalReviewError("proposal_not_ready", draft["blockers"])
-    scope = draft["scope"]
-    document = {
-        "schema": EXPORT_SCHEMA,
-        "workspace_id": store.workspace.workspace_id,
-        "proposal_id": proposal_id,
-        "notice": NOTICE,
-        "scope": scope["text"],
-        "inclusions": scope["inclusions"],
-        "exclusions": scope["exclusions"],
-        "assumptions": scope["assumptions"],
-        "research_evidence_modes": evidence_modes,
-        "client_export": draft["client_export"],
-    }
-    text = json.dumps(document, ensure_ascii=False).casefold()
-    if (_has_secret(document) or any(item.casefold() in text for item in private_ids)
-            or check_workspace_leakage(document, client_safe=True, current_workspace_id=store.workspace.workspace_id,
-                                       registry=registry)):
-        raise ProposalReviewError("proposal_not_client_safe")
+
+    def unsafe(value: Any) -> bool:
+        text = json.dumps(value, ensure_ascii=False).casefold()
+        return bool(_has_secret(value) or any(item.casefold() in text for item in private_ids)
+                    or check_workspace_leakage({"document": value}, client_safe=True,
+                                               current_workspace_id=store.workspace.workspace_id, registry=registry))
+
+    if unsafe(document):
+        # Says whether to fix the wording of the request or the stored evidence.
+        blockers = ["research_findings_not_client_safe"] if unsafe(document["research"]) else []
+        raise ProposalReviewError("proposal_not_client_safe", blockers)
     return {**document, "document_sha256": _digest(document)}
 
 

@@ -25,6 +25,7 @@ from services.consulting_proposal_draft.review import (
     DECISIONS,
     ProposalReviewError,
     build_client_export,
+    client_document,
     delivery_state,
     load_request,
     load_reviews,
@@ -33,7 +34,14 @@ from services.consulting_proposal_draft.review import (
     review_state,
     save_request,
 )
-from services.market_research.evidence_store import MAX_BYTES, MarketEvidenceStore, get_market_evidence_store, storable
+from services.consulting_proposal_draft.findings import research_findings
+from services.market_research.evidence_store import (
+    MAX_BYTES,
+    MarketEvidenceStore,
+    StoredEvidence,
+    get_market_evidence_store,
+    storable,
+)
 from services.market_research.opportunity import review_stored_opportunity
 from services.market_research.snapshot import report_from_evidence
 
@@ -94,17 +102,20 @@ def _split_subject(payload: Any) -> tuple[dict[str, str], dict[str, Any]]:
     return _selectors({key: value for key, value in payload.items() if key != "economics"}), economics
 
 
-def _review(access: WorkspaceAccess, store: MarketEvidenceStore, subject: Any) -> dict[str, Any]:
+def _review(access: WorkspaceAccess, store: MarketEvidenceStore, subject: Any,
+            now: datetime | None = None) -> tuple[dict[str, Any], StoredEvidence]:
+    """The review and the very evidence it was made from."""
     from backend.commerce.owner_opportunity_read_model import OwnerOpportunityReadModelError
     from backend.workspaces.registry import get_workspace_registry
 
     selectors, economics = _split_subject(subject)
-    now = datetime.now(timezone.utc)
+    now = now or datetime.now(timezone.utc)
     try:
+        stored = store.resolve(access, selectors, now=now)
         return review_stored_opportunity(
-            store.resolve(access, selectors, now=now), workspace=service_workspace(access),
+            stored, workspace=service_workspace(access),
             registry=get_workspace_registry(), now=now, economics=economics,
-        )
+        ), stored
     except LookupError as exc:
         raise HTTPException(404, "review_unavailable") from exc
     except OwnerOpportunityReadModelError as exc:
@@ -138,7 +149,7 @@ def consulting_opportunity(
     if (request.query_params or "x-marketos-workspace" in request.headers or _too_deep(payload)
             or payload.pop("request_version", None) != "stored-opportunity-review-request-v1"):
         raise _invalid()
-    return _json(_review(access, store, payload))
+    return _json(_review(access, store, payload)[0])
 
 
 def _proposal_request(request: Request, payload: Any, client: WorkspaceAccess) -> dict[str, Any]:
@@ -161,16 +172,17 @@ def _proposal_request(request: Request, payload: Any, client: WorkspaceAccess) -
 
 
 def _proposal(payload: Mapping[str, Any], client: WorkspaceAccess, owner: WorkspaceAccess,
-              store: MarketEvidenceStore) -> tuple[dict[str, Any], dict[str, Any] | None]:
-    """The draft for a checked request and what the stored research behind it still needs."""
+              store: MarketEvidenceStore) -> tuple[dict[str, Any], dict[str, Any] | None, dict[str, Any] | None]:
+    """The draft for a checked request, what its stored research still needs, and what a client may read of it."""
     from backend.organization.report_registry import get_report_registry
     from backend.workspaces.registry import get_workspace_registry
     from services.consulting_proposal_draft import ConsultingProposalDraftError, build_consulting_proposal_draft
 
-    subject, research = payload.get("research"), None
+    subject, research, findings = payload.get("research"), None, None
     unknowns = payload.get("missing_information") or []
     if subject is not None:
-        review = _review(owner, store, subject)
+        now = datetime.now(timezone.utc)
+        review, stored = _review(owner, store, subject, now)
         found = review["operator_view"]["opportunities"][0]
         gaps = list(dict.fromkeys([*found["evidence_gaps"], *found["blockers"]]))
         if found["readiness"] != "ready" or review["client_view"]["status"] != "requires_review":
@@ -179,6 +191,13 @@ def _proposal(payload: Mapping[str, Any], client: WorkspaceAccess, owner: Worksp
         research = {key: found[key] for key in ("candidate_id", "readiness", "recommendation")}
         research |= {"run_id": review["operator_view"]["run_id"], "open_items": gaps,
                      "evidence_versions": review["evidence_versions"]}
+        try:
+            findings = research_findings(
+                report_from_evidence(owner.workspace_id, stored, now=now),
+                marketplace=stored.pillars.get("marketplace_report"), economics_view=found["economics"],
+                stated_economics=subject.get("economics") or {})
+        except _UNAVAILABLE as exc:
+            raise HTTPException(503, "proposal_unavailable") from exc
     economics = {**(payload.get("economics") or {}), "evidence_mode": "manual"}
     artifacts = _artifacts(client)
     body = {key: value for key, value in payload.items() if key != "research"}
@@ -194,7 +213,7 @@ def _proposal(payload: Mapping[str, Any], client: WorkspaceAccess, owner: Worksp
         raise HTTPException(422, {"code": "proposal_rejected", "reason": reason}) from None
     except _UNAVAILABLE as exc:
         raise HTTPException(503, "proposal_unavailable") from exc
-    return draft, research
+    return draft, research, findings
 
 
 def _artifacts(client: WorkspaceAccess) -> ArtifactStore:
@@ -217,7 +236,7 @@ def consulting_proposal_draft(
     ``research`` names a subject in the operator's own evidence store. Its open gaps and blockers become
     unknowns of the draft, so a draft can't be ready while the research behind it is not.
     """
-    draft, research = _proposal(_proposal_request(request, payload, client), client, owner, store)
+    draft, research, _ = _proposal(_proposal_request(request, payload, client), client, owner, store)
     return _json({"draft": draft, "research": research, "review": {"status": "requires_review", "human_approved": False}})
 
 
@@ -237,27 +256,35 @@ def _saved_proposal(request: Request, proposal_id: str, client: WorkspaceAccess,
     # Research belongs to one operator workspace; another one's evidence must not stand in for it.
     if saved["research_workspace_id"] not in (None, owner.workspace_id):
         raise HTTPException(404, "proposal_not_found")
-    draft, research = _proposal(saved["request"], client, owner, store)
-    return {"saved": saved, "reviews": reviews, "draft": draft, "research": research,
-            "digest": review_digest(saved["request"], draft, research)}
+    draft, research, findings = _proposal(saved["request"], client, owner, store)
+    versions = (research or {}).get("evidence_versions", ())
+    document = client_document(
+        proposal_id, client.workspace_id, saved["request"], draft, findings=findings,
+        evidence_modes=sorted({item["evidence_mode"] for item in versions}))
+    return {"saved": saved, "reviews": reviews, "draft": draft, "research": research, "document": document,
+            "digest": review_digest(saved["request"], draft, research, document)}
 
 
-def _proposal_view(proposal_id: str, found: Mapping[str, Any], reviews: list[dict[str, Any]]) -> Response:
+def _proposal_view(proposal_id: str, found: Mapping[str, Any], reviews: list[dict[str, Any]],
+                   client: WorkspaceAccess, owner: WorkspaceAccess) -> Response:
+    try:
+        preview = _client_export(found, client, owner)
+    except HTTPException:  # not ready or not client safe: there is no document to show
+        preview = None
     return _json({
         "schema": "consulting-proposal-v1", "proposal_id": proposal_id, "review_digest": found["digest"],
-        "draft": found["draft"], "research": found["research"], "review": review_state(reviews, found["digest"]),
-        "delivery": delivery_state(proposal_id),
+        "draft": found["draft"], "research": found["research"], "client_document": preview,
+        "review": review_state(reviews, found["digest"]), "delivery": delivery_state(proposal_id),
     })
 
 
-def _client_export(proposal_id: str, found: Mapping[str, Any], client: WorkspaceAccess, owner: WorkspaceAccess) -> dict[str, Any]:
+def _client_export(found: Mapping[str, Any], client: WorkspaceAccess, owner: WorkspaceAccess) -> dict[str, Any]:
     from backend.workspaces.registry import get_workspace_registry
 
-    versions = (found["research"] or {}).get("evidence_versions", ())
     try:
         return build_client_export(
-            proposal_id, found["draft"], evidence_modes=sorted({item["evidence_mode"] for item in versions}),
-            store=_artifacts(client), registry=get_workspace_registry(), private_ids=(owner.workspace_id,))
+            found["draft"], found["document"], store=_artifacts(client), registry=get_workspace_registry(),
+            private_ids=(owner.workspace_id,))
     except ProposalReviewError as exc:
         raise HTTPException(409, {"code": exc.code, "blockers": exc.blockers}) from None
 
@@ -288,7 +315,7 @@ def save_consulting_proposal(
     except _UNAVAILABLE as exc:
         raise HTTPException(503, "proposal_unavailable") from exc
     found = _saved_proposal(request, proposal_id, client, owner, store)
-    return _proposal_view(proposal_id, found, found["reviews"])
+    return _proposal_view(proposal_id, found, found["reviews"], client, owner)
 
 
 @router.get("/api/consulting-research/proposals/{proposal_id}")
@@ -301,7 +328,7 @@ def read_consulting_proposal(
 ):
     """The proposal rebuilt from current evidence, with its review state."""
     found = _saved_proposal(request, proposal_id, client, owner, store)
-    return _proposal_view(proposal_id, found, found["reviews"])
+    return _proposal_view(proposal_id, found, found["reviews"], client, owner)
 
 
 @router.post("/api/consulting-research/proposals/{proposal_id}/review")
@@ -322,7 +349,7 @@ def review_consulting_proposal(
     if payload["review_digest"] != found["digest"]:
         raise HTTPException(409, {"code": "proposal_changed", "blockers": []})
     if payload["decision"] == APPROVE:
-        _client_export(proposal_id, found, client, owner)  # only something that can be exported can be approved
+        _client_export(found, client, owner)  # only something that can be exported can be approved
     try:
         reviews = record_review(
             _artifacts(client), proposal_id, decision=payload["decision"], digest=found["digest"],
@@ -332,7 +359,7 @@ def review_consulting_proposal(
         raise HTTPException(409, {"code": exc.code, "blockers": exc.blockers}) from None
     except _UNAVAILABLE as exc:
         raise HTTPException(503, "proposal_unavailable") from exc
-    return _proposal_view(proposal_id, found, reviews)
+    return _proposal_view(proposal_id, found, reviews, client, owner)
 
 
 @router.get("/api/consulting-research/proposals/{proposal_id}/export")
@@ -348,7 +375,7 @@ def export_consulting_proposal(
     state = review_state(found["reviews"], found["digest"])
     if not state["human_approved"]:
         raise HTTPException(409, {"code": _NOT_EXPORTABLE[state["status"]], "blockers": found["draft"]["blockers"]})
-    return _json(_client_export(proposal_id, found, client, owner))
+    return _json(_client_export(found, client, owner))
 
 
 @router.post("/api/consulting-research/report")

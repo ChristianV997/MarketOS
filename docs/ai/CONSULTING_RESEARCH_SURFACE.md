@@ -47,7 +47,7 @@ Every call needs the operator's bearer token and `X-MarketOS-Workspace: <client 
 | `POST /api/consulting-research/proposals` | exactly the `proposal-draft` body, `consulting-proposal-draft-request-v1` | `consulting-proposal-v1` |
 | `GET /api/consulting-research/proposals/{proposal_id}` | none | `consulting-proposal-v1` |
 | `POST /api/consulting-research/proposals/{proposal_id}/review` | `{"request_version": "consulting-proposal-review-request-v1", "review_digest": "...", "decision": "approve_for_export"}` or `"reject"`; no other field | `consulting-proposal-v1` |
-| `GET /api/consulting-research/proposals/{proposal_id}/export` | none | `consulting-proposal-client-export-v1` |
+| `GET /api/consulting-research/proposals/{proposal_id}/export` | none | `consulting-proposal-client-export-v2` |
 
 `consulting-proposal-v1`:
 
@@ -58,6 +58,7 @@ Every call needs the operator's bearer token and `X-MarketOS-Workspace: <client 
   "review_digest": "<sha256>",                    // send back the one the person read
   "draft": { },                                   // as in the proposal-draft response; its authority flags stay false
   "research": { },                                // as in the proposal-draft response, or null
+  "client_document": { },                         // exactly what export would return; null while it can't be exported
   "review": { "status": "requires_review | approved_for_export | rejected | outdated", "human_approved": false,
               "reviewed_at": "...", "reviewed_by_submitter": true },  // last two only when approved or rejected
   "delivery": { "authority": "evaluation.companyos.approval_ledger", "request_type": "customer_message",
@@ -65,7 +66,34 @@ Every call needs the operator's bearer token and `X-MarketOS-Workspace: <client 
 }
 ```
 
-`consulting-proposal-client-export-v1` is the only one of these that may go to a client: `schema`, `workspace_id`, `proposal_id`, `notice`, `scope`, `inclusions`, `exclusions`, `assumptions`, `research_evidence_modes` (for example `["manual"]`; show it, because manual evidence is not live proof), `client_export` (the TrustOS envelope) and `document_sha256`. It holds no research findings, costs or price.
+`consulting-proposal-client-export-v2` is the only one of these that may go to a client. A screen must show `client_document` to the reviewer before asking for approval.
+
+| Field | Source |
+|---|---|
+| `schema`, `notice` | fixed text |
+| `workspace_id` | the verified client workspace |
+| `proposal_id` | the saved request |
+| `scope`, `inclusions`, `exclusions`, `assumptions` | the draft: the operator's scope and the offer catalog |
+| `price` | `economics.package_price` (or `service_fee`) of the saved request, with its own currency or `pricing_currency`: `{"status": "stated", "amount", "currency", "basis"}`. Otherwise `{"status": "unknown"}`. A catalog planning band is never shown |
+| `research_evidence_modes` | stored modes, for example `["manual"]`; show it, because manual evidence is not live proof |
+| `research` | `null` without a research subject, else the fields below |
+| `client_export` | the draft's TrustOS envelope |
+| `document_sha256` | hash of the other fields |
+
+| `research` field | Source |
+|---|---|
+| `basis` | fixed text |
+| `evidence[]`: `area`, `evidence_label` (`manual`, `fixture`, `live`, `derived`, `unknown`), `status`, `observed_on` | the market research report over the stored evidence |
+| `assessment`: `marketplace_opportunity`, `supplier_feasibility`, `consumer_attention`, `market_saturation` | the stored scores, `"unknown"` when the evidence carries none |
+| `assessment`: `recommendation`, `combined_score`, `evidence_grade` | canonical opportunity synthesis; all `"unknown"` unless all three scores are stored |
+| `risks`, `conflicting_fields` | the report's codes |
+| `customer_pain_points`, `customer_objections` | stored consumer wording, unchanged, at most 10 each; entries over 240 characters are left out |
+| `marketplace_price_range` | lowest and highest stored listing price, `"unknown"` unless those listings name one currency |
+| `unit_economics`: `status`, `basis`, `currency`, `unit_price`, `unknown_costs`, `scenarios.{downside,base,upside}` with `net_sales_per_unit`, `contribution_before_acquisition`, `contribution_after_acquisition`, `break_even_roas` | the operator's stated costs through the Decimal economics kernel. If any cost is unknown, `status` is `incomplete` and every result is `"unknown"` |
+
+Numbers are decimal strings. The document leaves out IDs, digests, source references, supplier and seller names, operator summaries and notes, the product query, single product cost amounts and the consultant's delivery costs.
+
+An unstated `tax_rate` (for a price that does not include tax) or `duty_rate` is listed in `unknown_costs`. The operator-only review from `/opportunity` still counts them as zero when the subject has a geography; send `"0"` when the rate really is zero.
 
 | Status | `detail` | Meaning |
 |---|---|---|
@@ -73,16 +101,16 @@ Every call needs the operator's bearer token and `X-MarketOS-Workspace: <client 
 | 404 | `"proposal_not_found"` | unknown ID, or not this operator's |
 | 404 | `"review_unavailable"` | the evidence behind it is gone, expired or matches more than one subject |
 | 409 | `{"code": "proposal_not_ready", "blockers"}` | approving a draft that is not `draft_ready` |
-| 409 | `{"code": "proposal_not_client_safe", "blockers"}` | the export boundary refuses the wording |
+| 409 | `{"code": "proposal_not_client_safe", "blockers"}` | the export boundary refuses the wording; `research_findings_not_client_safe` points at the stored evidence |
 | 409 | `{"code": "proposal_changed", "blockers"}` | the draft is not the one reviewed; read it again and review it again |
 | 409 | `{"code": "proposal_not_reviewed" or "proposal_review_rejected", "blockers"}` | export without a current approval |
 | 409 | `{"code": "proposal_already_rejected", "blockers"}` | a rejected draft needs a change before it can be approved |
 | 422 | `"invalid_research_request"` or `{"code", "reason"}` | malformed request |
 | 503 | `"proposal_unavailable"`, `"review_unavailable"` or `{"code"}` | storage or sign-in unavailable |
 
-* A draft is rebuilt from current evidence on every call. New evidence, evidence that turned stale, or a changed linked report makes an approval `outdated`.
+* A draft and its client document are rebuilt from current evidence on every call. New evidence, evidence that turned stale, a changed linked report or any change to the document's content makes an approval `outdated`.
 * An approval can be withdrawn with `reject`. The submitter may approve their own proposal; `reviewed_by_submitter` says so.
-* Approval covers the wording only. It is not a quote, contract, invoice or authority to work, and nothing is sent.
+* Approval covers the document's content only. It is not a quote, contract, invoice or authority to work, and nothing is sent.
 * Requests and reviews are files in the client workspace's artifact folder under `MARKETOS_STATE_DIR`, with the reviewer's identity. That directory must survive restarts and be shared by all API processes.
 
 ## Evidence
