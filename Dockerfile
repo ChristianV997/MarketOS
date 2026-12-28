@@ -24,8 +24,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && groupadd --system --gid 10001 marketos \
     && useradd --system --uid 10001 --gid marketos --home-dir /app --shell /usr/sbin/nologin marketos
 
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+COPY requirements.txt constraints-py312.txt ./
+RUN pip install --no-cache-dir -r requirements.txt -c constraints-py312.txt
 
 COPY . .
 # The writable directories exist before chown so a new volume mounted on one starts
