@@ -640,7 +640,8 @@ _PUBLIC_CAMPAIGN_KEYS = ("campaign_id", "platform", "status", "budget")
 
 
 def _public_approval(result: Mapping[str, Any]) -> dict[str, Any]:
-    """What the approve route returns: status codes and campaign ids only.
+    """What the approve route returns: status codes, campaign ids and
+    the store page's address only.
 
     The launch result can hold provider and exception messages; those stay
     in the logs and never reach the response."""
@@ -654,6 +655,7 @@ def _public_approval(result: Mapping[str, Any]) -> dict[str, Any]:
         out["launch"] = {
             "product": launch.get("product", ""),
             "launch_status": launch.get("launch_status", ""),
+            "page_url": launch.get("page_url", ""),
             "campaigns": [{k: c.get(k) for k in _PUBLIC_CAMPAIGN_KEYS if k in c}
                           for c in launch.get("campaigns", []) or []
                           if isinstance(c, Mapping)],

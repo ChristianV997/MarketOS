@@ -388,6 +388,7 @@ class TestPickRoute:
         approved = operator.post(f"/api/dropship/proposals/{picked['proposal']['id']}/approve").json()
         assert approved["status"] == "ok"
         assert approved["launch"]["campaigns"][0]["campaign_id"].startswith("dry")
+        assert "/s/" in approved["launch"]["page_url"]
 
     def test_live_pick_reports_what_is_not_ready(self, monkeypatch, operator, meta_live):
         launched = meta_live()

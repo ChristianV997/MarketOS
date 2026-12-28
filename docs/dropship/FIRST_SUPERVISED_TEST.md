@@ -4,29 +4,115 @@ Status: implemented and unit-tested in dry-run. Nothing here has been
 live-validated against Meta, TikTok, Stripe or CJ. Do not switch any flag to
 live without the owner's approval and a person watching.
 
+**Test day cannot spend yet.** Live launches also need the risk gate's
+live-action approval, which is switched off
+(`backend.risk.gate.live_action_approved`). Until that approval step exists,
+approving a proposal while Meta is live is refused with
+`live_action_not_approved`. The proposal stays pending and nothing is created,
+not even dry-run campaigns. The rehearsal works today.
+
 ## Recommended setup
 
-One product, one platform, $10 a day, every money step approved by hand.
+One product, one platform, $10 a day, every money step approved by hand. Set
+the same values for the API and the orchestrator, and restart both after any
+change: most are read at startup.
 
-| Setting | Value | Why |
-|---|---|---|
-| `DROPSHIP_PLATFORMS` | `meta` | One platform keeps spend and attribution readable. Meta's lifetime insights give exact per-campaign spend; the TikTok path is less tested. |
-| `META_DRY_RUN` | `false` only on test day | Everything else stays dry until the rehearsal passes. |
-| `TIKTOK_DRY_RUN` | `true` | Not used in the first test. |
-| `DROPSHIP_BASE_DAILY_CAP` | `10` | Owner's rule: $10/day to start. |
-| `DROPSHIP_PROFIT_BUDGET_SHARE` | `0.15` | Cap grows only with realised profit: max($10, 15% of net profit). |
-| `DROPSHIP_REQUIRE_APPROVAL` | `true` | A real-money launch is staged as a proposal; nothing spends until an operator approves it through the commerce execution sign-in. |
-| `BUDGET_APPLY_LIVE` | `true` on test day | Lets the worker pause losing campaigns and cut budgets. The actuator refuses every increase whatever this flag says. |
-| `PUBLIC_BASE_URL` | public `https://` store URL | Ads must point at a real landing page with Stripe checkout. |
-| `CJ_ORDER_SANDBOX` / `CJ_PAY_TYPE` | `true` / `3` for the rehearsal | Orders are created but not paid; switch only once the flow is proven. |
-| `DROPSHIP_MIN_INTERVAL_S` | `21600` (default) | The orchestrator considers a new cycle at most every 6h; a launch still needs a fully validated top product and no trial in progress. |
+### Switches
 
-Live launches also need the risk gate's live-action approval, which main
-keeps off (`backend.risk.gate.live_action_approved`). Until that approval step
-exists, an approved proposal creates its campaigns in dry-run only.
+| Setting | Rehearsal | Test day | Why |
+|---|---|---|---|
+| `DROPSHIP_PLATFORMS` | `meta` | `meta` | One platform keeps spend and attribution readable. |
+| `DROPSHIP_REQUIRE_APPROVAL` | `true` | `true` | The top product is staged as a proposal, in dry-run too. |
+| `DROPSHIP_BASE_DAILY_CAP` | `10` | `10` | Owner's rule: $10/day to start. |
+| `DROPSHIP_PROFIT_BUDGET_SHARE` | `0.15` | `0.15` | Cap = max($10, 15% of realised net profit). |
+| `DROPSHIP_MIN_INTERVAL_S` | `21600` | `21600` | The orchestrator considers a new cycle at most every 6h (default). |
+| `META_DRY_RUN` | `true` | `false` | The switch that makes ads real. |
+| `TIKTOK_DRY_RUN` | `true` | `true` | Not used in the first test. |
+| `BUDGET_APPLY_LIVE` | `false` | `true` | Lets the worker pause losing campaigns and cut budgets. Every increase is refused whatever this says. |
+| `CHECKOUT_DRY_RUN` | `false` | `false` | Dry-run checkout never creates an order, so the rehearsal needs real Stripe test-mode checkout. |
+| `STORE_DRY_RUN` | `true` | `false` | Only a Shopify store uses it (the built-in product page is always real), but a live launch is refused until it is `false`. |
+| `SUPPLIERS_DRY_RUN` | `false` | `false` | Real CJ quotes. A made-up quote has no real CJ product to order. |
+| `SUPPLIER_ORDERS_DRY_RUN` | `false` | `false` | Sends the test order to CJ. With `true` the order never leaves MarketOS. |
+| `FULFILLMENT_LIVE` | `true` | `true` | Moves the order on after CJ accepts it. With `false` a real CJ order stays `RECEIVED` and is tried again. |
+| `CJ_ORDER_SANDBOX` | `true` | `false` | See "CJ orders" below. |
+| `CJ_PAY_TYPE` | `3` | `3` or `2` | See "CJ orders" below. |
+| `ADLIB_DRY_RUN` | `true` | `false` | Real competitor ads. A real-money launch refuses made-up ones. |
+| `ORCHESTRATOR_HANDLES_CYCLES` | `true` | `true` | Set on the API, so it does not run the same cycles as the orchestrator. |
+
+### Credentials and addresses
+
+| Setting | Value |
+|---|---|
+| `PUBLIC_BASE_URL` | Public `https://` address of the API, which serves the product pages. |
+| `STRIPE_SECRET_KEY` | Test key (`sk_test_...`) for the rehearsal, live key on test day. |
+| `STRIPE_WEBHOOK_SECRET` | Signing secret of the Stripe webhook that posts to `{PUBLIC_BASE_URL}/webhooks/stripe`. Test and live mode have different ones. Without it every paid order is refused (503) and never recorded. Events: `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `charge.refunded`, `charge.dispute.created`, `payment_intent.payment_failed`. |
+| `CJ_EMAIL`, `CJ_API_KEY` | CJ account email and API key. Both are needed. |
+| `META_ACCESS_TOKEN`, `META_AD_ACCOUNT_ID` | Test day only. The account id goes in without `act_`. Without both, Meta stays in dry-run. |
+
+### Sign-in
+
+Every route below needs a signed-in operator and answers 503 until sign-in is
+set up. Follow `docs/IDENTITY_DEPLOYMENT.md`: set `MARKETOS_IDENTITY_ISSUER`,
+`MARKETOS_IDENTITY_AUTHORIZED_PARTIES`, `MARKETOS_IDENTITY_JWKS_FILE` and
+`DATABASE_URL`, create the `internal` workspace and add yourself as
+`internal_operator`.
+
+### Where data is kept
+
+| Data | Location |
+|---|---|
+| Orders, customers | `data/marketos.db`, **relative to the working directory**. No setting changes it. Start the API and the orchestrator from the same directory, or they use two different order databases. |
+| Proposals, launches, product catalog, campaign metrics | `MARKETOS_STATE_DIR` (default `state`, also relative). Must be the same directory for both processes. |
+| Runtime state | `STATE_PATH` (default `state/state.db`). It does not follow `MARKETOS_STATE_DIR`. |
+
+On a host that is rebuilt on deploy, keep both `data/` and the state directory
+on a persistent disk.
+
+### CJ orders
+
+With `CJ_ORDER_SANDBOX=true` and `CJ_PAY_TYPE=3` (the defaults) **CJ never
+ships anything**, even if a real customer has paid. That is right for the
+rehearsal only. Before taking real orders set `CJ_ORDER_SANDBOX=false`, and
+choose one:
+
+- `CJ_PAY_TYPE=3`: MarketOS creates the order unpaid. A person must pay it in
+  CJ, or it never ships. This keeps every money step in a person's hands.
+- `CJ_PAY_TYPE=2`: CJ takes the cost from the CJ balance automatically.
+
+`live_problems` in the proposals list (below) shows what still blocks a
+real-money launch, including `stripe_webhook_secret_missing`,
+`stripe_test_key` and `cj_orders_sandboxed`. The last two are expected during
+the rehearsal. It does not flag unpaid CJ orders.
 
 Backstop outside MarketOS: set an account spending limit in Meta Ads Manager
 (for example $20) so a bug cannot spend past it.
+
+## Picking and approving a product
+
+There is no screen for this yet; use the HTTP routes. `$URL` is the API
+address and `$TOKEN` the operator's session token.
+
+```sh
+# Pick 1 to 10 products. The best fully validated one becomes a proposal.
+curl -X POST "$URL/api/dropship/proposals" -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" -d '{"products": ["Desk Lamp"]}'
+
+# Pending proposals, what blocks a launch, and today's cap.
+curl "$URL/api/dropship/proposals" -H "Authorization: Bearer $TOKEN"
+
+# Approve or reject one.
+curl -X POST "$URL/api/dropship/proposals/PROPOSAL_ID/approve" -H "Authorization: Bearer $TOKEN"
+curl -X POST "$URL/api/dropship/proposals/PROPOSAL_ID/reject" -H "Authorization: Bearer $TOKEN"
+```
+
+- These answer HTTP 200 even when nothing happened: read `status` and `reason`.
+- Approving validates the product again. `refused` means nothing launched and
+  the proposal is still pending.
+- Approving twice launches once. A proposal expires after 24 hours.
+- If the server stops in the middle of a launch, the proposal stays
+  `launching` and blocks other approvals. Look in Ads Manager for a campaign
+  first; after an hour the reject request clears it.
+- The orchestrator's own cycle also stages proposals, for products it found.
 
 ## How the money rules work now
 
@@ -52,15 +138,36 @@ from the validated supplier quote at launch.
 
 ## Order of the test
 
-1. Rehearsal, no ad spend: Stripe test mode, CJ sandbox, Meta dry-run. Pick
-   one product in onboarding step 4, approve the proposal, place a test
-   order, check that the order reaches CJ with the three supplier fields.
-2. Test day: set `META_DRY_RUN=false`, keep everything else, approve the
-   proposal, and watch the first 72h. Check the campaign's spend in Ads
-   Manager against `state/campaign_metrics.jsonl`.
+1. **Rehearsal, no ad spend.** Use the rehearsal column. Pick a product,
+   approve its proposal, and check that the campaign id starts with `dry`.
+   Restart the orchestrator: it reads the product catalog only at startup, and
+   without the new product it cannot order it from CJ. Buy the product on its
+   page (`page_url` in the approval's answer) with a Stripe test
+   card and a US address, and check that the sandbox order in CJ has the
+   customer name, shipping method and ship-from country.
+2. **Start clean.** Stop both processes and move `data/marketos.db` away, so a
+   new one is created. Otherwise the test orders count as profit and can raise
+   the daily cap. Dry-run launches can stay: they are ignored once Meta is live.
+3. **Test day.** Set the test-day column and the live Stripe values, restart
+   both, and check that `live_problems` is empty. Pick the product again
+   (rehearsal proposals are replaced), approve it, and restart the orchestrator.
+   Today this stops at `live_action_not_approved`, as explained at the top.
+4. **Turn the ads on by hand.** The campaign, ad set and ads are all created
+   **paused**, and nothing in MarketOS activates them. Switch on all three in
+   Ads Manager. The 72h trial counts from the approval, not from this moment.
+5. **Watch the first 72h.** Compare the spend in Ads Manager with
+   `campaign_metrics.jsonl` in the state directory.
+
+To stop a campaign, pause it in Ads Manager. MarketOS has no route or button
+for that. Its worker only pauses campaigns the kill rule catches, and only
+with `BUDGET_APPLY_LIVE=true`.
 
 ## Still open
 
+- The live-action approval step (see the top) does not exist.
+- The code sets no Facebook Page on the ads and no Meta pixel on the ad set or
+  the product page. The ad set asks Meta to optimise for website conversions,
+  which needs a pixel, so expect Meta to refuse the ads until both are added.
 - Live calls to Meta (insights, pause, ad set budget) and TikTok are not yet
   tested against real accounts.
 - Orders carry no per-campaign UTM, so with two campaigns on one product,
