@@ -19,7 +19,6 @@ import {
   useCampaigns,
   useCapitalAllocation,
   useCreativeGrowth,
-  useMacro,
   useOpportunities,
   usePortfolio,
   useProductAudit,
@@ -254,7 +253,6 @@ export function OpsDeckTabBar({
 export function IntelRankingsPanel() {
   const opportunities = useOpportunities();
   const oppData = opportunities.data;
-  const macro = useMacro();
   const audit = useProductAudit();
   const [product, setProduct] = useState("");
   const [category, setCategory] = useState("general");
@@ -390,12 +388,6 @@ export function IntelRankingsPanel() {
           {audit.data && (
             <KeyValues data={audit.data} className="rounded bg-surface-container border border-outline-variant p-gutter-sm" />
           )}
-        </DeckCard>
-
-        <DeckCard className="flex flex-col gap-gutter-xs">
-          <span className="font-label text-[11px] uppercase text-outline">Macro Context</span>
-          <KeyValues data={macro.data} />
-          <ReadState query={macro} label="Macro context" />
         </DeckCard>
       </aside>
     </section>

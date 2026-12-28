@@ -136,7 +136,7 @@ test("unit economics shows every value inside the API's result wrapper, uncut", 
 test("ranked opportunities show the fields the API sends and invent no status", async () => {
   const row = { rank: 1, rank_score: 0.8123, predicted_roas: 2.4, corrected_roas: 1.9, confidence: 0.62, evidence_count: 7 };
   answers = {
-    "/macro": { macro_risk_score: 0.3 },
+    "/macro": { fed_funds_rate: 5.25 },
     "/opportunities": { count: 2, opportunities: [
       { ...row, product: "Solar lantern", calibrated: true, calibration_records: 9 },
       { ...row, product: "Desk tray", calibrated: false, calibration_records: 2 },
@@ -148,18 +148,20 @@ test("ranked opportunities show the fields the API sends and invent no status", 
   assert.match(text, /Solar lantern1\.90×0\.8162%Calibrated · 9 records/);
   assert.match(text, /Desk tray1\.90×0\.8162%Not calibrated · 2 records/);
   assert.doesNotMatch(text, /assumed/i);
+  // /macro returns built-in constants without a FRED key and doesn't say so.
+  assert.doesNotMatch(text, /5\.25|fed_funds|Macro/i);
 });
 
 for (const status of [401, 403, 503]) {
   test(`after ${status} the panels say the read failed, never that nothing is wrong`, async () => {
-    for (const path of ["/risk/status", "/alerts", "/agents", "/runtime/tasks", "/campaigns", "/portfolio", "/capital_allocation", "/opportunities", "/macro"]) {
+    for (const path of ["/risk/status", "/alerts", "/agents", "/runtime/tasks", "/campaigns", "/portfolio", "/capital_allocation", "/opportunities"]) {
       answers[path] = status;
     }
     for (const [panel, label, healthy] of [
       ["InventoryEconomicsPanel", "Alerts", /No active alerts|No risk status/],
       ["AgentsApprovalsPanel", "Runtime tasks", /No runtime tasks|No agent telemetry|Tasks \(0\)/],
       ["SalesCampaignsPanel", "Campaigns", /No campaign rows|No portfolio payload|No allocation payload/],
-      ["IntelRankingsPanel", "Opportunities", /No ranked opportunities|No macro telemetry/],
+      ["IntelRankingsPanel", "Opportunities", /No ranked opportunities/],
     ]) {
       await open(deck[panel]);
       await shows(`${label}: `);
