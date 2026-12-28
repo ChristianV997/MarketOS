@@ -25,6 +25,7 @@ import platform
 import socket
 import sys
 from dataclasses import asdict, dataclass, field
+from http.client import HTTPException
 from pathlib import Path
 from typing import Any, Mapping
 from urllib import error as urllib_error, parse as urllib_parse, request as urllib_request
@@ -370,7 +371,7 @@ def _is_identity_refusal(exc: urllib_error.HTTPError) -> bool:
     """Sign-in refusals carry ``{"detail": {"code": ...}}``; an outage or a proxy page does not."""
     try:
         return isinstance(json.loads(exc.read(65536))["detail"]["code"], str)
-    except (OSError, ValueError, TypeError, KeyError):
+    except (OSError, HTTPException, ValueError, TypeError, KeyError, RecursionError):
         return False
 
 
@@ -443,11 +444,11 @@ def probe_service_delivery_workbench(
                 _NoRedirectHandler(),
             )
             with opener.open(http_req, timeout=timeout_seconds) as response:
-                raw = response.read(65536).decode("utf-8")
+                raw = response.read(65536)
                 status_code = response.status
                 try:
-                    payload = json.loads(raw)
-                except ValueError:
+                    payload = json.loads(raw.decode("utf-8"))
+                except (ValueError, RecursionError):
                     return {
                         "mode": "http",
                         "status": "failed",
@@ -512,6 +513,15 @@ def probe_service_delivery_workbench(
                 "url": url,
                 "reason": "connection_timed_out",
                 "detail": f"Request exceeded timeout of {timeout_seconds}s.",
+            }
+        except HTTPException as exc:  # e.g. the server died part-way through its reply
+            return {
+                "mode": "http",
+                "status": "failed",
+                "status_code": None,
+                "url": url,
+                "reason": "malformed_http_response",
+                "detail": f"The server's reply was cut short or malformed: {type(exc).__name__}.",
             }
         except (OSError, urllib_error.URLError) as exc:
             return {
