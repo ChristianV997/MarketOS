@@ -106,6 +106,11 @@ def discovery_payload(
         "economics": _operator_economics(economics or {}),
         "reports": reports,
     }
+    # Only what the stored consumer evidence says outright counts; anything else stays an open gap.
+    consumer = stored.pillars.get("consumer_report")
+    reachable = consumer["candidates"][0].get("reachable_buyer") if consumer else None
+    if isinstance(reachable, bool):
+        candidate["metadata"] = {"reachable_buyer": reachable}
     if subject.geography:
         candidate["geography"] = {"destination_country": subject.geography}
     return {"run_id": run_id, "candidates": [candidate]}

@@ -35,6 +35,7 @@ from .schemas import (
     FIXTURE_LIKE_EVIDENCE_MODES,
     LIVE_EVIDENCE_MODES,
     OFFERING_KINDS,
+    SUPPLIED_EVIDENCE_MODES,
     EvidenceMatrixRow,
     MarketResearchRequest,
     MarketResearchResult,
@@ -498,7 +499,7 @@ def _record(report: Mapping[str, Any], items: list[str], observed: list[str], as
 def _report_status(blockers: tuple[str, ...], reports: list[Mapping[str, Any] | None]) -> str:
     if blockers:
         return "blocked"
-    if any(str(report.get("evidence_mode", "")).startswith("fixture") for report in reports if report):
+    if any(str(report.get("evidence_mode")) not in LIVE_EVIDENCE_MODES | SUPPLIED_EVIDENCE_MODES for report in reports if report):
         return "needs_live_data"
     return "ready_for_client_service"
 
