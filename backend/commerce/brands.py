@@ -7,7 +7,7 @@ suppliers. Products are routed to a brand by category; a new brand is
 auto-created per category up to MAX_BRANDS, after which everything else
 lands on the default general brand.
 
-Persistence: state/brands.json via the shared save_json_atomic idiom
+Persistence: state/brands.json via the shared save_snapshot idiom
 (PatternStore/PlaybookMemory-style snapshot/restore, restored on import).
 """
 from __future__ import annotations
@@ -19,7 +19,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from threading import Lock
 
-from backend.core.persistence import load_json, save_json_atomic, state_path
+from backend.core.persistence import load_json, save_snapshot, state_path
 
 _log = logging.getLogger(__name__)
 
@@ -157,7 +157,7 @@ class BrandRegistry:
             }
 
     def _persist(self) -> None:
-        save_json_atomic(state_path(_BRANDS_FILE), self.snapshot())
+        save_snapshot(state_path(_BRANDS_FILE), self.snapshot)
 
     def reset(self) -> None:
         """Test helper — clear all brands."""

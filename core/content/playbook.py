@@ -5,7 +5,7 @@ from dataclasses import asdict, dataclass, field
 from threading import Lock
 
 from core.content.patterns import extract_patterns
-from backend.core.persistence import save_json_atomic, load_json, state_path
+from backend.core.persistence import load_json, save_snapshot, state_path
 
 _PLAYBOOK_PATH = state_path("playbook.json")
 
@@ -73,7 +73,7 @@ class PlaybookMemory:
                 self._store[(pb.product, pb.phase)] = pb
 
     def _persist(self) -> None:
-        save_json_atomic(_PLAYBOOK_PATH, self.snapshot())
+        save_snapshot(_PLAYBOOK_PATH, self.snapshot)
 
     def get(self, product: str, phase: str | None = None) -> Playbook | None:
         with self._lock:

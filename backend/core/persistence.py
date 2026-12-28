@@ -2,7 +2,7 @@
 
 One atomic, fail-silent JSON persistence idiom used by every in-process store
 that needs to survive a restart (PatternStore, PlaybookMemory, CalibrationStore,
-LineageTracker, EpisodicStore).  stdlib only — no new dependencies.
+LineageTracker, EpisodicStore).
 
 Design:
   * Writes go through a unique, fsynced temp file + ``os.replace``, so neither a
@@ -21,6 +21,8 @@ import threading
 import uuid
 from collections.abc import Callable
 from typing import Any
+
+from filelock import FileLock
 
 _log = logging.getLogger(__name__)
 
@@ -80,6 +82,26 @@ def save_snapshot(path: str | os.PathLike[str], build: Callable[[], Any]) -> boo
                 break
     _log.warning("snapshot_failed file=%s error=%s", os.path.basename(path), type(failure).__name__)
     return False
+
+
+def update_json(path: str | os.PathLike[str], change: Callable[[dict[str, Any]], bool]) -> None:
+    """Read the object in *path*, let ``change`` edit it in place, and write it back if that returns True.
+
+    Holds a lock across the whole step, so two processes (API, orchestrator, an operator command) can't drop
+    each other's changes. Raises if the lock is not free within 10 s, the write fails, or the file exists but
+    can't be read: starting again from an empty object would delete everything in it.
+    """
+    path = os.path.abspath(os.fspath(path))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with FileLock(f"{path}.lock", timeout=10):
+        data: Any = {}
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as handle:
+                data = json.load(handle)
+        if not isinstance(data, dict):
+            raise ValueError("state file does not hold an object")
+        if change(data):
+            write_text_atomic(path, json.dumps(data, ensure_ascii=False))
 
 
 def save_json_atomic(path: str, data: Any) -> bool:

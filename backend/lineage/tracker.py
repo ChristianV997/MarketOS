@@ -163,7 +163,7 @@ class LineageTracker:
 _tracker: LineageTracker | None = None
 _tracker_lock = threading.Lock()
 
-from backend.core.persistence import save_json_atomic, load_json, state_path
+from backend.core.persistence import load_json, save_snapshot, state_path
 
 _LINEAGE_PATH = state_path("lineage.json")
 
@@ -183,4 +183,4 @@ def get_tracker() -> LineageTracker:
 
 def persist_lineage() -> bool:
     """Write the current lineage graph to disk (best-effort)."""
-    return save_json_atomic(_LINEAGE_PATH, get_tracker().snapshot())
+    return save_snapshot(_LINEAGE_PATH, get_tracker().snapshot)

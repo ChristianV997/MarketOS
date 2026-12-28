@@ -9,7 +9,7 @@ from .store import EpisodicStore, Episode
 
 import threading
 
-from backend.core.persistence import save_json_atomic, load_json, state_path
+from backend.core.persistence import load_json, save_snapshot, state_path
 
 _EPISODIC_PATH = state_path("episodic.json")
 
@@ -33,7 +33,7 @@ def get_episodic_store() -> EpisodicStore:
 def persist_episodic() -> bool:
     """Write the current episodic store to disk (best-effort)."""
     store = get_episodic_store()
-    return save_json_atomic(_EPISODIC_PATH, store.snapshot())
+    return save_snapshot(_EPISODIC_PATH, store.snapshot)
 
 
 __all__ = ["EpisodicStore", "Episode", "get_episodic_store", "persist_episodic"]

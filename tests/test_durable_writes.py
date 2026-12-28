@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 import threading
 
 import pytest
@@ -10,6 +12,8 @@ import pytest
 from backend.core import persistence
 from backend.data.repositories.order_repository import CommerceOrder, OrderRepository
 from backend.operations.operations_registry import OperationsRegistry
+from backend.workspaces.client_workspace import ClientWorkspace
+from backend.workspaces.registry import WorkspaceRegistry
 
 
 def leftovers(directory):
@@ -122,7 +126,7 @@ def refund_setup(repo, monkeypatch):
 
     class Roas:
         def ingest_orders(self, rows):
-            entries.update({row.id: row.total_price for row in rows})
+            entries.update({row.id: (row.total_price, row.created_at) for row in rows})
 
     monkeypatch.setattr(module, "order_repository", repo)
     monkeypatch.setattr(orders, "_get_roas_repo", lambda: Roas())
@@ -137,7 +141,7 @@ def test_a_refund_that_crashes_before_the_transition_can_be_redelivered(repo, mo
             orders.reverse_order("o1", "charge.refunded")
     assert repo.get_order("o1").fulfillment_status == "RECEIVED"
     assert orders.reverse_order("o1", "charge.refunded")["status"] == "ok"
-    assert entries == {"refund_o1": -1.0}
+    assert entries["refund_o1"][0] == -1.0
 
 
 def test_a_refund_still_applies_when_the_order_moves_meanwhile(repo, monkeypatch):
@@ -159,7 +163,7 @@ def test_a_refund_still_applies_when_the_order_moves_meanwhile(repo, monkeypatch
     assert read("o1").fulfillment_status == "REFUNDED"
 
 
-def test_a_reversal_that_cannot_be_written_is_retried_not_lost(repo, monkeypatch):
+def test_a_reversal_that_cannot_be_written_never_ships_and_is_not_lost(repo, monkeypatch):
     orders, entries = refund_setup(repo, monkeypatch)
 
     class Locked:
@@ -170,8 +174,11 @@ def test_a_reversal_that_cannot_be_written_is_retried_not_lost(repo, monkeypatch
         broken.setattr(orders, "_get_roas_repo", lambda: Locked())
         with pytest.raises(OSError):
             orders.reverse_order("o1", "charge.refunded")
-    assert repo.get_order("o1").fulfillment_status == "RECEIVED"
-    assert orders.reverse_order("o1", "charge.refunded")["status"] == "ok" and entries == {"refund_o1": -1.0}
+    assert repo.orders_by_status("RECEIVED") == [] and entries == {}
+    orders.reverse_order("o1", "charge.refunded")  # Stripe sends it again
+    first = dict(entries)
+    orders.reverse_order("o1", "charge.dispute.created")
+    assert entries == first and first["refund_o1"][0] == -1.0
 
 
 def test_a_refunded_order_that_failed_is_never_placed_again(repo, monkeypatch):
@@ -179,3 +186,27 @@ def test_a_refunded_order_that_failed_is_never_placed_again(repo, monkeypatch):
     repo.update_fulfillment("o1", "FAILED")
     assert orders.reverse_order("o1", "charge.refunded")["status"] == "ok"
     assert repo.update_fulfillment("o1", "PLACED") is False
+
+
+_ADD_WORKSPACES = """
+import sys
+from backend.workspaces.client_workspace import ClientWorkspace
+from backend.workspaces.registry import WorkspaceRegistry
+registry = WorkspaceRegistry(sys.argv[1])
+for n in range(25):
+    registry.register(ClientWorkspace(workspace_id=f"ws_{sys.argv[2]}_{n}", name=f"{sys.argv[2]}{n}"))
+"""
+
+
+def test_two_processes_do_not_drop_each_others_workspaces(tmp_path):
+    path = tmp_path / "workspaces.json"
+    writers = [subprocess.Popen([sys.executable, "-c", _ADD_WORKSPACES, str(path), name]) for name in ("a", "b", "c")]
+    assert [writer.wait(timeout=60) for writer in writers] == [0, 0, 0]
+    assert len(json.loads(path.read_text())) == 75
+
+
+def test_an_unreadable_workspace_file_is_kept_not_replaced(tmp_path, caplog):
+    path = tmp_path / "workspaces.json"
+    path.write_text('{"ws_a": {"budget')
+    WorkspaceRegistry(str(path)).register(ClientWorkspace(workspace_id="ws_b", name="b"))
+    assert path.read_text() == '{"ws_a": {"budget' and "workspace_not_saved" in caplog.text

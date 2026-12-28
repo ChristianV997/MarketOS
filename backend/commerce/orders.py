@@ -150,37 +150,40 @@ def reverse_order(order_id: str, reason: str) -> dict[str, Any]:
     """Reverse a refunded/disputed order: transition fulfillment to
     REFUNDED and emit a compensating negative entry into ROAS/LTV so
     reconciliation numbers don't stay permanently overstated by revenue
-    that was later returned. Returns a status dict. Raises when the entry can't
-    be written, leaving the order as it was: the webhook then fails and is redelivered."""
+    that was later returned. Returns a status dict.
+
+    The transition comes first, so nothing can ship a refunded order whatever fails next.
+    Raises when the entry can't be written: the webhook then fails, and the redelivery
+    writes it, because an order that is already refunded still gets its entry."""
     from backend.data.repositories.order_repository import can_transition, order_repository
 
     order = order_repository.get_order(order_id)
     if order is None:
         return {"status": "error", "error": "unknown_order", "order_id": order_id}
-    if not can_transition(order.fulfillment_status, "REFUNDED"):
+    from_status = order.fulfillment_status
+    # The order may ship or be delivered between the read and the update; a refund still applies then.
+    refunded = can_transition(from_status, "REFUNDED") and any(
+        order_repository.update_fulfillment(order_id, "REFUNDED") for _ in range(4))
+    order = order_repository.get_order(order_id) or order
+    if order.fulfillment_status != "REFUNDED":
         return {"status": "error", "error": "illegal_transition", "order_id": order_id,
                "from_status": order.fulfillment_status}
 
-    # Before the transition: if this fails or the process dies here, the redelivered refund repeats both steps.
-    # The entry is keyed by order, so it is written once. The other way round, the reversal would be lost for good.
     from backend.data.repositories.roas_repository import Order as RoasOrder
 
     platform = order.utm.get("utm_source", "organic") if order.utm else "organic"
-    _get_roas_repo().ingest_orders([RoasOrder(
+    _get_roas_repo().ingest_orders([RoasOrder(  # keyed by order: writing it again changes nothing
         id=f"refund_{order_id}",
         customer_id=order.customer_id,
         product_id=order.product_id,
-        created_at=datetime.now(timezone.utc),
+        created_at=datetime.fromisoformat(order.updated_at),  # when it became refunded
         total_price=-order.amount,
         source=order.source,
         platform=platform,
     )])
-
-    # The order may ship or be delivered meanwhile; a refund still applies to its new state.
-    if not any(order_repository.update_fulfillment(order_id, "REFUNDED") for _ in range(4)):
-        latest = order_repository.get_order(order_id)
+    if not refunded:
         return {"status": "error", "error": "illegal_transition", "order_id": order_id,
-               "from_status": latest.fulfillment_status if latest else "unknown"}
+               "from_status": "REFUNDED"}
 
     try:
         from backend.orchestration.event_store import event_store, new_workflow_id
