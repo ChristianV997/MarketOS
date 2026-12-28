@@ -298,6 +298,7 @@ def _opps(*names):
 
 class TestDropshipCycle:
     def test_launches_only_the_top_product_then_waits_for_its_trial(self, monkeypatch):
+        monkeypatch.setenv("DROPSHIP_REQUIRE_APPROVAL", "false")  # launch without the approval step
         monkeypatch.setattr("backend.discovery.discover_products", _opps("Alpha", "Beta", "Gamma"))
         scores = {"Alpha": 0.7, "Beta": 0.95, "Gamma": 0.8}
         monkeypatch.setattr("backend.validation.validate_product",

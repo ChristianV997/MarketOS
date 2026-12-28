@@ -12,9 +12,9 @@ Rules (set by the owner, Dec 2026):
    running, and leave at least DROPSHIP_MIN_LAUNCH_GAP_H between launches.
    Products already launched (winners or killed losers) are never relaunched
    by the cycle.
-4. When any ad platform is live, the cycle does not launch by itself: it
-   stages the top product as a proposal, and an operator approves it
-   (DROPSHIP_REQUIRE_APPROVAL, default true).
+4. The cycle does not launch by itself: it stages the top product as a
+   proposal, and an operator approves it (DROPSHIP_REQUIRE_APPROVAL, default
+   true). Dry-run does the same, so a rehearsal exercises the approval.
 5. A live launch is refused unless every money stage is live and the
    product page is a public https page (``live_readiness``).
 
