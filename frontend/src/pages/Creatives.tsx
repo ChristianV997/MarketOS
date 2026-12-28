@@ -1,21 +1,10 @@
 import { useCreatives } from "@/lib/api";
-import { cn, fmt } from "@/lib/utils";
-
-function Card({ children, className }: { children: React.ReactNode; className?: string }) {
-  return <div className={cn("bg-[#111113] border border-white/[0.07] rounded-xl", className)}>{children}</div>;
-}
-
-function SectionHeader({ title, count }: { title: string; count?: number }) {
-  return (
-    <div className="px-4 py-3 border-b border-white/[0.06] flex items-center justify-between">
-      <p className="text-[11px] text-zinc-500 uppercase tracking-widest">{title}</p>
-      {count != null && <span className="text-xs text-zinc-600 font-mono">{count}</span>}
-    </div>
-  );
-}
+import { Card, QueryErrorNotice, SectionHeader } from "@/components/OperatorUi";
+import { fmt } from "@/lib/utils";
 
 export default function Creatives() {
-  const { data, isLoading } = useCreatives();
+  const creativesQuery = useCreatives();
+  const { data, isLoading } = creativesQuery;
   // Only the leaderboard comes from the event log; the route's hook and clip lists are static samples.
   const creatives: Record<string, unknown>[] = data?.variant_leaderboard ?? [];
 
@@ -26,12 +15,22 @@ export default function Creatives() {
         <p className="text-xs text-zinc-600 mt-0.5">{creatives.length} tracked · variants from recent cycles</p>
       </div>
 
+      {creativesQuery.error && (
+        <QueryErrorNotice
+          error={creativesQuery.error}
+          label="Creatives"
+          onRetry={() => { void creativesQuery.refetch(); }}
+        />
+      )}
+
       <Card>
         <SectionHeader title="Active Creatives" count={creatives.length} />
         {isLoading ? (
           <p className="text-xs text-zinc-500 p-4">Loading…</p>
         ) : creatives.length === 0 ? (
-          <p className="text-xs text-zinc-600 italic p-4">No creatives tracked yet.</p>
+          <p className="text-xs text-zinc-600 italic p-4">
+            {creativesQuery.isError ? "Creatives data unavailable." : "No creatives tracked yet."}
+          </p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">

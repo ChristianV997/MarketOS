@@ -1,17 +1,14 @@
 import { KillSwitchControl } from "@/components/KillSwitchControl";
+import { Card, QueryErrorNotice } from "@/components/OperatorUi";
 import { useActivateKillSwitch, useDeactivateKillSwitch, useRisk, useRiskStatus } from "@/lib/api";
 import { describeActionFailure } from "@/lib/apiRequest";
 import { resumeSpend } from "@/lib/resumeSpend";
 import { riskView } from "@/lib/riskView";
 import { cn, fmt } from "@/lib/utils";
 
-function Card({ children, className }: { children: React.ReactNode; className?: string }) {
-  return <div className={cn("bg-[#111113] border border-white/[0.07] rounded-xl p-4", className)}>{children}</div>;
-}
-
 function StatCard({ label, value, accent }: { label: string; value: string; accent?: string }) {
   return (
-    <Card>
+    <Card className="p-4">
       <p className="text-[11px] text-zinc-500 uppercase tracking-widest mb-1">{label}</p>
       <p className={cn("text-2xl font-mono font-semibold", accent ?? "text-zinc-100")}>{value}</p>
     </Card>
@@ -19,8 +16,11 @@ function StatCard({ label, value, accent }: { label: string; value: string; acce
 }
 
 export default function Risk() {
-  const { data: status, isLoading } = useRiskStatus();
-  const { data: risk } = useRisk();
+  const statusQuery = useRiskStatus();
+  const riskQuery = useRisk();
+  const { data: status, isLoading } = statusQuery;
+  const risk = riskQuery.data;
+  const queryError = statusQuery.error ?? riskQuery.error;
   const stop = useActivateKillSwitch();
   const resume = useDeactivateKillSwitch();
   const lastControl = resume.submittedAt > stop.submittedAt ? resume : stop;
@@ -32,6 +32,16 @@ export default function Risk() {
   return (
     <div className="max-w-4xl mx-auto p-6 space-y-4">
       <h1 className="text-lg font-semibold text-zinc-100">Risk</h1>
+      {queryError && (
+        <QueryErrorNotice
+          error={queryError}
+          label="Risk status"
+          onRetry={() => {
+            void statusQuery.refetch();
+            void riskQuery.refetch();
+          }}
+        />
+      )}
       {isLoading ? (
         <p className="text-sm text-zinc-500">Loading…</p>
       ) : (
