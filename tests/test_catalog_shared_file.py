@@ -98,3 +98,33 @@ def test_threads_and_processes_do_not_drop_each_others_products(state):
     [t.join() for t in threads]
     assert [writer.wait(timeout=60) for writer in writers] == [0, 0]
     assert len(ids(state / "catalog.json")) == 70 and len(catalog.all()) == 70
+
+
+def test_a_change_that_failed_to_save_does_not_undo_a_newer_one(state, monkeypatch):
+    from backend.commerce import shared_registry
+
+    ours, theirs = ProductCatalog(), ProductCatalog()
+    ours.register(entry("p"))
+    assert theirs.get("p")
+    save = shared_registry.update_json
+    monkeypatch.setattr(shared_registry, "update_json", lambda *a: (_ for _ in ()).throw(OSError("disk full")))
+    ours.update("p", retail_price=12.0)
+    ours.register(entry("new"))
+    monkeypatch.setattr(shared_registry, "update_json", save)
+    theirs.update("p", status="paused")
+
+    ours.register(entry("third"))
+    fresh = ProductCatalog()
+    assert fresh.get("p").status == "paused" and fresh.get("new") and fresh.get("third")
+
+
+def test_a_file_that_failed_to_load_is_read_again(state, monkeypatch):
+    from backend.commerce import shared_registry
+
+    ProductCatalog().register(entry("p"))
+    reader = ProductCatalog()
+    load = shared_registry.load_json
+    monkeypatch.setattr(shared_registry, "load_json", lambda path: (_ for _ in ()).throw(OSError("busy")))
+    assert reader.get("p") is None
+    monkeypatch.setattr(shared_registry, "load_json", load)
+    assert reader.get("p")

@@ -142,9 +142,9 @@ async def stripe_webhook(
 
 def _with_shipping_details(session: dict) -> dict:
     """The session with ``shipping_details`` filled in. Newer Stripe API versions send it under
-    ``collected_information``; without either, the address the customer gave for payment is used."""
+    ``collected_information``. The payment (billing) address is never used to ship."""
     collected = (session.get("collected_information") or {}).get("shipping_details") or {}
-    for details in (collected, session.get("shipping_details") or {}, session.get("customer_details") or {}):
+    for details in (collected, session.get("shipping_details") or {}):
         if (details.get("address") or {}).get("line1"):
             return {**session, "shipping_details": details}
     return session

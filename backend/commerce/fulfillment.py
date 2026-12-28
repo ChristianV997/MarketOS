@@ -31,6 +31,7 @@ _MAX_POLL_FAILURES = int(os.getenv("FULFILLMENT_POLL_FAILURE_LIMIT", "5"))
 # good. Also the number of placement attempts after which an order that is
 # still waiting raises an alert.
 _MAX_FULFILLMENT_ATTEMPTS = int(os.getenv("FULFILLMENT_MAX_ATTEMPTS", "3"))
+_announced_held: set[str] = set()  # held orders already alerted about, in this process
 
 
 def _live() -> bool:
@@ -126,8 +127,6 @@ def _place_one_order(order: Any) -> dict[str, Any]:
             _fail_order(order, "no_supplier_bound")
         return {"order_id": order.order_id, "status": "no_supplier"}
 
-    attempts = order_repository.increment_fulfillment_attempts(order.order_id)
-
     from backend.commerce.catalog import product_catalog
     entry = product_catalog.get(order.product_id)
     customer = order_repository.get_customer(order.customer_id)
@@ -148,8 +147,25 @@ def _place_one_order(order: Any) -> dict[str, Any]:
                           order_id=order.order_id, reason="order_changed", state=state)
         return {"order_id": order.order_id, "status": "order_changed", "state": state}
 
+    if order.shipping is not None:  # this order's address, not the customer's latest one
+        supplier_order["shipping"] = order.shipping
+    sent: list[bool] = []
+
+    def before_create() -> str:
+        latest = order_repository.get_order(order.order_id)
+        if latest is None or latest.fulfillment_status != order.fulfillment_status:
+            return "order_changed"
+        if not order_repository.mark_create_sent(order.order_id) and not order.create_sent:
+            return "another_process_is_sending_it"
+        sent.append(True)
+        return ""
+
+    supplier_order["may_exist"] = order.create_sent
+    supplier_order["before_create"] = before_create
     result = client.place_order(supplier_order)
     live = _live()
+    held = bool(result.get("held"))  # by the kill switch: not an attempt
+    attempts = order.fulfillment_attempts if held else order_repository.increment_fulfillment_attempts(order.order_id)
 
     if result.get("status") == "ok":
         _journal_workflow(workflow_id, "step_completed",
@@ -201,14 +217,20 @@ def _place_one_order(order: Any) -> dict[str, Any]:
                       order_id=order.order_id, reason=result.get("error", ""))
     if result.get("status") == "retry":
         # Nothing was ordered: the order stays as it is and the next run tries again.
-        if attempts == _MAX_FULFILLMENT_ATTEMPTS:
+        announce = attempts == _MAX_FULFILLMENT_ATTEMPTS
+        if held and order.order_id not in _announced_held:
+            _announced_held.add(order.order_id)
+            announce = True
+        if announce:
             from backend.monitoring.alerts import raise_alert
             raise_alert(f"paid_order_waiting:{order.order_id}",
-                        f"Paid order {order.order_id} could not be placed in {attempts} attempts and is still "
+                        f"Paid order {order.order_id} is waiting to be sent to the supplier and is still "
                         f"being tried: {result.get('error', '')}",
                         order_id=order.order_id, reason=result.get("error", ""))
         return {"order_id": order.order_id, "status": "retry", "error": result.get("error", "")}
-    if live:
+    # A create that may have reached the supplier is never sent again by itself,
+    # whatever FULFILLMENT_LIVE says.
+    if live or sent:
         _fail_order(order, result.get("error", ""))
     return {"order_id": order.order_id, "status": "failed",
            "error": result.get("error", "")}

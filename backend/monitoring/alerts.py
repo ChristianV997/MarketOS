@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -210,11 +211,13 @@ def evaluate_alerts() -> list[dict]:
 def raise_alert(key: str, message: str, **data: Any) -> None:
     """Report one event that needs a person now, such as a paid order that failed.
 
-    Unlike the checks above it has no cooldown: call it once per event. Never raises."""
-    _publish([{"key": key, "level": "error", "message": message, "ts": time.time(), **data}])
+    Unlike the checks above it has no cooldown: call it once per event. It is logged
+    at once and sent to Slack/Telegram on a thread, so a webhook doesn't wait for
+    them. Never raises."""
+    _publish([{"key": key, "level": "error", "message": message, "ts": time.time(), **data}], wait=False)
 
 
-def _publish(alerts: list[dict]) -> None:
+def _publish(alerts: list[dict], wait: bool = True) -> None:
     if not alerts:
         return
     for a in alerts:
@@ -228,7 +231,13 @@ def _publish(alerts: list[dict]) -> None:
         _log.error("alert_write_failed error=%s", exc)
     for a in alerts:
         if a["level"] == "error":
-            _notify_critical(a)
+            if wait:
+                _notify_critical(a)
+                continue
+            try:
+                threading.Thread(target=_notify_critical, args=(a,)).start()
+            except RuntimeError:  # no new threads while the process is shutting down
+                _notify_critical(a)
 
 
 def _notify_critical(alert: dict) -> None:

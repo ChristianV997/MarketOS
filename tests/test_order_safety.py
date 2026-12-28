@@ -28,6 +28,7 @@ def state(monkeypatch, tmp_path):
     from backend.orchestration.event_store import event_store
 
     monkeypatch.setattr("backend.core.persistence.STATE_DIR", str(tmp_path))
+    monkeypatch.setattr("backend.commerce.fulfillment._announced_held", set())
     monkeypatch.setattr(event_store, "path", str(tmp_path / "events.jsonl"))
     monkeypatch.setattr(alerts, "_ALERTS_PATH", tmp_path / "alerts.jsonl")
     for name in ("send_slack", "send_telegram"):
@@ -151,12 +152,13 @@ def paid(repo):
     ({"collected_information": {"shipping_details": {"name": "Ana", "address": US}},
       "shipping_details": {"address": OTHER}}, "1 Main St"),
     ({"collected_information": None}, "1 Main St"),
-    ({"collected_information": {"shipping_details": None}, "shipping_details": None}, "9 Billing Rd"),
+    ({"collected_information": {"shipping_details": None}, "shipping_details": None}, ""),
 ])
 def test_the_address_is_found_wherever_stripe_puts_it(repo, stripe, session, line1):
     stripe("checkout.session.completed", **checkout(**session))
     shipping = repo.get_customer(repo.get_order("cs_1").customer_id).shipping
-    assert (shipping["line1"], shipping["city"], shipping["country"]) == (line1, "Austin", "US")
+    assert (shipping["line1"], shipping["city"]) == ((line1, "Austin") if line1 else ("", ""))
+    assert repo.get_order("cs_1").shipping == shipping
 
 
 # ── 2. a declined card is not a refund ───────────────────────────────────
@@ -195,6 +197,7 @@ def test_an_error_reply_to_a_status_lookup_counts_as_a_failure(paid, cj):
 # ── 5. never two shipments for one order ─────────────────────────────────
 
 def test_another_customers_order_is_not_taken_for_this_one(paid, cj):
+    paid.mark_create_sent("cs_1")
     cj.orders = [{"orderId": "cj_other", "orderNum": "cs_other"}]
     process_new_orders()
     assert [order["orderNumber"] for order in cj.created] == ["cs_1"]
@@ -203,6 +206,7 @@ def test_another_customers_order_is_not_taken_for_this_one(paid, cj):
 
 @pytest.mark.parametrize("page_cap", [100, 10])
 def test_the_existing_order_is_found_past_the_first_page(paid, cj, page_cap):
+    paid.mark_create_sent("cs_1")
     cj.page_cap = page_cap
     cj.orders = [{"orderId": f"cj_{n}", "orderNum": f"cs_other_{n}"} for n in range(120)]
     cj.orders.append({"orderId": "cj_mine", "orderNum": "cs_1"})
@@ -211,6 +215,7 @@ def test_the_existing_order_is_found_past_the_first_page(paid, cj, page_cap):
 
 
 def test_nothing_is_created_while_the_duplicate_check_fails_and_it_is_tried_again(paid, cj, alerts):
+    paid.mark_create_sent("cs_1")
     cj.down = True
     for _ in range(4):
         assert process_new_orders()["results"][0]["status"] == "retry"
@@ -223,6 +228,7 @@ def test_nothing_is_created_while_the_duplicate_check_fails_and_it_is_tried_agai
 
 @pytest.mark.parametrize("data", [None, {"total": 1, "list": [{"orderId": "cj_unnumbered"}]}])
 def test_an_unreadable_order_list_is_not_an_empty_one(paid, cj, monkeypatch, data):
+    paid.mark_create_sent("cs_1")
     monkeypatch.setattr("requests.get", lambda *a, **k: cj.reply(data, result=False))
     assert process_new_orders()["results"][0]["status"] == "retry" and cj.created == []
 
@@ -332,3 +338,110 @@ def test_a_paid_order_placed_with_a_dry_run_id_raises_an_alert(paid, cj, alerts,
     assert not cj.created
     (alert,) = alerts()
     assert alert["key"] == "paid_order_not_sent:cs_1" and "Nothing was sent" in alert["message"]
+
+
+# ── review findings ──────────────────────────────────────────────────────
+
+def ingest(order_id, line1="1 Main St", **extra):
+    from backend.commerce.orders import ingest_order
+    return ingest_order("stripe", {"order_id": order_id, "product_id": "roller", "brand_id": "b", "amount": 40.0,
+                                   "customer": {"email": "a@example.com", "name": "Ana",
+                                                "shipping": {**US, "line1": line1}}, **extra})
+
+
+def test_each_order_ships_to_its_own_address_after_a_hold(repo, cj, monkeypatch):
+    monkeypatch.setenv("MARKETOS_KILL_SWITCH", "1")
+    ingest("cs_a", "1 First St")
+    ingest("cs_b", "2 Second St")
+    process_new_orders()
+    monkeypatch.delenv("MARKETOS_KILL_SWITCH")
+    process_new_orders()
+    assert {c["orderNumber"]: c["shippingAddress"] for c in cj.created} == {"cs_a": "1 First St",
+                                                                           "cs_b": "2 Second St"}
+
+
+def timed_out_create(cj, monkeypatch):
+    def post(url, json=None, **_):
+        if "createOrder" in url:
+            cj.created.append(json)
+            raise TimeoutError("read timed out")
+        return cj.reply(None)
+
+    monkeypatch.setattr("requests.post", post)
+
+
+def during_the_lookup(cj, monkeypatch, act):
+    get = cj.get
+
+    def acting(url, params=None, **_):
+        if url.endswith("order/list"):
+            act()
+        return get(url, params)
+
+    monkeypatch.setattr("requests.get", acting)
+
+
+@pytest.mark.parametrize("meanwhile", ["refund", "kill_switch"])
+def test_refund_or_halt_during_the_lookup_stops_the_create(paid, stripe, cj, monkeypatch, meanwhile):
+    paid.mark_create_sent("cs_1")  # an earlier create may have gone out, so CJ's list is read
+    during_the_lookup(cj, monkeypatch, {"refund": lambda: refund(stripe, 4000),
+                                        "kill_switch": lambda: monkeypatch.setenv("MARKETOS_KILL_SWITCH", "1")}
+                      [meanwhile])
+    process_new_orders()
+    assert not cj.created
+
+
+def test_a_first_attempt_does_not_read_the_whole_order_list(paid, cj):
+    cj.orders = [{"orderId": f"cj_{n}", "orderNum": f"other_{n}"} for n in range(5000)]
+    process_new_orders()
+    assert len(cj.created) == 1 and paid.get_order("cs_1").fulfillment_status == "PLACED"
+
+
+@pytest.mark.parametrize("live", ["true", "false"])
+def test_a_create_that_timed_out_is_not_sent_again(paid, cj, alerts, monkeypatch, live):
+    monkeypatch.setenv("FULFILLMENT_LIVE", live)
+    timed_out_create(cj, monkeypatch)
+    process_new_orders()
+    process_new_orders()
+    assert len(cj.created) == 1 and paid.get_order("cs_1").fulfillment_status == "FAILED"
+    assert [alert["key"] for alert in alerts()] == ["paid_order_failed:cs_1"]
+
+
+def test_an_empty_page_short_of_the_total_is_not_read_as_missing(paid, cj, monkeypatch):
+    paid.mark_create_sent("cs_1")
+    monkeypatch.setattr("requests.get", lambda url, params=None, **_: cj.reply({"total": 7, "list": []}))
+    process_new_orders()
+    assert not cj.created and paid.get_order("cs_1").fulfillment_status == "RECEIVED"
+
+
+def test_held_orders_do_not_use_up_their_attempts(paid, cj, alerts, monkeypatch):
+    monkeypatch.setenv("MARKETOS_KILL_SWITCH", "1")
+    for _ in range(5):
+        process_new_orders()
+    assert paid.get_order("cs_1").fulfillment_attempts == 0
+    assert [alert["key"] for alert in alerts()] == ["paid_order_waiting:cs_1"]
+
+
+def test_alerting_does_not_wait_for_slack(state, monkeypatch):
+    from backend.monitoring import alerting, alerts
+
+    monkeypatch.setattr(alerting, "send_slack", lambda message: time.sleep(1.0))
+    started = time.monotonic()
+    alerts.raise_alert("k", "m")
+    assert time.monotonic() - started < 0.5
+
+
+def test_a_repaired_order_keeps_its_own_date(repo, state, monkeypatch):
+    from backend.commerce import orders
+
+    write = orders._mirror_to_attribution
+    monkeypatch.setattr(orders, "_mirror_to_attribution",
+                        lambda *_: (_ for _ in ()).throw(sqlite3.OperationalError("locked")))
+    ingest("cs_old")
+    with sqlite3.connect(repo.db_path) as conn:
+        conn.execute("UPDATE commerce_orders SET created_at = '2026-11-01T12:00:00+00:00'")
+    monkeypatch.setattr(orders, "_mirror_to_attribution", write)
+    assert orders.repair_unfinished_orders() == 1
+    with sqlite3.connect(orders._get_roas_repo().db_path) as ledger:
+        (created,), = ledger.execute("SELECT created_at FROM orders WHERE id = 'cs_old'").fetchall()
+    assert created.startswith("2026-11-01")

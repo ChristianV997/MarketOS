@@ -55,6 +55,7 @@ class BrandRegistry(SharedRegistry):
     """Thread-safe registry of the hosted brands, persisted across restarts and shared across processes."""
 
     _FILE = _BRANDS_FILE
+    _ROW_IDS = {"brands": "brand_id"}
 
     def __init__(self) -> None:
         super().__init__()

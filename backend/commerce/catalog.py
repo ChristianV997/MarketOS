@@ -63,6 +63,7 @@ class ProductCatalog(SharedRegistry):
     """Thread-safe catalog keyed by product_id, persisted across restarts and shared across processes."""
 
     _FILE = _CATALOG_FILE
+    _ROW_IDS = {"entries": "product_id"}
 
     def __init__(self) -> None:
         super().__init__()

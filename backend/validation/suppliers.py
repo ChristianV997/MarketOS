@@ -160,13 +160,18 @@ class SupplierClient:
         placement is idempotent (a retry after a crash mid-place resolves
         to the same supplier_order_id rather than double-ordering).
         status "retry": nothing was ordered, and asking again later is safe.
+
+        *order* may carry ``may_exist`` (False skips looking for an earlier order) and
+        ``before_create``, called just before the request that creates one; it returns
+        why not to send it, or "".
         A real order is held that way while the kill switch is on.
         """
         if _ORDERS_DRY_RUN or not self.is_configured():
             return self._dry_place_order(order)
         halted = _orders_halted()
         if halted:
-            return {"status": "retry", "supplier_order_id": "", "error": halted, "dry_run": False}
+            return {"status": "retry", "held": True, "supplier_order_id": "", "error": halted,
+                    "dry_run": False}
         try:
             return self._live_place_order(order)
         except ExistingOrderLookupError as exc:
@@ -495,6 +500,8 @@ class CJDropshippingClient(SupplierClient):
                     if order_number in (row.get("orderNum"), row.get("orderNumber")):
                         return str(row["orderId"])
                 seen += len(rows)
+                if not rows and seen < int(data.get("total") or 0):
+                    raise ValueError("order list ended before its total")
                 # Without a total, only an empty page is the end: CJ may cap the page size.
                 done = not rows or seen >= int(data.get("total") or seen + 1)
             except Exception as exc:
@@ -508,13 +515,22 @@ class CJDropshippingClient(SupplierClient):
     def _live_place_order(self, order: dict) -> dict:
         import requests
         order_number = order.get("order_id", "")
-        existing_id = self._find_existing_order(order_number)
+        # Reading CJ's list is slow and has a page limit, so only when a create may have gone out.
+        existing_id = self._find_existing_order(order_number) if order.get("may_exist", True) else ""
         if existing_id:
             _log.info("cj_order_already_exists order_number=%s cj_order_id=%s — skipping create",
                       order_number, existing_id)
             return {"status": "ok", "supplier_order_id": existing_id, "dry_run": False}
 
         shipping = order.get("shipping", {}) or {}
+        # Checked here, next to the request that costs money: a refund or the kill
+        # switch may have come in while the lookup ran.
+        halted = _orders_halted()
+        check = order.get("before_create")
+        stop = halted or (check() if check else "")
+        if stop:
+            return {"status": "retry", "held": bool(halted), "supplier_order_id": "", "error": stop,
+                    "dry_run": False}
         resp = requests.post(
             "https://developers.cjdropshipping.com/api2.0/v1/shopping/order/createOrder",
             headers={"CJ-Access-Token": _cj_token_manager.access_token()},
