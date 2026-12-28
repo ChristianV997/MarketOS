@@ -117,8 +117,10 @@ def check_caps(proposed_amount: float) -> dict[str, Any]:
             from backend.dropship.launch_policy import committed_daily_budget, logged_daily_budget
             used += max(0.0, committed_daily_budget() - logged_daily_budget())
             used = max(used, committed_daily_budget())
-        except Exception:
+        except ImportError:
             pass
+        except Exception:
+            used = max(used, cap)  # what is already running is unknown: allow no more
         remaining = cap - used
         if remaining <= 0:
             result_allowed, adjusted = False, 0.0

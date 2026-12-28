@@ -37,6 +37,8 @@ import sys
 sys.path.insert(0, "/home/user/my_OS")
 
 os.environ.setdefault("STRIPE_WEBHOOK_SECRET", "whsec_sim_test")
+# Unattended dry-run: launch at once instead of waiting for an operator.
+os.environ.setdefault("DROPSHIP_REQUIRE_APPROVAL", "false")
 
 # ── Capital constraint ───────────────────────────────────────────────────────
 CAPITAL_MXN = 5000.0

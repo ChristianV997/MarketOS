@@ -52,9 +52,10 @@ def run_dropship_cycle(
 
     Launches at most ONE product per cycle: the top-ranked fully validated
     product (see backend.dropship.launch_policy). ``max_products`` only sets
-    how wide discovery searches (3x candidates). When any ad platform is
-    live the top product is staged as a proposal for operator approval
-    instead of launching on its own.
+    how wide discovery searches (3x candidates). While approval is required
+    (DROPSHIP_REQUIRE_APPROVAL, default true) the top product is staged as a
+    proposal for operator approval, in dry-run as well as live, instead of
+    launching on its own.
 
     Returns a summary dict:
       {status, reason, discovered, validated, green, ranking, launched,
@@ -114,8 +115,8 @@ def _rank_and_launch(
     real_money: bool,
 ) -> dict[str, Any]:
     """Shared tail of the automatic cycle and the operator's own picks:
-    rank the green products, then launch (or, with real money, stage for
-    approval) only the top fully validated one."""
+    rank the green products, then stage for approval (or, with approval
+    off, launch) only the top fully validated one."""
     from backend.dropship import launch_policy as policy
 
     green = [v for v in verdicts if v.get("ready_for_creation")]
@@ -134,18 +135,20 @@ def _rank_and_launch(
                 "reason": "no_green_products" if not green else "no_fully_validated_products",
                 **base}
 
-    # ── Real money: stage for operator approval instead of launching ────────
     if real_money:
         problems = policy.live_readiness()
         if problems:
             return {"status": "skipped", "reason": "live_stage_mismatch",
                     "problems": problems, **base}
-        if policy.approval_required():
-            proposal = policy.stage_proposal(top, budget_daily, platforms)
-            return {"status": "pending_approval", "reason": "awaiting_operator",
-                    "proposal": {k: proposal[k] for k in
-                                 ("id", "product", "rank_score", "budget_daily")},
-                    **base}
+
+    # ── Stage for operator approval instead of launching ────────────────────
+    # Dry-run too, so a rehearsal goes through the same approval step.
+    if policy.approval_required():
+        proposal = policy.stage_proposal(top, budget_daily, platforms)
+        return {"status": "pending_approval", "reason": "awaiting_operator",
+                "proposal": {k: proposal[k] for k in
+                             ("id", "product", "rank_score", "budget_daily")},
+                **base}
 
     # ── Pipelines 3 + 4: create, then launch the top product only ───────────
     launch = launch_candidate(top, budget_daily=budget_daily, platforms=platforms)
@@ -184,8 +187,8 @@ def run_selected_products(
     budget_daily: float = 10.0,
     platforms: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
-    """Validate and rank only the products the operator picked, then launch
-    the top fully validated one, under the same rules as the automatic
+    """Validate and rank only the products the operator picked, then stage
+    (or, with approval off, launch) the top fully validated one, under the same rules as the automatic
     cycle (one product, trial and launch gap respected, operator approval
     and every money stage live before real spend)."""
     from backend.dropship import launch_policy as policy
@@ -277,13 +280,19 @@ def launch_candidate(
         _log.debug("dropship_calibration_stage_failed error=%s", exc)
 
     campaigns = launch.get("campaigns", [])
-    if launch.get("status") == "ok":
-        dry = all(str(c.get("campaign_id", "")).startswith("dry") for c in campaigns
-                  if c.get("status") == "live")
-        policy.record_launch(product, campaigns, dry_run=dry,
+    # Anything created on an ad platform is recorded, even when the launch failed:
+    # it has to be watched, and approving again must not quietly make a second one.
+    created = [dict(c) for c in campaigns if c.get("campaign_id")]
+    if created:
+        dry = all(str(c.get("campaign_id", "")).startswith("dry") for c in created)
+        for c in created:
+            if c.get("status") != "live" and c.get("paused"):  # confirmed paused, no ads
+                c["record_status"] = "killed"
+        policy.record_launch(product, created, dry_run=dry,
                              rank=candidate.get("rank_score"),
                              catalog_product_id=str((build.get("page") or {}).get("product_id", "")),
-                             economics=policy.unit_economics(verdict))
+                             economics=policy.unit_economics(verdict),
+                             nothing_running=all(c.get("record_status") == "killed" for c in created))
 
     # The launch put these budgets in the 24h spend log, so the cap must not add them to it again.
     for c in campaigns:

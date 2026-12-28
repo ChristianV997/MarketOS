@@ -12,9 +12,9 @@ Rules (set by the owner, Dec 2026):
    running, and leave at least DROPSHIP_MIN_LAUNCH_GAP_H between launches.
    Products already launched (winners or killed losers) are never relaunched
    by the cycle.
-4. When any ad platform is live, the cycle does not launch by itself: it
-   stages the top product as a proposal, and an operator approves it
-   (DROPSHIP_REQUIRE_APPROVAL, default true).
+4. The cycle does not launch by itself: it stages the top product as a
+   proposal, and an operator approves it (DROPSHIP_REQUIRE_APPROVAL, default
+   true). Dry-run does the same, so a rehearsal exercises the approval.
 5. A live launch is refused unless every money stage is live and the
    product page is a public https page (``live_readiness``).
 
@@ -22,10 +22,13 @@ State lives in state/dropship_launches.json and state/dropship_proposals.json.
 """
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import logging
 import os
 import time
 import uuid
+from collections.abc import Iterator
 from typing import Any
 from urllib.parse import urlparse
 
@@ -35,6 +38,11 @@ _log = logging.getLogger(__name__)
 
 _LAUNCHES = "dropship_launches.json"
 _PROPOSALS = "dropship_proposals.json"
+
+# Prices, stock and competition move: an older proposal has to be staged again.
+_PROPOSAL_TTL_S = 24 * 3600
+# After this long a "launching" proposal means the process died mid-launch.
+_INTERRUPTED_AFTER_S = 3600
 
 
 # ── settings ─────────────────────────────────────────────────────────────────
@@ -82,6 +90,18 @@ def _public_https(url: str) -> bool:
     return True
 
 
+def _real_order_problems() -> list[str]:
+    """Settings that would lose or never ship an order once checkout is live."""
+    problems = []
+    if not os.getenv("STRIPE_WEBHOOK_SECRET"):
+        problems.append("stripe_webhook_secret_missing")  # paid orders are never recorded
+    if "_test_" in os.getenv("STRIPE_SECRET_KEY", "")[:8]:
+        problems.append("stripe_test_key")  # real customers cannot pay
+    if os.getenv("CJ_ORDER_SANDBOX", "true").lower() != "false":
+        problems.append("cj_orders_sandboxed")  # CJ simulates the order and ships nothing
+    return problems
+
+
 def live_readiness(page_url: str | None = None) -> list[str]:
     """Problems that make a real-money launch unsafe. Empty list = ready.
 
@@ -100,6 +120,8 @@ def live_readiness(page_url: str | None = None) -> list[str]:
         from backend.commerce.checkout import _dry_run as checkout_dry
         if checkout_dry():
             problems.append("checkout_dry_run")
+        else:
+            problems += _real_order_problems()
     except Exception:
         problems.append("checkout_status_unknown")
     try:
@@ -180,24 +202,63 @@ def rank_candidates(verdicts: list[dict], opportunities: list[dict],
             problems.append("already_launched")
         ranked.append({"product": product, "rank_score": rank_score(v, opp),
                        "fully_validated": not problems, "problems": problems,
-                       "verdict": v})
+                       "verdict": v, "opportunity": opp or {}})
     ranked.sort(key=lambda r: (not r["fully_validated"], -r["rank_score"]))
     return ranked
 
 
 # ── launch history ───────────────────────────────────────────────────────────
 
+class LaunchRecordsUnreadable(RuntimeError):
+    """The launch records are there but can't be read, so the limits built on
+    them are unknown."""
+
+
 def _load(name: str) -> dict:
-    data = load_json(state_path(name), default=None)
-    return data if isinstance(data, dict) else {}
+    path = state_path(name)
+    data = load_json(path, default=None)
+    if isinstance(data, dict):
+        return data
+    # Never read damaged launch records as "nothing launched", and never write over them.
+    if name == _LAUNCHES and os.path.exists(path):
+        raise LaunchRecordsUnreadable(name)
+    return {}
+
+
+@contextlib.contextmanager
+def _locked(name: str) -> Iterator[None]:
+    """Hold an exclusive lock on one state file while changing it, so the API
+    and orchestrator processes never overwrite each other. Not reentrant."""
+    path = state_path(name) + ".lock"
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "a+") as lock:  # closing the file releases the lock
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
 
 
 def launch_history() -> list[dict]:
     return list(_load(_LAUNCHES).get("launches", []))
 
 
+def _counted_launches() -> list[dict]:
+    """Launches the trial, gap and never-relaunch rules look at. While an ad
+    platform is live only real launches count: a dry-run launch from the
+    rehearsal spent nothing and proved nothing."""
+    from backend.dropship import default_platforms
+    history = launch_history()
+    if ads_live(default_platforms()):
+        history = [l for l in history if not l.get("dry_run")]
+    return history
+
+
+def _attempted_launches() -> list[dict]:
+    """Counted launches that left something running. One whose campaigns got
+    no ads and were all paused may be tried again."""
+    return [l for l in _counted_launches() if not l.get("nothing_running")]
+
+
 def launched_products() -> set[str]:
-    return {str(l.get("product")) for l in launch_history()}
+    return {str(l.get("product")) for l in _attempted_launches()}
 
 
 def unit_economics(verdict: dict) -> dict[str, float | None]:
@@ -249,40 +310,44 @@ def real_campaigns() -> list[dict[str, Any]]:
 
 def record_launch(product: str, campaigns: list[dict], dry_run: bool,
                   rank: float | None = None, *, catalog_product_id: str = "",
-                  economics: dict | None = None) -> None:
-    data = _load(_LAUNCHES)
-    launches = list(data.get("launches", []))
-    now = time.time()
-    launches.append({"product": product, "ts": now, "status": "trial",
-                     "dry_run": bool(dry_run), "rank_score": rank,
-                     "catalog_product_id": catalog_product_id,
-                     "economics": dict(economics or {}),
-                     "campaign_ids": [str(c.get("campaign_id", "")) for c in campaigns
-                                      if c.get("campaign_id")],
-                     "campaigns": [{"campaign_id": str(c.get("campaign_id", "")),
-                                    "platform": c.get("platform", ""),
-                                    "adgroup_id": str(c.get("adgroup_id", "") or ""),
-                                    "account": _platform_account(c.get("platform", "")),
-                                    "hook": c.get("hook", ""), "angle": c.get("angle", ""),
-                                    "budget": c.get("budget", 0.0),
-                                    "status": "active", "budget_ts": now}
-                                   for c in campaigns if c.get("campaign_id")]})
-    data["launches"] = launches
-    save_json_atomic(state_path(_LAUNCHES), data)
+                  economics: dict | None = None, nothing_running: bool = False) -> None:
+    with _locked(_LAUNCHES):
+        data = _load(_LAUNCHES)
+        launches = list(data.get("launches", []))
+        now = time.time()
+        launches.append({"product": product, "ts": now, "status": "trial",
+                         "dry_run": bool(dry_run), "rank_score": rank,
+                         "catalog_product_id": catalog_product_id,
+                         "economics": dict(economics or {}),
+                         "nothing_running": bool(nothing_running),
+                         "campaign_ids": [str(c.get("campaign_id", "")) for c in campaigns
+                                          if c.get("campaign_id")],
+                         "campaigns": [{"campaign_id": str(c.get("campaign_id", "")),
+                                        "platform": c.get("platform", ""),
+                                        "adgroup_id": str(c.get("adgroup_id", "") or ""),
+                                        "account": _platform_account(c.get("platform", "")),
+                                        "hook": c.get("hook", ""), "angle": c.get("angle", ""),
+                                        "budget": c.get("budget", 0.0),
+                                        "status": c.get("record_status", "active"), "budget_ts": now}
+                                       for c in campaigns if c.get("campaign_id")]})
+        data["launches"] = launches
+        if not save_json_atomic(state_path(_LAUNCHES), data):
+            _log.error("dropship_launch_not_recorded product=%s", product)
 
 
 def update_campaign(campaign_id: str, **fields: Any) -> bool:
     """Save a change to one launched campaign (budget after a boost, status
     after a kill). Returns True if the campaign was found."""
-    data = _load(_LAUNCHES)
-    found = False
-    for launch in data.get("launches", []):
-        for c in launch.get("campaigns", []) or []:
-            if str(c.get("campaign_id", "")) == str(campaign_id):
-                c.update(fields)
-                found = True
-    if found:
-        save_json_atomic(state_path(_LAUNCHES), data)
+    with _locked(_LAUNCHES):
+        data = _load(_LAUNCHES)
+        found = False
+        for launch in data.get("launches", []):
+            for c in launch.get("campaigns", []) or []:
+                if str(c.get("campaign_id", "")) == str(campaign_id):
+                    c.update(fields)
+                    found = True
+        if found:
+            save_json_atomic(state_path(_LAUNCHES), data)
     return found
 
 
@@ -342,21 +407,25 @@ def adgroup_ids() -> dict[str, str]:
 
 def set_product_status(product: str, status: str) -> None:
     """Mark a launched product as winner / killed (used by campaign ranking)."""
-    data = _load(_LAUNCHES)
-    changed = False
-    for l in data.get("launches", []):
-        if l.get("product") == product and l.get("status") != status:
-            l["status"] = status
-            l["status_ts"] = time.time()
-            changed = True
-    if changed:
-        save_json_atomic(state_path(_LAUNCHES), data)
+    with _locked(_LAUNCHES):
+        data = _load(_LAUNCHES)
+        changed = False
+        for l in data.get("launches", []):
+            if l.get("product") == product and l.get("status") != status:
+                l["status"] = status
+                l["status_ts"] = time.time()
+                changed = True
+        if changed:
+            save_json_atomic(state_path(_LAUNCHES), data)
 
 
 def launch_block_reason(now: float | None = None) -> str:
     """Why the cycle may not launch a new product right now ("" = may)."""
     now = time.time() if now is None else now
-    history = launch_history()
+    try:
+        history = _attempted_launches()
+    except LaunchRecordsUnreadable:
+        return "launch_records_unreadable"
     if not history:
         return ""
     trial_s = trial_window_hours() * 3600
@@ -369,65 +438,207 @@ def launch_block_reason(now: float | None = None) -> str:
     return ""
 
 
-# ── proposals (operator approval for real-money launches) ────────────────────
+# ── proposals (operator approval) ────────────────────────────────────────────
+#
+# pending → launching → approved | failed, or pending → rejected | expired |
+# superseded. A refused approval leaves the proposal pending.
+
+def _with_expiry(proposal: dict) -> dict:
+    if (proposal.get("status") == "pending"
+            and time.time() - float(proposal.get("ts", 0) or 0) > _PROPOSAL_TTL_S):
+        return {**proposal, "status": "expired"}
+    return proposal
+
 
 def stage_proposal(candidate: dict, budget_daily: float,
                    platforms: tuple[str, ...]) -> dict:
-    data = _load(_PROPOSALS)
-    proposals = [p for p in data.get("proposals", []) if p.get("status") == "pending"]
-    for p in proposals:
-        if p.get("product") == candidate["product"]:
-            return p
-    proposal = {"id": uuid.uuid4().hex[:12], "product": candidate["product"],
-                "rank_score": candidate["rank_score"], "verdict": candidate["verdict"],
-                "budget_daily": budget_daily, "platforms": list(platforms),
-                "status": "pending", "ts": time.time()}
-    data["proposals"] = list(data.get("proposals", [])) + [proposal]
-    save_json_atomic(state_path(_PROPOSALS), data)
+    """Save the product for approval, or return its pending proposal. One
+    staged in the other mode (dry-run or live) is replaced: a rehearsal
+    proposal can rest on mock research."""
+    real_money = ads_live(tuple(platforms))
+    opportunity = candidate.get("opportunity") or {}
+    with _locked(_PROPOSALS):
+        data = _load(_PROPOSALS)
+        proposals = [_with_expiry(p) for p in data.get("proposals", [])]
+        for p in proposals:
+            if p.get("status") == "pending" and p.get("product") == candidate["product"]:
+                if bool(p.get("real_money")) == real_money:
+                    return p
+                p["status"] = "superseded"
+        proposal = {"id": uuid.uuid4().hex[:12], "product": candidate["product"],
+                    "rank_score": candidate["rank_score"], "verdict": candidate["verdict"],
+                    "opportunity": {k: opportunity.get(k) for k in
+                                    ("source", "competition_source", "opportunity_score")},
+                    "real_money": real_money,
+                    "budget_daily": budget_daily, "platforms": list(platforms),
+                    "status": "pending", "ts": time.time()}
+        data["proposals"] = proposals + [proposal]
+        save_json_atomic(state_path(_PROPOSALS), data)
     return proposal
 
 
 def list_proposals(status: str | None = "pending") -> list[dict]:
-    rows = list(_load(_PROPOSALS).get("proposals", []))
+    rows = [_with_expiry(p) for p in _load(_PROPOSALS).get("proposals", [])]
     if status:
         rows = [p for p in rows if p.get("status") == status]
     return rows
 
 
-def _set_proposal(proposal_id: str, **fields: Any) -> dict | None:
-    data = _load(_PROPOSALS)
-    found = None
-    for p in data.get("proposals", []):
-        if p.get("id") == proposal_id:
-            p.update(fields)
-            found = p
-    if found is not None:
-        save_json_atomic(state_path(_PROPOSALS), data)
-    return found
+def _set_proposal(proposal_id: str, **fields: Any) -> None:
+    with _locked(_PROPOSALS):
+        data = _load(_PROPOSALS)
+        for p in data.get("proposals", []):
+            if p.get("id") == proposal_id:
+                p.update(fields)
+        if not save_json_atomic(state_path(_PROPOSALS), data):
+            _log.error("dropship_proposal_not_saved id=%s", proposal_id)
 
 
 def reject_proposal(proposal_id: str) -> dict | None:
-    return _set_proposal(proposal_id, status="rejected", decided_ts=time.time())
+    """Reject a pending proposal, or clear one whose launch was interrupted
+    (still "launching" after an hour: look in Ads Manager first). None when
+    there is no such proposal to reject."""
+    with _locked(_PROPOSALS):
+        data = _load(_PROPOSALS)
+        for p in data.get("proposals", []):
+            if p.get("id") != proposal_id:
+                continue
+            interrupted = (p.get("status") == "launching" and
+                           time.time() - float(p.get("claimed_ts", 0) or 0) > _INTERRUPTED_AFTER_S)
+            if p.get("status") != "pending" and not interrupted:
+                return None
+            p.update(status="rejected", decided_ts=time.time())
+            return p if save_json_atomic(state_path(_PROPOSALS), data) else None
+    return None
 
 
-def approve_proposal(proposal_id: str) -> dict[str, Any]:
-    """Build and launch an approved proposal. The caller must have checked
-    the operator's authority. All launch rules still apply."""
-    proposal = next((p for p in list_proposals(None) if p.get("id") == proposal_id), None)
+def _claim_refusal(proposals: list[dict], proposal_id: str) -> dict[str, Any] | None:
+    """Why this proposal may not launch now, from local state only."""
+    proposal = next((p for p in proposals if p.get("id") == proposal_id), None)
     if proposal is None:
         return {"status": "error", "reason": "proposal_not_found"}
     if proposal.get("status") != "pending":
         return {"status": "error", "reason": f"proposal_{proposal.get('status')}"}
+    if any(p.get("status") == "launching" for p in proposals):
+        return {"status": "refused", "reason": "launch_in_progress"}
     block = launch_block_reason()
     if block:
         return {"status": "skipped", "reason": block}
+    if proposal.get("product") in launched_products():
+        return {"status": "refused", "reason": "already_launched"}
+    return None
+
+
+def _claim(proposal_id: str) -> dict[str, Any] | None:
+    """pending → launching under the file lock, so one approval launches once
+    whichever process it reaches. Returns the refusal, or None once claimed."""
+    with _locked(_PROPOSALS):
+        data = _load(_PROPOSALS)
+        proposals = [_with_expiry(p) for p in data.get("proposals", [])]
+        refusal = _claim_refusal(proposals, proposal_id)
+        if refusal:
+            return refusal
+        for p in proposals:
+            if p.get("id") == proposal_id:
+                p.update(status="launching", claimed_ts=time.time())
+        data["proposals"] = proposals
+        if not save_json_atomic(state_path(_PROPOSALS), data):
+            return {"status": "error", "reason": "proposal_state_not_saved"}
+    return None
+
+
+def _revalidate(proposal: dict, real_money: bool) -> tuple[dict, list[str]]:
+    """(fresh verdict, problems) for a proposal's product at approval time."""
+    from backend.validation import validate_product
+    try:
+        verdict = validate_product(proposal["product"])
+    except Exception as exc:
+        _log.warning("dropship_revalidation_failed error_type=%s", type(exc).__name__)
+        return {}, ["validation_failed"]
+    opportunity = dict(proposal.get("opportunity") or {})
+    competition = verdict.get("competition") or {}
+    if "simulated" in competition:
+        opportunity["competition_source"] = "mock" if competition["simulated"] else "live"
+    return verdict, research_problems(verdict, opportunity, real_money)
+
+
+def _launch_refusal(result: dict) -> str:
+    """Reason code when the launch stopped before anything reached an ad
+    platform ("" otherwise), so the proposal can be approved again later."""
+    if str(result.get("launch_reason", "")).startswith("live_stage_mismatch"):
+        return "live_stage_mismatch"
+    from backend.risk.gate import NOT_APPROVED
+    campaigns = result.get("campaigns") or []
+    errors = [str(c.get("error", "")) for c in campaigns]
+    if not errors or not all(e.startswith("risk_gate_blocked") for e in errors):
+        return ""
+    return NOT_APPROVED if any(NOT_APPROVED in e for e in errors) else "risk_gate_blocked"
+
+
+def _grant_covers(platforms: tuple[str, ...], budget_daily: float) -> bool:
+    """Whether the operator's approval for live spend (backend.risk.gate) covers
+    every live platform at this launch's budget. Refused on any doubt."""
+    from backend.risk import gate
+    live = [p for p in platforms if ads_live((p,))]
+    try:
+        from backend.risk.profit_budget import daily_cap
+        budget = round(min(budget_daily, daily_cap()), 2)
+    except Exception:
+        budget = budget_daily
+    try:
+        return bool(live) and all(gate.live_action_approved(p, budget) for p in live)
+    except TypeError:  # the gate can't tell platforms apart yet, so it approves nothing
+        return False
+
+
+def approve_proposal(proposal_id: str) -> dict[str, Any]:
+    """Build and launch an approved proposal. The caller must have checked
+    the operator's authority. All launch rules still apply, and the product
+    is validated again. Safe to repeat: one proposal launches at most once,
+    and a refusal ({status: "refused", reason}) leaves it pending.
+
+    With ads live this is refused (live_action_not_approved) unless the
+    operator's grant covers each live platform and this budget."""
+    from backend.risk import gate
+
+    proposals = list_proposals(None)
+    refusal = _claim_refusal(proposals, proposal_id)
+    if refusal:
+        return refusal
+    proposal = next(p for p in proposals if p.get("id") == proposal_id)
+    platforms = tuple(proposal.get("platforms") or ("tiktok", "meta"))
+    real_money = ads_live(platforms)
+    if real_money:
+        if not _grant_covers(platforms, float(proposal.get("budget_daily", 10.0))):
+            return {"status": "refused", "reason": gate.NOT_APPROVED}
+        problems = live_readiness()
+        if problems:
+            return {"status": "refused", "reason": "live_stage_mismatch", "problems": problems}
+    verdict, problems = _revalidate(proposal, real_money)
+    if problems:
+        return {"status": "refused", "reason": "no_longer_validated", "problems": problems}
+
+    refusal = _claim(proposal_id)
+    if refusal:
+        return refusal
     from backend.dropship import launch_candidate
-    result = launch_candidate(
-        {"product": proposal["product"], "rank_score": proposal.get("rank_score"),
-         "verdict": proposal["verdict"]},
-        budget_daily=float(proposal.get("budget_daily", 10.0)),
-        platforms=tuple(proposal.get("platforms") or ("tiktok", "meta")),
-    )
+    try:
+        result = launch_candidate(
+            {"product": proposal["product"], "rank_score": proposal.get("rank_score"),
+             "verdict": verdict},
+            budget_daily=float(proposal.get("budget_daily", 10.0)),
+            platforms=platforms,
+        )
+    except Exception as exc:
+        # A campaign may exist by now, so this is never put back to pending.
+        _log.exception("dropship_approved_launch_failed id=%s", proposal_id)
+        _set_proposal(proposal_id, status="failed", decided_ts=time.time(),
+                      result_status=type(exc).__name__)
+        return {"status": "error", "reason": "launch_failed"}
+    reason = _launch_refusal(result)
+    if reason:
+        _set_proposal(proposal_id, status="pending")
+        return {"status": "refused", "reason": reason, "launch": result}
     _set_proposal(proposal_id, status="approved" if result.get("launch_status") == "ok"
                   else "failed", decided_ts=time.time(),
                   result_status=result.get("launch_status"))

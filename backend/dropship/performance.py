@@ -31,7 +31,8 @@ _log = logging.getLogger(__name__)
 # Statuses of orders the customer paid for. REFUNDED is left out on purpose.
 _SALE_STATUSES = ("RECEIVED", "PLACED", "SHIPPED", "DELIVERED", "FAILED")
 
-# Campaigns older than this are no longer pulled (they ended long ago).
+# Killed campaigns older than this are no longer pulled. One still running is
+# pulled at any age: without fresh figures the stop-loss would kill it.
 _MAX_AGE_S = 45 * 86400
 
 
@@ -51,11 +52,12 @@ def live_dropship_campaigns(now: float | None = None) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for launch in launch_history():
         ts = float(launch.get("ts", 0) or 0)
-        if now - ts > _MAX_AGE_S or launch.get("dry_run"):
+        if launch.get("dry_run"):
             continue
+        old = now - ts > _MAX_AGE_S
         for c in launch.get("campaigns", []) or []:
             cid = str(c.get("campaign_id", "") or "")
-            if not cid or cid.startswith("dry"):
+            if not cid or cid.startswith("dry") or (old and c.get("status") == "killed"):
                 continue
             out.append({"campaign_id": cid, "platform": c.get("platform", ""),
                         "account": c.get("account"), "workspace": c.get("workspace", ""),
@@ -92,6 +94,8 @@ def product_sales(catalog_product_id: str, since_ts: float) -> tuple[int, float]
     if not catalog_product_id:
         return 0, 0.0
     from backend.data.repositories.order_repository import order_repository
+    from backend.risk.profit_budget import refunded_amounts
+    refunded = refunded_amounts()
     units, revenue = 0, 0.0
     for status in _SALE_STATUSES:
         for order in order_repository.orders_by_status(status, limit=100_000):
@@ -102,7 +106,7 @@ def product_sales(catalog_product_id: str, since_ts: float) -> tuple[int, float]
             if _iso_ts(order.created_at) < since_ts:
                 continue
             units += int(order.qty or 1)
-            revenue += float(order.amount or 0.0)
+            revenue += max(0.0, float(order.amount or 0.0) - refunded.get(str(order.order_id), 0.0))
     return units, revenue
 
 
