@@ -28,13 +28,17 @@ export function useServiceDeliveryWorkbench() {
     refetchOnWindowFocus: false,
   });
 
+  const [demoMode, setDemoMode] = useState(false);
+
   const adapted = useMemo(() => {
     if (probe.data) {
       return adaptServiceProjection(probe.data, "live-get");
     }
-    const fixture = adaptServiceProjection(buildDemoProjection(), "fixture");
-    return fixture;
-  }, [probe.data]);
+    if (demoMode) {
+      return adaptServiceProjection(buildDemoProjection(), "fixture");
+    }
+    return { projection: null, rejected: false, rejection_reason: null };
+  }, [probe.data, demoMode]);
 
   const projection = adapted.projection;
   const [filters, setFilters] = useState<WorkbenchFilters>(EMPTY_FILTERS);
@@ -42,17 +46,20 @@ export function useServiceDeliveryWorkbench() {
 
   useEffect(() => {
     return onAuthTokenProviderChange(() => {
+      setDemoMode(false);
       setFilters(EMPTY_FILTERS);
       setSelectedId(null);
     });
   }, []);
 
   const view = composeWorkbenchViewModel({
-    isLoading: probe.isLoading,
+    isLoading: probe.isLoading && !demoMode,
     errorMessage: adapted.rejected
       ? adapted.rejection_reason
       : probe.isError
-        ? `Canonical ${FUTURE_WORKBENCH_PATH} unavailable (${probe.error instanceof Error ? probe.error.message : "error"}). Showing fixture/manual copies only.`
+        ? demoMode
+          ? `Canonical ${FUTURE_WORKBENCH_PATH} unavailable (${probe.error instanceof Error ? probe.error.message : "error"}). Showing explicit demo fixtures only.`
+          : `Canonical ${FUTURE_WORKBENCH_PATH} unavailable (${probe.error instanceof Error ? probe.error.message : "error"}). No demo data was substituted.`
         : null,
     projection,
     filters,
@@ -66,6 +73,14 @@ export function useServiceDeliveryWorkbench() {
     selectedId: view.selected?.engagement_id ?? selectedId,
     setSelectedId,
     view,
-    recovery: "Clear filters or reload fixtures. Live fetch remains unavailable until a canonical projection ships. Do not treat this board as live client evidence.",
+    demoMode,
+    isFetching: probe.isFetching,
+    loadDemoFixtures: () => setDemoMode(true),
+    clearDemoFixtures: () => setDemoMode(false),
+    retryLive: () => {
+      setDemoMode(false);
+      void probe.refetch();
+    },
+    recovery: "Retry the live endpoint or explicitly opt in to demo fixtures. Do not treat demo fixtures as live client evidence.",
   };
 }

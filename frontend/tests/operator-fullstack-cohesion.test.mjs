@@ -205,6 +205,104 @@ test("main router lazy-loads route chunks and clears ws + runtime + query caches
   assert.match(main, /queryClient\.resetQueries\(\)/);
 });
 
+test("useWebSocket discards queued frames on disconnect / workspace switch and ignores stale sockets", async () => {
+  const ts = await import("typescript");
+  const apiBase = await importSrc("lib/apiBase.ts");
+  const wsSource = await readFile(new URL("../src/hooks/useWebSocket.ts", import.meta.url), "utf8");
+  const sockets = [];
+  const delivered = [];
+  class FakeWebSocket {
+    static OPEN = 1;
+    constructor(url, protocols) {
+      this.url = url;
+      this.protocols = protocols;
+      this.closed = false;
+      sockets.push(this);
+    }
+    close() { this.closed = true; }
+  }
+  const effects = [];
+  const react = {
+    useState: (initial) => [initial, () => {}],
+    useRef: (initial) => ({ current: initial }),
+    useCallback: (fn) => fn,
+    useEffect: (fn) => { effects.push(fn); },
+  };
+  const modules = { react, "../lib/authToken.ts": auth, "../lib/apiBase.ts": apiBase };
+  const code = ts.default.transpileModule(wsSource, {
+    compilerOptions: { module: ts.default.ModuleKind.CommonJS, target: ts.default.ScriptTarget.ES2022 },
+  }).outputText;
+  const mod = { exports: {} };
+  new Function("require", "module", "exports", "WebSocket", "window", "location", code)(
+    (name) => modules[name] ?? assert.fail(`unexpected import ${name}`),
+    mod,
+    mod.exports,
+    FakeWebSocket,
+    globalThis,
+    { href: "https://app.example/" },
+  );
+
+  auth.setAuthTokenProvider(() => "tok-ws-alpha.111");
+  mod.exports.useWebSocket((ev) => delivered.push(ev));
+  const cleanups = effects.map((fn) => fn());
+  await new Promise((r) => setImmediate(r));
+  assert.equal(sockets.length, 1);
+  const firstSocket = sockets[0];
+  // Queue a frame from Workspace A, then immediately switch to Workspace B before the 50ms flush fires.
+  firstSocket.onmessage({ data: JSON.stringify({ type: "snapshot", payload: { cycle: 777, workspace: "alpha" } }) });
+  auth.setAuthTokenProvider(() => "tok-ws-beta.222");
+  await new Promise((r) => setImmediate(r));
+  // Even if the stale socket fires another late frame after disconnect, it must be ignored.
+  firstSocket.onmessage({ data: JSON.stringify({ type: "snapshot", payload: { cycle: 888, workspace: "alpha-late" } }) });
+  await new Promise((r) => setTimeout(r, 80));
+  assert.deepEqual(delivered, [], "Workspace A frames must never flush into Workspace B");
+  cleanups.forEach((fn) => fn?.());
+});
+
+test("Services resets mutation forms on session change and reports failures with dry-run provenance", async () => {
+  const services = await readFile(new URL("../src/pages/Services.tsx", import.meta.url), "utf8");
+  assert.match(services, /onAuthTokenProviderChange/);
+  assert.match(services, /key=\{sessionEpoch\}/);
+  assert.match(services, /describeActionFailure/);
+  assert.match(services, /role="alert"/);
+  assert.match(services, /dry-run · no external action/);
+});
+
+test("service delivery workbench never silently substitutes demo data on failed live GET", async () => {
+  const hook = await readFile(
+    new URL("../src/features/service-delivery-workbench/hooks/useServiceDeliveryWorkbench.ts", import.meta.url),
+    "utf8",
+  );
+  assert.match(hook, /const \[demoMode, setDemoMode\] = useState\(false\)/);
+  assert.match(hook, /setDemoMode\(false\)/);
+  assert.match(hook, /if \(demoMode\)/);
+  assert.match(hook, /No demo data was substituted/);
+
+  const page = await readFile(new URL("../src/pages/ServiceDeliveryWorkbench.tsx", import.meta.url), "utf8");
+  assert.match(page, /Retry live fetch/);
+  assert.match(page, /Load demo fixtures/);
+});
+
+test("OperatorUi QueryErrorNotice renders honest failure copy with retry button and no fallback fabrication", async () => {
+  const { ApiRequestError } = await importSrc("lib/apiRequest.ts");
+  const { QueryErrorNotice, describeQueryFailure } = await importSrc("components/OperatorUi.tsx");
+  assert.match(describeQueryFailure(new ApiRequestError(401, "/campaigns")), /401, not signed in/);
+  assert.match(describeQueryFailure(new ApiRequestError(403, "/campaigns")), /403, not permitted/);
+  assert.match(describeQueryFailure(new ApiRequestError(503, "/campaigns")), /503, service unavailable/);
+  assert.match(describeQueryFailure(new ApiRequestError(500, "/campaigns")), /no fabricated fallback/i);
+
+  const html = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(QueryErrorNotice, {
+      error: new ApiRequestError(500, "/campaigns"),
+      label: "Campaign data",
+      onRetry: () => {},
+    }),
+  );
+  assert.match(html, /role="alert"/);
+  assert.match(html, /Campaign data/);
+  assert.match(html, />Retry</);
+});
+
 test("a public run still in flight at a session switch never reports into the new session", async () => {
   const { MutationObserver, QueryClient } = await import("@tanstack/react-query");
   let finish;
