@@ -171,7 +171,9 @@ def save(state: SystemState, path: str) -> None:
 
         # event_log — append-only: only insert rows not yet persisted
         (db_count,) = con.execute("SELECT COUNT(*) FROM event_log").fetchone()
-        new_rows = state.event_log.rows[db_count:]
+        # Rows the cap has trimmed still count towards the position in the table.
+        dropped = getattr(state.event_log, "dropped", 0)
+        new_rows = state.event_log.rows[max(db_count - dropped, 0):]
         if new_rows:
             records = [_row_to_record(r) for r in new_rows]
             con.executemany(
