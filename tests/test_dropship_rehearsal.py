@@ -368,3 +368,47 @@ def test_approve_route_returns_the_refusal(operator, research):
     response = operator.post(f"/api/dropship/proposals/{pid}/approve")
     assert response.json() == {"status": "refused", "reason": "no_longer_validated",
                                "problems": ["not_green"]}
+
+
+class TestPickRoute:
+    PICK = {"products": ["Lamp"]}
+
+    def test_refused_without_sign_in(self, monkeypatch, client):
+        ran = []
+        monkeypatch.setattr("backend.dropship.run_selected_products", lambda *a, **kw: ran.append(a))
+        assert client.post("/api/dropship/proposals", json=self.PICK).status_code in (401, 403, 503)
+        assert ran == []
+
+    def test_pick_then_approve_runs_the_whole_rehearsal(self, operator, research):
+        picked = operator.post("/api/dropship/proposals", json=self.PICK).json()
+        assert picked["status"] == "pending_approval"
+        assert picked["ranking"][0]["product"] == "Lamp"
+        assert "launch" not in picked and policy.launch_history() == []
+
+        approved = operator.post(f"/api/dropship/proposals/{picked['proposal']['id']}/approve").json()
+        assert approved["status"] == "ok"
+        assert approved["launch"]["campaigns"][0]["campaign_id"].startswith("dry")
+
+    def test_live_pick_reports_what_is_not_ready(self, monkeypatch, operator, meta_live):
+        launched = meta_live()
+        monkeypatch.setattr(policy, "live_readiness", lambda page_url=None: ["checkout_dry_run"])
+        body = operator.post("/api/dropship/proposals", json=self.PICK).json()
+        assert (body["status"], body["reason"]) == ("skipped", "live_stage_mismatch")
+        assert body["problems"] == ["checkout_dry_run"]
+        assert launched == []
+
+    @pytest.mark.parametrize("products", [[], ["x"] * 11, ["x" * 201], "Lamp", None])
+    def test_bad_lists_are_refused(self, monkeypatch, operator, products):
+        ran = []
+        monkeypatch.setattr("backend.dropship.run_selected_products", lambda *a, **kw: ran.append(a))
+        assert operator.post("/api/dropship/proposals", json={"products": products}).status_code == 422
+        assert ran == []
+
+    def test_failure_does_not_return_exception_text(self, monkeypatch, operator):
+        def boom(*a, **kw):
+            raise RuntimeError("/srv/secret-canary")
+
+        monkeypatch.setattr("backend.dropship.run_selected_products", boom)
+        response = operator.post("/api/dropship/proposals", json=self.PICK)
+        assert response.json()["error"] == "product_pick_failed"
+        assert "secret-canary" not in response.text

@@ -24,9 +24,10 @@ import json
 import logging
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Annotated, Any, Mapping, Optional
 
 from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel, Field
 
 from api.routes.event_access import event_read_gate
 from backend.core.persistence import state_path
@@ -593,6 +594,31 @@ def list_launch_proposals(status: str = Query("pending")):
         "live_problems": policy.live_readiness(),
         "budget": _public_budget(budget_status()),
     }
+
+
+class ProductPicks(BaseModel):
+    products: list[Annotated[str, Field(max_length=200)]] = Field(min_length=1, max_length=10)
+
+
+@router.post("/proposals", dependencies=_EXECUTE)
+def pick_products(picks: ProductPicks) -> dict[str, Any]:
+    """Validate and rank the products the operator picked and stage the best
+    one as a proposal (commerce execution gate). With
+    DROPSHIP_REQUIRE_APPROVAL=false it launches instead, under the same rules."""
+    from backend.dropship import run_selected_products
+    try:
+        result = run_selected_products(picks.products)
+    except Exception as exc:
+        _log_failure("dropship_product_pick", exc)
+        return _safe_error("product_pick_failed", exc=exc)
+    out = _public_approval(result)
+    out["ranking"] = [{k: r.get(k) for k in ("product", "rank_score", "fully_validated", "problems")}
+                      for r in result.get("ranking", [])]
+    if result.get("proposal"):
+        out["proposal"] = result["proposal"]
+    if result.get("launches"):
+        out["launch"] = _public_approval({"launch": result["launches"][0]})["launch"]
+    return out
 
 
 @router.post("/proposals/{proposal_id}/approve", dependencies=_EXECUTE)
