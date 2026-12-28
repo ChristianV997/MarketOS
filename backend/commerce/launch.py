@@ -4,11 +4,19 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 import hashlib
 import json
+import logging
 from typing import Any, Callable
 
+from backend.core.persistence import state_path, update_json
 from evaluation.contracts import DataQuality
 
 from .contracts import CampaignOutcome, CreativeBundle, LaunchPlan
+
+_log = logging.getLogger(__name__)
+
+# What each live launch has created so far. The artifact registry is rebuilt
+# from a capped event log and is empty in a new process, so it can't be the only record.
+_LAUNCHES_FILE = "commerce_launches.json"
 
 LaunchProvider = Callable[..., dict[str, Any]]
 MetricsProvider = Callable[[list[str]], dict[str, Any] | tuple[dict[str, Any], DataQuality]]
@@ -105,6 +113,73 @@ def _launch_state_id(plan: LaunchPlan) -> str:
     return f"commerce-launch:{plan.artifact_id}"
 
 
+def _stored_launch(key: str) -> dict[str, Any]:
+    """What earlier runs recorded for this launch. Unreadable is not the same as empty."""
+    try:
+        with open(state_path(_LAUNCHES_FILE), encoding="utf-8") as handle:
+            entry = json.load(handle).get(key, {})
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, AttributeError) as exc:
+        raise RuntimeError("launch_state_unavailable") from exc
+    if not isinstance(entry, dict):
+        raise RuntimeError("launch_state_unavailable")
+    return entry
+
+
+def _update_stored_launch(key: str, change: Callable[[dict[str, Any]], None]) -> None:
+    def apply(data: dict[str, Any]) -> bool:
+        change(data.setdefault(key, {}))
+        return True
+
+    update_json(state_path(_LAUNCHES_FILE), apply)
+
+
+def _note_step(key: str, **values: Any) -> None:
+    try:
+        _update_stored_launch(key, lambda entry: entry.update(values))
+    except Exception as exc:
+        # The step stays marked as under way, so a later run will not repeat it.
+        _log.warning("launch_record_failed key=%s error=%s", key, type(exc).__name__)
+
+
+def _create_once(key: str | None, step: str, call: Callable[[], dict[str, Any]], **extra: Any) -> str:
+    """Run one platform create call and return the new id.
+
+    With a *key* (a live launch), the step is marked before the call. If the
+    process dies during it, the resource may exist, so it is never retried
+    automatically. An ordinary provider error can be retried.
+    """
+    field = f"{step}_id"
+    if key is None:
+        return str(call().get(field, "") or "")
+
+    def claim(entry: dict[str, Any]) -> None:
+        if entry.get(field) or entry.get("status") == f"{step}_creating":
+            raise RuntimeError(
+                f"launch_unconfirmed: the {step} may already exist; check the ad account, "
+                f"then remove {key} from {_LAUNCHES_FILE}"
+            )
+        entry["status"] = f"{step}_creating"
+
+    try:
+        _update_stored_launch(key, claim)
+    except RuntimeError:
+        raise
+    except Exception as exc:
+        raise RuntimeError("launch_state_unavailable") from exc
+    try:
+        created = str(call().get(field, "") or "")
+    except Exception:
+        _note_step(key, status=f"{step}_failed")
+        raise
+    if created:
+        _note_step(key, status=f"{step}_created", **{field: created}, **extra)
+    else:
+        _note_step(key, status=f"{step}_failed")
+    return created
+
+
 def _get_launch_state(plan: LaunchPlan):
     try:
         from backend.contracts.registry import get_registry
@@ -195,18 +270,23 @@ class LaunchExecutor:
         from backend.risk.gate import spend_lock
         # The built-in backend against simulated TikTok spends nothing.
         live = self._injected_provider or not tiktok_ads._DRY_RUN
+        key = _launch_state_id(plan) if live else None
         with spend_lock:
             state = _get_launch_state(plan)
-            campaign_id = str(getattr(state, "campaign_id", "") or "")
-            adgroup_id = str(getattr(state, "adgroup_id", "") or "")
-            ad_ids = list(getattr(state, "ad_ids", ()) or ())
-            _save_launch_state(bundle, plan, status=getattr(state, "launch_status", "planned"))
+            stored = _stored_launch(key) if key else {}
+            campaign_id = str(stored.get("campaign_id") or getattr(state, "campaign_id", "") or "")
+            adgroup_id = str(stored.get("adgroup_id") or getattr(state, "adgroup_id", "") or "")
+            ad_ids = list(getattr(state, "ad_ids", ()) or ()) or [str(i) for i in (stored.get("ad_id"),) if i]
+            saved = float(stored.get("budget") or getattr(state, "budget", 0.0) or 0.0)
+            _save_launch_state(
+                bundle, plan, status=getattr(state, "launch_status", "planned"),
+                campaign_id=campaign_id, adgroup_id=adgroup_id, ad_ids=ad_ids or None, budget=saved or None,
+            )
 
             # The kill switch and daily cap apply here as on every other launch path.
             # Resuming a campaign already counted only re-checks the kill switch.
             # A resumed campaign keeps the amount the gate allowed when it was created.
             budget = plan.budget
-            saved = float(getattr(state, "budget", 0.0) or 0.0)
             if campaign_id and saved > 0:
                 budget = min(budget, saved)
             if not campaign_id:
@@ -225,8 +305,11 @@ class LaunchExecutor:
                     require_live_approval()
 
             if not campaign_id:
-                campaign_response = self.create_campaign(name=plan.campaign_name, budget=budget)
-                campaign_id = str(campaign_response.get("campaign_id", "") or "")
+                campaign_id = _create_once(
+                    key, "campaign",
+                    lambda: self.create_campaign(name=plan.campaign_name, budget=budget),
+                    budget=budget,
+                )
                 if not campaign_id:
                     _save_launch_state(bundle, plan, status="campaign_failed", error="campaign provider returned no campaign_id")
                     raise RuntimeError("campaign provider returned no campaign_id")
@@ -236,23 +319,21 @@ class LaunchExecutor:
                     record_spend(budget)
 
         if not adgroup_id:
-            adgroup_response = self.create_ad_group(
+            adgroup_id = _create_once(key, "adgroup", lambda: self.create_ad_group(
                 campaign_id=campaign_id,
                 name=f"{bundle.product_name[:32]}::{bundle.creative_id[:8]}",
                 budget=budget,
-            )
-            adgroup_id = str(adgroup_response.get("adgroup_id", "") or "")
+            ))
             if not adgroup_id:
                 _save_launch_state(bundle, plan, status="adgroup_failed", campaign_id=campaign_id, error="ad group provider returned no adgroup_id")
                 raise RuntimeError("ad group provider returned no adgroup_id")
             _save_launch_state(bundle, plan, status="adgroup_created", campaign_id=campaign_id, adgroup_id=adgroup_id)
 
         if not ad_ids:
-            ad_response = self.create_ad(
+            ad_id = _create_once(key, "ad", lambda: self.create_ad(
                 adgroup_id=adgroup_id,
                 creative={"headline": bundle.headline, "body": bundle.primary_text, "cta": bundle.cta},
-            )
-            ad_id = str(ad_response.get("ad_id", "") or "")
+            ))
             if not ad_id:
                 _save_launch_state(bundle, plan, status="ad_failed", campaign_id=campaign_id, adgroup_id=adgroup_id, error="ad provider returned no ad_id")
                 raise RuntimeError("ad provider returned no ad_id")
