@@ -107,7 +107,9 @@ def build_cj_order_payload(order: dict, *, vid: str, logistic_name: str,
         pay_type = 3
     if pay_type not in (2, 3):
         pay_type = 3
-    sandbox = os.getenv("CJ_ORDER_SANDBOX", "true").lower() != "false"
+    # A test-mode order (Shopify test, Stripe test key) is never bought for real.
+    sandbox = (os.getenv("CJ_ORDER_SANDBOX", "true").lower() != "false"
+               or str(order.get("order_id", "")).startswith(("test", "cs_test_")))
 
     payload = {
         "orderNumber": str(order.get("order_id", "")),
