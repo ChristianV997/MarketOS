@@ -21,13 +21,17 @@ class _Verifier:
             return VerifiedPrincipal(ISSUER, "owner")
         if token == "client-token":
             return VerifiedPrincipal(ISSUER, "client")
+        if token == "viewer-token":
+            return VerifiedPrincipal(ISSUER, "viewer")
         raise ValueError("invalid token")
 
 
 class _Repository:
     def memberships_for(self, principal: VerifiedPrincipal) -> list[WorkspaceAccess]:
         if principal.subject == "owner":
-            return [WorkspaceAccess(ISSUER, "owner", WORKSPACE_ID, "internal", "Owner")]
+            return [WorkspaceAccess(ISSUER, "owner", WORKSPACE_ID, "internal", "Owner", "internal_operator")]
+        if principal.subject == "viewer":
+            return [WorkspaceAccess(ISSUER, "viewer", WORKSPACE_ID, "internal", "Owner", "client_viewer")]
         if principal.subject == "client":
             return [WorkspaceAccess(ISSUER, "client", "workspace-client", "client_service", "Client")]
         return []
@@ -191,6 +195,15 @@ def test_opportunity_discovery_rejects_spoofed_workspace_selectors(discovery_cli
 
     assert response.status_code == 422
     assert response.json() == {"detail": {"code": "workspace_selector_rejected"}}
+
+
+def test_opportunity_discovery_refuses_a_viewer_of_the_internal_workspace(discovery_client):
+    response = discovery_client.post(
+        "/api/discovery/opportunity-discovery", json={"candidates": []}, headers={"Authorization": "Bearer viewer-token"}
+    )
+
+    assert response.status_code == 403
+    assert response.json() == {"detail": {"code": "role_not_authorized"}}
 
 
 def test_opportunity_discovery_rejects_query_workspace_override(discovery_client):

@@ -152,13 +152,17 @@ def test_provider_cycle_endpoint_requires_urls_and_refuses_live_before_dispatch(
     assert commerce_provider_cycle({"urls": ["https://example.com"], "dry_run": False})["reasons"] == ["live_approval_unavailable"]
 
 
+def _raw(payload: dict) -> bytes:
+    import json
+
+    return json.dumps(payload).encode("utf-8")
+
+
 def _signed_integration(secret: str, payload: dict) -> str:
     import hashlib
     import hmac
-    import json
 
-    body = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return "sha256=" + hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
+    return "sha256=" + hmac.new(secret.encode("utf-8"), _raw(payload), hashlib.sha256).hexdigest()
 
 
 def test_integration_webhook_deduplicates_and_publishes_to_broker(monkeypatch):
@@ -168,8 +172,8 @@ def test_integration_webhook_deduplicates_and_publishes_to_broker(monkeypatch):
     commerce_provider.webhook_events.clear()
     payload = {"id": "evt-api-1", "type": "order.created"}
     signature = _signed_integration("synthetic-medusa-secret", payload)
-    first = integration_webhook("medusa", payload, x_webhook_signature=signature)
-    second = integration_webhook("medusa", payload, x_webhook_signature=signature)
+    first = integration_webhook("medusa", payload, x_webhook_signature=signature, raw_body=_raw(payload))
+    second = integration_webhook("medusa", payload, x_webhook_signature=signature, raw_body=_raw(payload))
     assert first["accepted"] is True
     assert first["broker_event_id"]
     assert second == {"accepted": False, "duplicate": True, "event_id": "evt-api-1"}
@@ -180,7 +184,7 @@ def test_integration_webhook_rejects_unsupported_or_unidentified_events(monkeypa
     monkeypatch.setenv("MEDUSA_WEBHOOK_SECRET", "synthetic-medusa-secret")
     payload = {"type": "order.created"}
     assert integration_webhook("unknown", {"id": "evt"}).status_code == 404
-    assert integration_webhook("medusa", payload, x_webhook_signature=_signed_integration("synthetic-medusa-secret", payload)).status_code == 400
+    assert integration_webhook("medusa", payload, x_webhook_signature=_signed_integration("synthetic-medusa-secret", payload), raw_body=_raw(payload)).status_code == 400
 
 
 def test_integration_webhook_without_a_configured_secret_publishes_nothing(monkeypatch):
@@ -229,21 +233,29 @@ def test_postiz_analytics_reconcile_translates_and_records_feedback(monkeypatch)
     assert result["observation"]["campaign_id"] == "campaign-1"
 
 
-def test_integration_webhook_verifies_configured_hmac_secret(monkeypatch):
+def test_integration_webhook_verifies_the_bytes_received(monkeypatch):
     import hashlib
     import hmac
-    import json
-    from backend.api import integration_webhook
+    from fastapi.testclient import TestClient
+    from backend.api import app
     from backend.integrations.medusa import commerce_provider
-    payload = {"id": "evt-signature", "type": "order.created"}
-    body = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
-    signature = hmac.new(b"secret", body, hashlib.sha256).hexdigest()
+
     monkeypatch.setenv("MEDUSA_WEBHOOK_SECRET", "secret")
     commerce_provider.webhook_events.clear()
-    accepted = integration_webhook("medusa", payload, x_webhook_signature=signature)
-    assert accepted["accepted"] is True
-    invalid = integration_webhook("medusa", {"id": "evt-signature-2"}, x_webhook_signature="bad")
-    assert invalid.status_code == 401
+    # Spacing and key order are the sender's own: neither compact nor sorted.
+    body = b'{ "type": "order.created",  "id": "evt-signature" }'
+    signature = hmac.new(b"secret", body, hashlib.sha256).hexdigest()
+    client = TestClient(app)
+
+    def send(content: bytes, value: str):
+        headers = {"Content-Type": "application/json", "X-Webhook-Signature": value}
+        return client.post("/integrations/webhooks/medusa", content=content, headers=headers)
+
+    # The same JSON re-serialized is different bytes, so the signature no longer matches.
+    assert send(b'{"id":"evt-signature","type":"order.created"}', signature).status_code == 401
+    assert send(body, "bad").status_code == 401
+    accepted = send(body, signature)
+    assert accepted.status_code == 200 and accepted.json()["accepted"] is True
 
 
 def test_webhook_outcome_metrics_are_exported():
