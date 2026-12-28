@@ -40,6 +40,9 @@ legal advice.
 | scrapy | 2.12.0 | BSD-3-Clause | Staged item validation pipeline pattern emulated in `backend.scouting.item_pipeline`; retain BSD-3-Clause notice. |
 | pyperf | 2.8.1 (`c58426688e1a28b2519695a3869b98dc51f3a69d`) | MIT | Copy-pattern of BenchmarkSuite JSON 1.0 in `scripts.benchmarks.perf_engine`; no upstream source vendored; retain MIT notice (Copyright 2016, Red Hat, Inc. and Google Inc.). |
 | shopify/product-taxonomy | v2026-08 | MIT | Pinned, partial category-name data snapshot bundled in `data/shopify_product_taxonomy/`, consumed offline by `services.category_mapping`; retain upstream MIT notice. |
+| Commissioner font | `@fontsource/commissioner` 6.0.1 | OFL-1.1 | Font files served by the operator and client frontend; Copyright 2019 The Commissioner Project Authors. Retain the copyright and OFL notice; do not sell the font by itself. |
+| Red Hat Display font | `@fontsource/red-hat-display` 6.0.0 | OFL-1.1 | Font files served by the operator and client frontend; Copyright 2024 The Red Hat Project Authors. Retain the copyright and OFL notice; do not sell the font by itself. |
+| Red Hat Mono font | `@fontsource/red-hat-mono` 6.0.0 | OFL-1.1 | Font files served by the operator and client frontend; Copyright 2024 The Red Hat Project Authors. Retain the copyright and OFL notice; do not sell the font by itself. |
 
 The generated release SBOM captures resolved Python packages actually present
 in the build environment. Before enabling or updating any listed component,
