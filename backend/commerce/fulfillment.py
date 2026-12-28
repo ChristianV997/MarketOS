@@ -122,6 +122,15 @@ def _place_one_order(order: Any) -> dict[str, Any]:
         "shipping": customer.shipping if customer else {},
     }
 
+    # The batch was loaded before the orders ahead of this one were placed:
+    # it may have been refunded since.
+    current = order_repository.get_order(order.order_id)
+    if current is None or current.fulfillment_status != order.fulfillment_status:
+        state = current.fulfillment_status if current else "missing"
+        _journal_workflow(workflow_id, "workflow_completed",
+                          order_id=order.order_id, reason="order_changed", state=state)
+        return {"order_id": order.order_id, "status": "order_changed", "state": state}
+
     result = client.place_order(supplier_order)
     live = _live()
 
@@ -130,16 +139,24 @@ def _place_one_order(order: Any) -> dict[str, Any]:
                           order_id=order.order_id, supplier=client.name,
                           supplier_order_id=result["supplier_order_id"],
                           dry_run=result.get("dry_run", True), live=live)
+        # Advance the state machine either way — dry-run rehearsals need
+        # the transition to exercise poll_placed_orders() downstream too.
+        if (live or result.get("dry_run")) and not order_repository.update_fulfillment(
+            order.order_id, "PLACED",
+            supplier_name=client.name,
+            supplier_order_id=result["supplier_order_id"],
+        ):
+            # Refunded during the supplier call. The order row can't hold the
+            # supplier's id any more, so this is what a person cancels it from.
+            _log.error("supplier_order_placed_for_a_changed_order order=%s supplier=%s "
+                       "supplier_order_id=%s", order.order_id, client.name,
+                       result["supplier_order_id"])
+            _journal_workflow(workflow_id, "workflow_failed",
+                              order_id=order.order_id, reason="order_changed_while_placing")
+            return {"order_id": order.order_id, "status": "placed_after_change",
+                    "supplier": client.name, "live": live}
         _journal_workflow(workflow_id, "workflow_completed",
                           order_id=order.order_id, live=live)
-        if live or result.get("dry_run"):
-            # Advance the state machine either way — dry-run rehearsals need
-            # the transition to exercise poll_placed_orders() downstream too.
-            order_repository.update_fulfillment(
-                order.order_id, "PLACED",
-                supplier_name=client.name,
-                supplier_order_id=result["supplier_order_id"],
-            )
         return {"order_id": order.order_id, "status": "placed",
                "supplier": client.name, "live": live}
 

@@ -8,6 +8,7 @@ import base64
 import hashlib
 import hmac
 import json
+import sqlite3
 import time
 
 import pytest
@@ -215,6 +216,62 @@ class TestStripeWebhook:
         assert resp.status_code == 200
         assert resp.json()["status"] == "ok"
         assert commerce.get_order("cs_test_1").fulfillment_status == "REFUNDED"
+
+    def _send(self, client, event):
+        body = json.dumps(event).encode()
+        resp = client.post("/webhooks/stripe", content=body,
+                           headers={"Stripe-Signature": _stripe_signature(body, "whsec_test_secret")})
+        assert resp.status_code == 200
+        return resp.json()
+
+    def _paid_order(self, client):
+        event = _stripe_event()
+        event["data"]["object"]["payment_intent"] = "pi_123"
+        self._send(client, event)
+
+    def _refund(self, client, event_id, cents, refunded):
+        return self._send(client, {
+            "id": event_id, "object": "event", "type": "charge.refunded",
+            "data": {"object": {"id": "ch_1", "payment_intent": "pi_123",
+                                "amount_refunded": cents, "refunded": refunded}},
+        })
+
+    def _ledger(self):
+        from backend.commerce.orders import _get_roas_repo
+        with sqlite3.connect(_get_roas_repo().db_path) as conn:
+            return dict(conn.execute("SELECT id, total_price FROM orders"))
+
+    def test_partial_refund_keeps_the_order_and_records_only_what_was_returned(self, commerce, client):
+        self._paid_order(client)
+        result = self._refund(client, "evt_p1", 300, False)
+        assert (result["status"], result["refunded_amount"]) == ("ok", 3.0)
+        assert commerce.get_order("cs_test_1").fulfillment_status == "RECEIVED"
+        assert self._ledger()["refund_cs_test_1"] == -3.0
+
+    def test_partial_refunds_do_not_add_up_twice_or_go_backwards(self, commerce, client):
+        self._paid_order(client)
+        self._refund(client, "evt_p2", 500, False)  # Stripe sends the running total, in any order
+        self._refund(client, "evt_p1", 300, False)
+        assert self._ledger()["refund_cs_test_1"] == -5.0
+
+    def test_partial_then_full_refund_reverses_the_whole_order_once(self, commerce, client):
+        self._paid_order(client)
+        amount = commerce.get_order("cs_test_1").amount
+        self._refund(client, "evt_p1", 300, False)
+        self._refund(client, "evt_full", round(amount * 100), True)
+        self._refund(client, "evt_p2", 500, False)  # delivered late
+        assert commerce.get_order("cs_test_1").fulfillment_status == "REFUNDED"
+        assert self._ledger()["refund_cs_test_1"] == -amount
+
+    def test_a_failed_ledger_write_is_retried(self, commerce, client, monkeypatch):
+        import backend.commerce.orders as orders_mod
+        self._paid_order(client)
+        with monkeypatch.context() as broken:
+            broken.setattr(orders_mod, "_get_roas_repo", lambda: (_ for _ in ()).throw(OSError("locked")))
+            with pytest.raises(AssertionError):
+                self._refund(client, "evt_p1", 300, False)
+        self._refund(client, "evt_p1", 300, False)
+        assert self._ledger()["refund_cs_test_1"] == -3.0
 
     def test_refund_with_no_matching_order_is_a_noop(self, commerce, client):
         refund_event = {

@@ -188,7 +188,8 @@ def _handle_stripe_reversal_event(event_type: str, event: dict) -> dict:
     """charge.refunded / payment_intent.payment_failed / charge.dispute.created
     all reference a PaymentIntent (directly, or via the charge/dispute's own
     payment_intent field) rather than our Checkout-Session-derived order_id —
-    look the order up by that and reverse it."""
+    look the order up by that and reverse it. A partial refund leaves the order
+    open and only corrects its revenue."""
     obj = event.get("data", {}).get("object", {})
     if event_type == "payment_intent.payment_failed":
         payment_intent_id = str(obj.get("id", ""))
@@ -205,7 +206,11 @@ def _handle_stripe_reversal_event(event_type: str, event: dict) -> dict:
         # Checkout Session never completed) — not an error.
         return {"status": "ok", "ignored": f"{event_type}_no_matching_order"}
 
-    from backend.commerce.orders import reverse_order
+    from backend.commerce.orders import record_partial_refund, reverse_order
+    # Stripe sends charge.refunded for partial refunds too; only `refunded` tells them apart.
+    if event_type == "charge.refunded" and obj.get("refunded") is False:
+        return record_partial_refund(
+            order.order_id, float(obj.get("amount_refunded", 0) or 0) / 100.0)
     return reverse_order(order.order_id, reason=event_type)
 
 

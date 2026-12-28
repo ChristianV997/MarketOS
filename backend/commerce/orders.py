@@ -199,6 +199,31 @@ def reverse_order(order_id: str, reason: str) -> dict[str, Any]:
     return {"status": "ok", "order_id": order_id, "fulfillment_status": "REFUNDED"}
 
 
+def record_partial_refund(order_id: str, refunded_amount: float) -> dict[str, Any]:
+    """Take a partial refund off the order's revenue; the order still ships.
+
+    *refunded_amount* is the total refunded so far, not this refund alone. Shares
+    reverse_order()'s ledger entry, so a full refund later replaces it. Raises when the
+    entry can't be written, so the webhook is redelivered."""
+    from backend.data.repositories.order_repository import order_repository
+    from backend.data.repositories.roas_repository import Order as RoasOrder
+
+    order = order_repository.get_order(order_id)
+    if order is None:
+        return {"status": "error", "error": "unknown_order", "order_id": order_id}
+    _get_roas_repo().record_refund_total(RoasOrder(
+        id=f"refund_{order_id}",
+        customer_id=order.customer_id,
+        product_id=order.product_id,
+        created_at=datetime.now(timezone.utc),
+        total_price=-refunded_amount,
+        source=order.source,
+        platform=order.utm.get("utm_source", "organic") if order.utm else "organic",
+    ))
+    return {"status": "ok", "order_id": order_id, "refunded_amount": refunded_amount,
+            "fulfillment_status": order.fulfillment_status}
+
+
 def _mirror_to_attribution(order: Any, customer_id: str) -> None:
     """Feed the order into the existing ROAS/cross-platform attribution repo
     so reconciliation keeps working without any extra wiring."""
