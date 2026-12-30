@@ -3,4 +3,4 @@
 # (.github/workflows/ci.yml) and local development.
 ruff==0.17.1
 pytest-cov>=7.1.0
-pytest-mergify==2026.10.5
+pytest-mergify==2026.12.31
